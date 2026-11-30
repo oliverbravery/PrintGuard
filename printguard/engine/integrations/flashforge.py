@@ -86,10 +86,10 @@ def _checked(status: int, reply: Any, doing: str) -> dict[str, Any]:
 
     Raises:
         PermissionError: If the printer refuses the serial number or check code.
-        RuntimeError: If LAN-only mode is off, the printer refuses the request,
+        RuntimeError: If LAN-only mode is off, the printer refuses the request
             or something else answered.
     """
-    require_reply("FlashForge printer", doing, status, status == 200 and isinstance(reply, dict) and isinstance(reply.get("code"), int))
+    require_reply("FlashForge printer", doing, status, status == 200 and isinstance(reply, dict) and type(reply.get("code")) is int)
     if reply["code"] == -2:
         raise RuntimeError("Turn on LAN-only mode on the FlashForge printer, then restart it if it still doesn't answer")
     if reply["code"] == 1:
@@ -123,6 +123,13 @@ async def _post(http: HttpFn, config: dict[str, Any], path: str, doing: str, **f
 async def _detail(http: HttpFn, config: dict[str, Any]) -> dict[str, Any]:
     """Reads the printer's state from /detail.
 
+    Args:
+        http: Platform HTTP function.
+        config: The printer's configuration.
+
+    Returns:
+        The printer's ``detail`` object.
+
     Raises:
         PermissionError: If the printer refuses the serial number or check code.
         RuntimeError: If it refuses the request or answers without its state.
@@ -146,6 +153,7 @@ async def _command(
         what: The command, for the error.
 
     Raises:
+        PermissionError: If the printer refuses the serial number or check code.
         RuntimeError: If the printer refuses the command or does not show it
             taken in time.
     """
@@ -187,8 +195,9 @@ class FlashForgeAdapter(IntegrationAdapter):
         """Normalises the printer's /detail.
 
         Heating, pausing, canceling and the rest read as unknown, so the last
-        answer stands. A completed or cancelled print leaves the printer as
-        ready for the next, so both read as idle with how the print ended. The
+        answer stands. A completed or cancelled print is over, so both read as
+        idle with how it ended, though the printer refuses the next until its
+        plate is cleared on screen. The
         time left is only read while a print is running or paused, since the
         printer leaves its last estimate standing.
 
@@ -213,10 +222,12 @@ class FlashForgeAdapter(IntegrationAdapter):
         """Pauses, resumes or cancels the print and waits for the printer to take it.
 
         A printer already in a state the action leads to is sent nothing. Only
-        a state the printer was not already in counts as taking it, since the
-        printer can show canceling for a moment while it pauses.
+        a state the printer was not already in counts as taking it, and
+        canceling never counts while it is pausing, since the printer can show
+        canceling for a moment on its way to a pause.
 
         Raises:
+            PermissionError: If the printer refuses the serial number or check code.
             RuntimeError: If there is no print to pause or resume, or the
                 printer refuses the action or does not report taking it in time.
         """
@@ -226,14 +237,16 @@ class FlashForgeAdapter(IntegrationAdapter):
             return
         if before in _ENDED:
             raise RuntimeError(f"FlashForge printer has no print to {action.value}")
+        unclear = {before, "canceling"} if before == "pausing" else {before}
         await _command(
-            http, config, "jobCtl_cmd", {"jobID": "", "action": name}, lambda detail: detail.get("status") in taken - {before}, f"the {action.value}"
+            http, config, "jobCtl_cmd", {"jobID": "", "action": name}, lambda detail: detail.get("status") in taken - unclear, f"the {action.value}"
         )
 
     async def heat(self, http: HttpFn, config: dict[str, Any], heater: str, target: float) -> None:
         """Sets a heater target in whole degrees and waits for the printer to report it.
 
         Raises:
+            PermissionError: If the printer refuses the serial number or check code.
             RuntimeError: If the printer refuses the target or does not report it in time.
         """
         arg, key = _HEATERS[heater]
@@ -264,7 +277,12 @@ class FlashForgeAdapter(IntegrationAdapter):
         _checked(status, reply, filename)
 
     async def cameras(self, http: HttpFn, config: dict[str, Any]) -> list[dict[str, Any]]:
-        """Exposes the MJPEG stream /detail reports, which is empty without a camera."""
+        """Exposes the MJPEG stream /detail reports, which is empty without a camera.
+
+        Raises:
+            PermissionError: If the printer refuses the serial number or check code.
+            RuntimeError: If LAN-only mode is off or it answers with anything but its state.
+        """
         stream = (await _detail(http, config)).get("cameraStreamUrl")
         if not stream:
             return []

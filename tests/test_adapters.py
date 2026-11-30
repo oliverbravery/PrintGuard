@@ -1611,7 +1611,8 @@ class FakeFlashForgePrinter(RecordingHttp):
     async def __call__(self, method, url, *, headers=None, json=None, data=None, timeout=10.0):
         await super().__call__(method, url, headers=headers, json=json, data=data, timeout=timeout)
         if url.endswith("/control"):
-            self.ahead = self._changes(json["payload"]) if self.takes_commands else []
+            if self.takes_commands:
+                self.ahead = self._changes(json["payload"])
             return 200, {"code": 0, "message": "Success"}
         if self.ahead:
             self.detail.update(self.ahead.pop(0))
@@ -1619,7 +1620,9 @@ class FakeFlashForgePrinter(RecordingHttp):
 
     @property
     def sent(self) -> list[dict[str, Any]]:
-        return [call["json"]["payload"] for call in self.calls if call["url"].endswith("/control")]
+        controls = [call for call in self.calls if call["url"] == "http://10.0.0.8:8898/control"]
+        assert all((call["method"], call["json"]) == ("POST", {**FLASHFORGE_CREDENTIALS, "payload": call["json"]["payload"]}) for call in controls)
+        return [call["json"]["payload"] for call in controls]
 
     def _changes(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         args = payload["args"]
@@ -1676,6 +1679,7 @@ async def test_flashforge_without_a_job_or_heaters_reports_none() -> None:
         ((200, {"code": 1, "message": "Access code is different"}), PermissionError, "refused the serial number or check code: Access code is different"),
         ((200, {"code": -1, "message": "Parameters is error"}), RuntimeError, "refused its state: Parameters is error"),
         ((200, {"code": "0", "detail": FLASHFORGE_DETAIL}), RuntimeError, "did not answer its state like its API: HTTP 200"),
+        ((200, {"code": False, "detail": FLASHFORGE_DETAIL}), RuntimeError, "did not answer its state like its API: HTTP 200"),
         ((200, {"code": 0, "message": "Success"}), RuntimeError, "did not answer its state like its API: HTTP 200"),
         ((503, "unavailable"), RuntimeError, "rejected its state: HTTP 503"),
         (SIGN_IN_PAGE, RuntimeError, "did not answer its state like its API: HTTP 200"),
@@ -1733,6 +1737,15 @@ async def test_flashforge_command_the_printer_does_not_take_raises(flashforge_pr
         await INTEGRATIONS["flashforge"].send(flashforge_printer, FLASHFORGE_CONFIG, DeviceAction.PAUSE)
     with pytest.raises(RuntimeError, match="did not take the nozzle target of 215 °C within 0.05 s"):
         await INTEGRATIONS["flashforge"].heat(flashforge_printer, FLASHFORGE_CONFIG, "nozzle", 215.0)
+
+
+async def test_flashforge_canceling_on_the_way_to_a_pause_is_not_a_cancel(flashforge_printer, monkeypatch) -> None:
+    flashforge_printer.takes_commands = False
+    flashforge_printer.ahead = [{"status": "pausing"}, {"status": "canceling"}, {"status": "pause"}]
+    monkeypatch.setattr(flashforge, "_COMMAND_TIMEOUT_S", 0.05)
+    with pytest.raises(RuntimeError, match="did not take the cancel within 0.05 s"):
+        await INTEGRATIONS["flashforge"].send(flashforge_printer, FLASHFORGE_CONFIG, DeviceAction.CANCEL)
+    assert flashforge_printer.sent == [{"cmd": "jobCtl_cmd", "args": {"jobID": "", "action": "cancel"}}]
 
 
 @pytest.mark.parametrize(
