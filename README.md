@@ -36,7 +36,7 @@ The detection models are my own. PrintGuard 3.0 ships with three options, and Se
 | | |
 |---|---|
 | Detect | Runs locally on your CPU, GPU or NPU and shares one model fairly across as many cameras as your hardware can keep up with. Automatically goes on standby when a linked printer is idle |
-| Act | Pauses or cancels failing prints through OctoPrint, Klipper, Creality, Elegoo, Prusa, Bambu Lab or Ultimaker |
+| Act | Pauses or cancels failing prints through OctoPrint, Klipper, Creality, Elegoo, FlashForge, Prusa, Bambu Lab or Ultimaker |
 | Alert | Sends snapshot alerts over ntfy, Pushover, Telegram, Discord or desktop notifications, and warns you if a camera drops out, a feed freezes or a printer stops responding |
 | Control | Shows live temperatures and print progress, lets you preheat with a single click, and gives you a print library with a 3D toolpath viewer to start jobs on idle printers |
 | Tune | Gives every monitor its own alert threshold, consecutive frame count and cooldown, backed by risk score history and alert snapshots so you can dial it in properly |
@@ -105,11 +105,11 @@ Add your printer once and link it to a monitor. If your printer server exposes a
 
 | | Supported |
 |---|---|
-| Print services | OctoPrint, Klipper (Moonraker), Creality, Elegoo, Prusa (PrusaLink), Bambu Lab, Ultimaker |
+| Print services | OctoPrint, Klipper (Moonraker), Creality, Elegoo, FlashForge, Prusa (PrusaLink), Bambu Lab, Ultimaker |
 | Cameras | Printer webcams, USB webcams plugged into the hub, RTSP, RTMP, HTTP/MJPEG, WHEP and your phone or laptop camera |
 | Alerts | ntfy, Pushover, Telegram, Discord and native desktop notifications (in the desktop app) |
 
-Creality, Bambu Lab, Elegoo, Prusa and Ultimaker printers all talk to PrintGuard over their local network APIs, never through vendor clouds. See [docs/printers.md](docs/printers.md) for printer setup, [docs/cameras.md](docs/cameras.md) for camera sources and [docs/notifications.md](docs/notifications.md) for alert channels.
+Creality, Bambu Lab, Elegoo, FlashForge, Prusa and Ultimaker printers all talk to PrintGuard over their local network APIs, never through vendor clouds. See [docs/printers.md](docs/printers.md) for printer setup, [docs/cameras.md](docs/cameras.md) for camera sources and [docs/notifications.md](docs/notifications.md) for alert channels.
 
 ## Tune every monitor
 
@@ -127,7 +127,7 @@ Drop sliced files onto the **Prints** page and PrintGuard draws the toolpath rig
 
 ![A sliced vase in the 3D viewer with a layer slider, its print time, filament and temperatures](docs/assets/print-viewer.png)
 
-Tag a file with the printers it was sliced for so you can't accidentally send it to the wrong machine, and PrintGuard will only let you start a print when the printer is idle (showing you the bed camera first so you can check the plate is clear). OctoPrint, Klipper, Creality, Elegoo and Ultimaker accept `.gcode`, PrusaLink also accepts `.bgcode` and Bambu Lab accepts sliced `.3mf` files. See [docs/printers.md](docs/printers.md#sending-prints) for the details.
+Tag a file with the printers it was sliced for so you can't accidentally send it to the wrong machine, and PrintGuard will only let you start a print when the printer is idle (showing you the bed camera first so you can check the plate is clear). OctoPrint, Klipper, Creality, Elegoo, FlashForge and Ultimaker accept `.gcode`, PrusaLink also accepts `.bgcode` and Bambu Lab accepts sliced `.3mf` files. See [docs/printers.md](docs/printers.md#sending-prints) for the details.
 
 ## Home Assistant
 

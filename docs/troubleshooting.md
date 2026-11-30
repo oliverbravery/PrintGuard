@@ -88,6 +88,7 @@ Look up what you're seeing and jump straight to the fix. Every row links back to
 | Pause or cancel did nothing | Print service rejected the command | Check the dashboard error, notification text and the printer service's own logs |
 | **Print** button is disabled or printer isn't listed | Printer isn't idle, file is tagged for different printers, or printer doesn't support that file extension | Wait for the current print to finish (or cancel it) and check the file's printer tags. See [Sending prints](printers.md#sending-prints) |
 | Defect alert says pause/cancel failed on Bambu Lab | Developer Mode is turned off, or access code is wrong | Enable Developer Mode under Settings -> Network on the printer and verify the access code |
+| FlashForge **Test connection** says to turn on LAN-only mode | The printer only answers PrintGuard in LAN-only mode, and replied `Lan mode error` | Turn on LAN-only mode on the printer's network screen. If the error stays, restart the printer |
 | Bambu Lab rejects an uploaded file | Not a sliced `.3mf`, or Developer Mode is off | Export a sliced `.3mf` (with G-code included) from Bambu Studio/OrcaSlicer and turn on Developer Mode |
 
 ## Detection and alerts

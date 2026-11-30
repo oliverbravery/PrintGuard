@@ -47,6 +47,7 @@ Linked printers display job name, progress, temperatures and status on every mon
 | [Klipper (Moonraker)](https://moonraker.readthedocs.io) | None on a trusted LAN. Otherwise add your hub's IP to `trusted_clients` under `[authorization]` in `moonraker.conf`, or enter an API key | Yes, its configured webcams |
 | [Creality](https://github.com/CrealityOfficial/CrealityPrint/tree/v7.3.0/resources/web/deviceMgr) | None (keep it on a trusted LAN) | MJPEG stream on port 8080 on models that serve one |
 | [Elegoo](https://github.com/ELEGOO-3D/elegoo-link) | Access code on Centauri Carbon 2, or optional Moonraker API key | Centauri chamber camera, or Moonraker webcams |
+| [FlashForge](https://github.com/Parallel-7/flashforge-api-docs/wiki/HTTP-REST-API) | Serial number and check code, with LAN-only mode on | MJPEG stream on port 8080 when a camera is fitted |
 | [Prusa (PrusaLink)](https://help.prusa3d.com/guide/wi-fi-and-prusa-connect-link-setup-core-one-mk4-s-mk3-9-mk3-5-xl-mini_413293) | HTTP Digest (username `maker` by default) | No local stream |
 | [Bambu Lab](https://github.com/Doridian/OpenBambuAPI) | LAN access code and serial number | Chamber camera |
 | [Ultimaker](https://github.com/Ultimaker/Cura/tree/main/plugins/UM3NetworkPrinting) | None (keep it on a trusted LAN) | Yes, its MJPEG stream on port 8080 |
@@ -98,6 +99,27 @@ Everything stays on your local network; Elegoo's cloud is never used.
 </details>
 
 <details>
+<summary><b>FlashForge</b>: Adventurer 5M, 5M Pro and AD5X on stock firmware</summary>
+
+PrintGuard reads and controls the Adventurer 5M, 5M Pro and AD5X over the local HTTP API their stock firmware serves on port `8898`.
+
+1. On the printer's network screen, turn on **LAN-only mode**. Some firmware only opens the API after a restart.
+2. Note the **serial number** and **Check Code** on the same screen. Some firmware calls it the Verify Code.
+3. Add the printer in PrintGuard with its IP address, serial number and check code.
+
+The printer answers every command the same way, so PrintGuard confirms a pause, resume, cancel or heater change by waiting up to 10 seconds for the printer's state to show it. While the printer is heating, pausing, cancelling or busy, its state shows as unknown and monitors keep their current watching state.
+
+The 5M Pro has a camera built in, and the 5M and AD5X take one as an accessory. PrintGuard registers its MJPEG stream on port `8080` once the printer reports it.
+
+After a print finishes or is cancelled, the printer waits for you to clear the plate on its screen and refuses a new print until you do. Prints start without levelling first.
+
+If your printer runs Moonraker through Forge-X or ZMod, add it as **Klipper (Moonraker)** instead.
+
+The integration is experimental until it has been tried on these printers.
+
+</details>
+
+<details>
 <summary><b>Prusa</b>: PrusaLink (not PrusaConnect)</summary>
 
 Prusa printers connect through **PrusaLink**, the local API built into the MK4, MK4S, MK3.9, MK3.5, MINI, XL and CORE One (or running on a Raspberry Pi wired to an MK3 or MK2.5), using HTTP Digest auth.
@@ -145,6 +167,7 @@ Clicking **Print** pops up the printer's live bed camera first so you can double
 | Klipper (Moonraker) | `.gcode`, `.gco`, `.g` | Uploads to the gcodes root and starts |
 | Creality | `.gcode` | Uploads over HTTP and starts once the printer lists it at full size |
 | Elegoo | `.gcode` | Centauri Carbon: uploads to internal storage and starts. Neptune/OrangeStorm: via Moonraker |
+| FlashForge | `.gcode` | Uploads over HTTP and starts straight away, without levelling first |
 | Prusa (PrusaLink) | `.gcode`, `.bgcode` | Uploads as `text/x.gcode` to the first writable storage (USB stick or Pi local storage) and prints |
 | Bambu Lab | `.3mf` sliced in Bambu Studio or OrcaSlicer | Uploads over FTPS and starts plate 1 via MQTT |
 
@@ -172,6 +195,7 @@ Linked printers show their progress in the fleet list, and live nozzle and bed t
 | Klipper (Moonraker) | Yes | Yes (`SET_HEATER_TEMPERATURE`) |
 | Creality | Yes | Yes (whole degrees) |
 | Elegoo | Yes | Yes (both families) |
+| FlashForge | Yes | Yes (whole degrees) |
 | Prusa (PrusaLink) | Yes | No (PrusaLink has no heater-target endpoint) |
 | Bambu Lab | Yes | Yes (`M104` / `M140` commands, same as Bambu Studio) |
 | Ultimaker | Yes (first nozzle) | No (requires screen-approved API credentials) |
@@ -190,6 +214,7 @@ Each print's [review](feedback.md) keeps how it ended, as far as the printer say
 | Prusa (PrusaLink) | Finished, or stopped (read as cancelled) |
 | Creality | Finished, failed (read as an error) or aborted (read as cancelled) |
 | Elegoo Centauri | Complete, or stopped (read as cancelled) |
+| FlashForge | Finished or cancelled |
 | Bambu Lab | Finished, or cancelled when a failed job carries the cancellation code (HMS 0300-400C) |
 | OctoPrint, Ultimaker | Only an error |
 

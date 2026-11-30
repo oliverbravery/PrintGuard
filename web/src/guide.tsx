@@ -193,7 +193,7 @@ export const GUIDE: GuideSection[] = [
     body: (
       <>
         Connect <strong>OctoPrint</strong>, <strong>Klipper (Moonraker)</strong>, <strong>Creality</strong>,{" "}
-        <strong>Elegoo</strong>, <strong>Prusa (PrusaLink)</strong>, <strong>Bambu Lab</strong> or{" "}
+        <strong>Elegoo</strong>, <strong>FlashForge</strong>, <strong>Prusa (PrusaLink)</strong>, <strong>Bambu Lab</strong> or{" "}
         <strong>Ultimaker</strong> so PrintGuard can read print status, progress and temperatures, preheat the heaters
         and pause or cancel a failing print. Linking a printer is optional; without one, a monitor still watches and
         alerts.{" "}

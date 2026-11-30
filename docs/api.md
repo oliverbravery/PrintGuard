@@ -107,7 +107,7 @@ Command timeouts are enforced by the engine identically across REST, MCP and plu
 
 | Operation | Timeout |
 |---|---|
-| Printer action or heater target | 15 s (25 s for Creality; 105 s for Elegoo since a Centauri Carbon 2 waits until reheated to confirm resume) |
+| Printer action or heater target | 15 s (25 s for Creality and FlashForge; 105 s for Elegoo since a Centauri Carbon 2 waits until reheated to confirm resume) |
 | Adding a camera | 40 s (waiting for first frame) |
 | `/cameras/refresh-printers` | 115 s (printers' cameras open sequentially) |
 | Changing `model` or `inference_runtime` via `PATCH /settings` | 85 s (draining in-flight frames and loading/benchmarking) |
