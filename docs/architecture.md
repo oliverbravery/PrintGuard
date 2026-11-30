@@ -548,7 +548,7 @@ web/                 React + Tailwind dashboard (presentation only)
   scripts/           static plugin permission linter
 feedback-worker/     Cloudflare Worker + R2 training inbox and pull script
 plugins/             official plugins, catalogue.json, plugin.d.ts, schema.py and pin.py
-models/              legacy/, light/ and standard/ TFLite + ONNX models and metadata
+models/              legacy/, light/ and standard/ TFLite + ONNX models, metadata and the weights licence
 tests/               pytest suite (engine simulation, adapters, hub, plugin sandbox)
 packaging/           PyInstaller spec, build.sh (PyInstaller, then Velopack's vpk), notarise.sh, macOS entitlements, Windows config and the SignPath artifact configuration
 templates/           Unraid Community Applications template

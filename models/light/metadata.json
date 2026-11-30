@@ -2,6 +2,7 @@
   "name": "Light",
   "architecture": "MobileNetV4-Conv-Small (mobilenetv4_conv_small.e3600_r256_in1k), distilled",
   "source": "https://github.com/oliverbravery/Edge-FDM-Fault-Detection",
+  "license": "AGPL-3.0-only OR LicenseRef-PrintGuard-Commercial",
   "run_id": "D4_mnv4s_256_kd",
   "calibration": {
     "temperature": 1.231985

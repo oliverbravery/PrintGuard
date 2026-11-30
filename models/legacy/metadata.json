@@ -2,6 +2,7 @@
   "name": "Legacy",
   "architecture": "ShuffleNetV2-x1.0 prototypical network encoder",
   "source": "https://github.com/oliverbravery/Edge-FDM-Fault-Detection",
+  "license": "GPL-2.0-only",
   "output": "embedding",
   "input": {
     "layout": "NCHW",

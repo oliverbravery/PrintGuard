@@ -73,6 +73,8 @@ These numbers come from 1,534 curated frames across 30 PrintGuard hubs that none
 
 All three models output a calibrated probability from 0 to 1 with 0.5 as the boundary, so your existing monitor thresholds behave consistently whichever one you pick. Switching models finishes any frames already in flight, loads the new weights and re-runs the startup benchmark. If your **Capacity** readout with Standard drops below what your cameras need, switch to **Light**.
 
+The **Standard** and **Light** weights are dual-licensed under `AGPL-3.0-only` and a commercial licence (see [models/LICENSE.md](../models/LICENSE.md)), with an exception allowing self-hosted PrintGuard to bundle and run them under `GPL-2.0-only`. **Legacy** remains under PrintGuard's root `GPL-2.0-only` licence ([LICENSE.md](../LICENSE.md)).
+
 ## Model runtimes
 
 PrintGuard bundles every model in two formats, one for each inference engine, and lets your hardware decide which is quicker:

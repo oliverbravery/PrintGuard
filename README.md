@@ -235,4 +235,6 @@ PrintGuard is free, open source under GPL-2.0 and will never lock features behin
 
 ## Licence
 
-[GPL-2.0-only](LICENSE.md).
+PrintGuard and the Legacy model are licensed under [GPL-2.0-only](LICENSE.md).
+
+The **Standard** and **Light** detection model weights under `models/` are separately dual-licensed under `AGPL-3.0-only` and a commercial licence: see [models/LICENSE.md](models/LICENSE.md). Self-hosted PrintGuard is explicitly permitted to bundle and run them under `GPL-2.0-only`, and open-source `AGPL-3.0-only` projects may use them directly with attribution. Closed-source products, proprietary firmware and hosted third-party services require a commercial licence.
