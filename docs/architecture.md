@@ -47,7 +47,7 @@ flowchart LR
     engine -- "Platform protocol" --> server["server/platform.py<br/>LiteRT / ONNX Runtime · PyAV · httpx · QuickJS"]
 
     server --- mediamtx["MediaMTX<br/>RTSP / RTMP / WHEP / HLS"]
-    integrations --- printersvc["OctoPrint / Moonraker / Creality / Elegoo / PrusaLink / Bambu Lab / Ultimaker"]
+    integrations --- printersvc["OctoPrint / Moonraker / Creality / Elegoo / FlashForge / PrusaLink / Bambu Lab / Ultimaker"]
     notifiers --- push["ntfy / Pushover / Telegram / Discord / native"]
 ```
 
@@ -519,7 +519,7 @@ printguard/
     oauth.py         PKCE OAuth flow for plugins
     sockets.py       managed WebSockets for plugins
     urls.py          browser-extension-style URL match patterns
-    integrations/    printer adapters (OctoPrint, Klipper, Creality, Elegoo, PrusaLink, Bambu Lab, Ultimaker)
+    integrations/    printer adapters (OctoPrint, Klipper, Creality, Elegoo, FlashForge, PrusaLink, Bambu Lab, Ultimaker)
     notifiers/       alert adapters (ntfy, Pushover, Telegram, Discord, native desktop)
     adapters.py      shared adapter base contract
   server/            hub runtime (FastAPI, MediaMTX, LiteRT/ONNX Runtime, PyAV, QuickJS)

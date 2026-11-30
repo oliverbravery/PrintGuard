@@ -10,7 +10,7 @@ Start with the [README](../README.md) to get PrintGuard installed. Everything af
 
 | Page | Read this if you want to |
 |---|---|
-| [Printers](printers.md) | Connect OctoPrint, Klipper, Creality, Elegoo, Prusa, Bambu Lab or Ultimaker, send prints or control temperatures |
+| [Printers](printers.md) | Connect OctoPrint, Klipper, Creality, Elegoo, FlashForge, Prusa, Bambu Lab or Ultimaker, send prints or control temperatures |
 | [Cameras](cameras.md) | Add a printer webcam, stream URL, USB webcam or your phone/laptop camera |
 | [Monitoring](monitoring.md) | Dial in thresholds, crop and tune a camera, or read risk history |
 | [Notifications](notifications.md) | Set up an alert channel or stop a flaky Wi-Fi camera from spamming disconnect alerts |
