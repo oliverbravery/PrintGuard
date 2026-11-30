@@ -248,7 +248,8 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
             resumed a print it paused, how the print ended, the printer integration type, the printer model (if set on the
             printer), the PrintGuard version and a random ID for this hub. No names or camera URLs are sent. The inbox sees your IP address like any web server does,
             and only keeps a keyed hash of it until the next day to enforce the daily limit. Frames are stored privately
-            in the EU and used solely to train PrintGuard's detection models. To have yours deleted, open an issue on
+            in the EU and used solely to train PrintGuard's detection models, which stay free and open source under
+            AGPL-3.0 (paid commercial licences for closed-source use help fund hosting and development). To have yours deleted, open an issue on
             GitHub with the hub ID from Settings.
           </p>
         </details>
