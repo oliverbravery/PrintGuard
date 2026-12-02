@@ -4,7 +4,7 @@ import { ModelChart } from "./ModelChart";
 import { SaveStatus } from "./SaveStatus";
 
 export function ModelPicker() {
-  const model = useStore((s) => s.engine?.settings.model ?? "standard");
+  const model = useStore((s) => s.engine?.settings.model ?? "light");
   const updateSettings = useStore((s) => s.updateSettings);
   return (
     <div className="space-y-4">

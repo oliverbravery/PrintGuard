@@ -141,7 +141,7 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "themes": [],
     "glass": {"opacity": 0.0, "tone": 0.0},
     "layout": {},
-    "model": "standard",
+    "model": "light",
     "inference_runtime": "auto",
     "catalogue_url": plugins.CATALOGUE_URL,
     "fault_grace_s": GRACE_DEFAULT_S,

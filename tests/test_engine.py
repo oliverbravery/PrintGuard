@@ -2392,7 +2392,7 @@ async def test_a_model_there_is_not_is_refused_and_the_loaded_one_kept() -> None
     async with running_engine(platform, camera_fps=[]) as (engine, _):
         with pytest.raises(RuntimeError, match="model must be legacy, light or standard"):
             await engine.request({"cmd": "settings.update", "patch": {"model": "huge"}})
-        assert (engine.settings["model"], platform.model) == ("standard", "standard")
+        assert (engine.settings["model"], platform.model) == ("light", "light")
 
 
 UNRENDERABLE = {
@@ -3268,10 +3268,10 @@ async def test_a_model_switch_behind_a_wedged_inference_gives_up_and_says_so(mon
         await asyncio.wait_for(platform.inference_started.wait(), timeout=1.0)
         platform.inference_blocked = False
         with pytest.raises(RuntimeError, match="the model and runtime were not switched"):
-            await engine.request({"cmd": "settings.update", "patch": {"model": "light"}}, timeout=1.0)
-        assert (engine.settings["model"], platform.model) == ("standard", "standard")
-        await engine.request({"cmd": "settings.update", "patch": {"model": "light", "inference_runtime": "onnx"}}, timeout=1.0)
-        assert (platform.model, platform.inference_runtime) == ("light", "onnx"), "the next switch is not held up by the one that gave up"
+            await engine.request({"cmd": "settings.update", "patch": {"model": "standard"}}, timeout=1.0)
+        assert (engine.settings["model"], platform.model) == ("light", "light")
+        await engine.request({"cmd": "settings.update", "patch": {"model": "standard", "inference_runtime": "onnx"}}, timeout=1.0)
+        assert (platform.model, platform.inference_runtime) == ("standard", "onnx"), "the next switch is not held up by the one that gave up"
 
 
 async def test_removing_a_camera_frees_the_worker_its_wedged_inference_held() -> None:
@@ -3689,7 +3689,7 @@ async def test_an_alert_keeps_the_streak_behind_it_and_a_streak_that_breaks_keep
 
     by_frame = {upload["frame"]: upload for upload in uploads}
     sent = by_frame[streak[0]["id"]]
-    assert (sent["kind"], sent["streak"], sent["alert"], sent["model"], sent["runtime"], sent["tiled"]) == ("streak", 1, alert["id"], "standard", "onnx", False)
+    assert (sent["kind"], sent["streak"], sent["alert"], sent["model"], sent["runtime"], sent["tiled"]) == ("streak", 1, alert["id"], "light", "onnx", False)
     assert (sent["threshold"], sent["consecutive"], sent["cooldown_s"], sent["on_defect"]) == (0.75, 3, 600, "none"), "the rule is the one the frame was scored under"
     assert not {"status", "progress", "outcome", "resumed"} & set(sent), "what a monitor with no printer cannot know is left out"
     assert (by_frame[alert["id"]]["action"], "alert" in by_frame[alert["id"]]) == ("none", False)

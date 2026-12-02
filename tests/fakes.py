@@ -208,7 +208,7 @@ class FakePlatform:
         self.devices: list[dict[str, Any]] = []
         self.state: dict[str, Any] = {}
         self.inference_runtime = "onnx"
-        self.model = "standard"
+        self.model = "light"
         self.files = FakeFileStore()
         self.notices: list[Notice] = []
 
