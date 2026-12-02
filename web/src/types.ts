@@ -432,6 +432,7 @@ export interface EngineState {
     update_check: boolean;
     auto_update: boolean;
     skipped_version: string;
+    whats_new_seen: string;
     mqtt?: MqttConfig;
     theme: string;
     themes: CustomTheme[];

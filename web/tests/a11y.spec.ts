@@ -46,7 +46,8 @@ const ROUTES = [
   "/settings/storage",
 ];
 
-const DIALOGS = ["monitor", "camera", "printer", "guide", "intro", "report", "update"];
+const DIALOGS = ["monitor", "camera", "printer", "guide", "intro", "whats_new", "report", "update"];
+const PAGED = ["intro", "whats_new"];
 
 const VIEWPORTS = [
   { name: "phone", width: 390, height: 844 },
@@ -69,11 +70,16 @@ for (const theme of ["dark", "light"] as const) {
 
       for (const dialog of DIALOGS) {
         test(`the ${dialog} dialog meets WCAG 2.2 AA`, async ({ page }) => {
-          await dashboard(page, { engine: dialog === "update" ? downloaded : state, dialog });
+          if (dialog === "whats_new") {
+            await dashboard(page, { engine: downloaded });
+            await page.evaluate(async () => (window as any).__pg.getState().openWhatsNew((await import("/src/guide.tsx" as string)).WHATS_NEW));
+          } else {
+            await dashboard(page, { engine: dialog === "update" ? downloaded : state, dialog });
+          }
           await expect(page.getByRole("dialog")).toBeVisible();
           const { violations } = await new AxeBuilder({ page }).withTags(WCAG_22_AA).include("dialog").analyze();
           expect(violations.map(({ id, nodes }) => `${id}: ${nodes.map((node) => node.target.join(" ")).join(", ")}`)).toEqual([]);
-          if (dialog === "intro") {
+          if (PAGED.includes(dialog)) {
             const next = page.getByRole("button", { name: "Next", exact: true });
             while (await next.isVisible()) {
               await next.click();

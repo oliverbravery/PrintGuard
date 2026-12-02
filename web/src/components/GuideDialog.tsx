@@ -9,7 +9,7 @@ const REPO = "https://github.com/oliverbravery/PrintGuard";
 const MODEL = "https://github.com/oliverbravery/Edge-FDM-Fault-Detection";
 const TRAINING_POST = "https://oliverbravery.uk/blog/rebuilding-printguards-brain";
 
-export function GuideEntry({ section, lead, fill }: { section: GuideSection; lead?: boolean; fill?: boolean }) {
+export function GuideEntry({ section, version, lead, fill }: { section: GuideSection; version?: string; lead?: boolean; fill?: boolean }) {
   const go = useGo();
   const { action } = section;
   const [shotWidth, shotHeight] = section.shot ? SHOT_SIZES[section.shot] : [];
@@ -20,6 +20,7 @@ export function GuideEntry({ section, lead, fill }: { section: GuideSection; lea
         <h3 className={lead ? "text-lg font-bold" : "text-base font-bold"}>
           {section.title}
         </h3>
+        {version && <span className="label ml-auto">v{version}</span>}
       </div>
       <p className={`shrink-0 leading-relaxed text-text-1 ${lead ? "text-sm" : "text-sm"}`}>{section.body}</p>
       {section.shot && (

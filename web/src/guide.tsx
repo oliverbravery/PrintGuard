@@ -29,6 +29,15 @@ const WATCH_STATES: { led: string; when: string; then: string }[] = [
   { led: "led-off", when: "Printer reports idle, paused or errored", then: "On standby, saving CPU" },
 ];
 
+const AUTO_UPDATE = (
+  <div className="space-y-2 border border-line-0 px-3.5 py-3">
+    <AutoUpdateToggle />
+    <div className="flex justify-end empty:hidden">
+      <SaveStatus scope="settings:updates" />
+    </div>
+  </div>
+);
+
 export const INTRO: GuideSection[] = [
   {
     id: "what",
@@ -132,14 +141,7 @@ export const INTRO: GuideSection[] = [
         time under Settings, in Updates.
       </>
     ),
-    visual: (
-      <div className="space-y-2 border border-line-0 px-3.5 py-3">
-        <AutoUpdateToggle />
-        <div className="flex justify-end empty:hidden">
-          <SaveStatus scope="settings:updates" />
-        </div>
-      </div>
-    ),
+    visual: AUTO_UPDATE,
   },
   {
     id: "start",
@@ -156,6 +158,88 @@ export const INTRO: GuideSection[] = [
     action: { label: "Register a camera", dialog: "camera" },
   },
 ];
+
+export interface Release {
+  version: string;
+  pages: GuideSection[];
+}
+
+export interface GuidePage {
+  section: GuideSection;
+  version?: string;
+}
+
+export const WHATS_NEW: Release[] = [
+  {
+    version: "3.0.2",
+    pages: [
+      {
+        id: "light",
+        led: "led-infer",
+        title: "Light has been retrained",
+        body: (
+          <>
+            Light was retrained on the frames you've sent from your prints. It catches as many failed prints as Standard
+            in my tests, 10 of 20 where it used to catch 5, at the same size and speed. New installs start on it, and
+            you can switch to it here.
+          </>
+        ),
+        visual: <ModelPicker />,
+      },
+      {
+        id: "control",
+        led: "led-on",
+        title: "Start and stop detection",
+        body: (
+          <>
+            Each monitor's Control tab can start and stop detection, or switch Auto-detect on and off when a printer is
+            linked. A monitor can also pause its printer when the camera has been offline or frozen for longer than the
+            fault grace period, which you can switch on in its Tune tab.
+          </>
+        ),
+        action: { label: "Open monitors", to: "/" },
+      },
+      {
+        id: "updates",
+        led: "led-on",
+        title: "Updates install themselves",
+        shownWhen: (engine) => engine.installs_updates,
+        body: (
+          <>
+            The desktop app can download new releases and install them for you. It's off on hubs set up before this
+            release, so switch it on here and this is the last release you need to download by hand.
+          </>
+        ),
+        visual: AUTO_UPDATE,
+      },
+    ],
+  },
+];
+
+const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
+
+function isNewer(version: string, than: string): boolean {
+  const thanParts = than.split(".").map(Number);
+  const difference = version
+    .split(".")
+    .map((part, i) => Number(part) - thanParts[i])
+    .find((part) => part !== 0);
+  return (difference ?? 0) > 0;
+}
+
+export function shownPages(engine: EngineState, sections: GuideSection[], version?: string): GuidePage[] {
+  return sections.filter((section) => !section.shownWhen || section.shownWhen(engine)).map((section) => ({ section, version }));
+}
+
+export function releasePages(engine: EngineState, releases: Release[]): GuidePage[] {
+  return releases.flatMap((release) => shownPages(engine, release.pages, release.version));
+}
+
+export function unseenReleases(engine: EngineState): Release[] {
+  const seen = engine.settings.whats_new_seen;
+  if (seen === engine.version || !RELEASE_VERSION.test(engine.version)) return [];
+  return WHATS_NEW.filter((release) => isNewer(release.version, seen) && !isNewer(release.version, engine.version));
+}
 
 export const GUIDE: GuideSection[] = [
   {

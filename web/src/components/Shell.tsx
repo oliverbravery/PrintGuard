@@ -12,7 +12,8 @@ import { Wordmark } from "./Wordmark";
 const CameraDialog = lazy(() => import("./CamerasPage").then((m) => ({ default: m.CameraDialog })));
 const PrinterDialog = lazy(() => import("./PrintersPage").then((m) => ({ default: m.PrinterDialog })));
 const GuideDialog = lazy(() => import("./GuideDialog").then((m) => ({ default: m.GuideDialog })));
-const IntroDialog = lazy(() => import("./IntroDialog").then((m) => ({ default: m.IntroDialog })));
+const IntroDialog = lazy(() => import("./PagedGuideDialog").then((m) => ({ default: m.IntroDialog })));
+const WhatsNewDialog = lazy(() => import("./PagedGuideDialog").then((m) => ({ default: m.WhatsNewDialog })));
 const ReportDialog = lazy(() => import("./ReportDialog").then((m) => ({ default: m.ReportDialog })));
 const UpdateDialog = lazy(() => import("./UpdateDialog").then((m) => ({ default: m.UpdateDialog })));
 const UploadSheet = lazy(() => import("./UploadSheet").then((m) => ({ default: m.UploadSheet })));
@@ -255,6 +256,7 @@ export function Shell() {
         {dialog === "update" && <UpdateDialog />}
         {dialog === "guide" && <GuideDialog />}
         {dialog === "intro" && <IntroDialog />}
+        {dialog === "whats_new" && <WhatsNewDialog />}
         {dialog === "report" && <ReportDialog />}
         {staged.length > 0 && <UploadSheet />}
       </Suspense>

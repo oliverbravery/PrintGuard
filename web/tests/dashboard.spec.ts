@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { camera, dashboard, emit, engine, hub, monitor, pastDoublePress, printer, review, sent } from "./fixtures";
 import { zipSync } from "fflate";
@@ -1979,6 +1980,99 @@ test("an update not downloaded yet installs from the dialog where the hub instal
   await dashboard(page, { engine: engine({ installs_updates: true, update: { ...downloaded, ready: null } }), dialog: "update" });
   await page.getByRole("button", { name: "Update to v2.0.0" }).click();
   await expect.poll(() => sent(page, "update.install")).toBeTruthy();
+});
+
+const RELEASES = [
+  { version: "2.2.0", pages: [{ id: "unreleased", title: "Not out yet" }] },
+  { version: "2.1.0", pages: [{ id: "newest", title: "Newest highlight" }, { id: "desktop", title: "Desktop only", desktop: true }] },
+  { version: "2.0.0", pages: [{ id: "older", title: "Older highlight" }] },
+];
+
+async function withReleases(page: Page, releases = RELEASES) {
+  await page.evaluate(async (releases) => {
+    const { WHATS_NEW } = await import("/src/guide.tsx" as string);
+    WHATS_NEW.splice(
+      0,
+      WHATS_NEW.length,
+      ...releases.map(({ version, pages }) => ({
+        version,
+        pages: pages.map(({ id, title, desktop }: { id: string; title: string; desktop?: boolean }) => ({
+          id,
+          title,
+          led: "led-on",
+          body: `${title}.`,
+          shownWhen: desktop ? (engine: { installs_updates: boolean }) => engine.installs_updates : undefined,
+        })),
+      })),
+    );
+  }, releases);
+}
+
+async function updatedHub(page: Page, whats_new_seen: string, over: Record<string, unknown> = {}) {
+  await dashboard(page, { phase: "booting", engine: null });
+  await withReleases(page);
+  await emit(page, { event: "state", ...engine({ version: "2.1.0", settings: { ...engine().settings, whats_new_seen }, ...over }) });
+}
+
+test("what's new shows every release a hub missed once, newest first, before the update offer", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("pg.intro.seen", "1"));
+  await updatedHub(page, "1.0.0", { installs_updates: true, update: downloaded });
+  const dialog = page.getByRole("dialog", { name: "What's new" });
+  const next = dialog.getByRole("button", { name: "Next", exact: true });
+  await expect(dialog.getByRole("progressbar", { name: "What's new progress" })).toContainText("1 of 3");
+  await expect(dialog.getByRole("heading", { name: "Newest highlight" })).toBeVisible();
+  await expect(dialog.getByText("v2.1.0").first()).toBeVisible();
+  await expect.poll(() => lastSent(page, "settings.update")).toMatchObject({ patch: { whats_new_seen: "2.1.0" } });
+  expect(await page.evaluate(() => localStorage.getItem("pg.update.offered"))).toBeNull();
+
+  await emit(page, { event: "state", ...engine({ version: "2.1.0", installs_updates: true, update: downloaded, settings: { ...engine().settings, whats_new_seen: "2.1.0" } }) });
+  await next.click();
+  await expect(dialog.getByRole("heading", { name: "Desktop only" })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Full changelog" })).toHaveCount(0);
+  await next.click();
+  await expect(dialog.getByRole("heading", { name: "Older highlight" })).toBeVisible();
+  await expect(dialog.getByText("v2.0.0")).toBeVisible();
+  expect(await dialog.innerText()).not.toMatch(/[—→←↗]/);
+  await dialog.getByRole("button", { name: "Full changelog" }).click();
+  await expect(page.getByRole("dialog", { name: "Update available" })).toBeVisible();
+});
+
+test("what's new waits until the introduction has been seen", async ({ page }) => {
+  await updatedHub(page, "1.0.0");
+  await expect(page.getByRole("dialog", { name: "How PrintGuard works" })).toBeVisible();
+  expect(await lastSent(page, "settings.update")).toBeUndefined();
+});
+
+test("what's new stays shut on a hub that has seen this release", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("pg.intro.seen", "1"));
+  await updatedHub(page, "2.1.0");
+  await expect(page.locator("main h1")).toBeAttached();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await lastSent(page, "settings.update")).toBeUndefined();
+});
+
+test("what's new reopens the latest release from Settings, leaving out pages that don't apply", async ({ page }) => {
+  await dashboard(page, { engine: engine({ version: "2.1.0" }) });
+  await withReleases(page, RELEASES.slice(1));
+  await routeTo(page, "/settings/updates");
+  await page.getByRole("button", { name: "What's new" }).click();
+  const dialog = page.getByRole("dialog", { name: "What's new" });
+  await expect(dialog.getByRole("heading", { name: "Newest highlight" })).toBeVisible();
+  await expect(dialog.getByRole("progressbar")).toContainText("1 of 1");
+  await expect(dialog.getByRole("button", { name: "Full changelog" })).toBeVisible();
+});
+
+test("what's new keeps the last three releases at most, newest first and none ahead of this version", async ({ page }) => {
+  const [major, minor, patch] = readFileSync(new URL("../../pyproject.toml", import.meta.url), "utf8").match(/^version = "(.+)"$/m)![1].split(".").map(Number);
+  await dashboard(page);
+  const versions: number[][] = await page.evaluate(async () =>
+    (await import("/src/guide.tsx" as string)).WHATS_NEW.map((release: { version: string }) => release.version.split(".").map(Number)),
+  );
+  const rank = ([a, b, c]: number[]) => a * 1e6 + b * 1e3 + c;
+  expect(versions.length).toBeLessThanOrEqual(3);
+  versions.forEach((version) => expect(version).toHaveLength(3));
+  versions.slice(1).forEach((version, i) => expect(rank(version)).toBeLessThan(rank(versions[i])));
+  if (versions.length) expect(rank(versions[0])).toBeLessThanOrEqual(rank([major, minor, patch]));
 });
 
 test("the introduction offers automatic updates only where the hub installs its own, switched on for a new hub", async ({ page }) => {
