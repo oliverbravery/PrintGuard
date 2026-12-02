@@ -100,8 +100,8 @@ export const INTRO: GuideSection[] = [
     title: "Pick a detection model",
     body: (
       <>
-        Standard catches the most failures and is the best default. Light trades some accuracy for around 2.5x the speed
-        if you're on slower hardware or watching several cameras. You can switch models any time under Settings, in
+        Light is the default and catches as many failed prints as Standard at around 2.5x the speed. Standard is the
+        most accurate frame by frame if your hardware has room for it. You can switch models any time under Settings, in
         Detection.
       </>
     ),
