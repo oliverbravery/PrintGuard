@@ -95,6 +95,9 @@ test("picking a detection model in Settings sends it and marks it in use", async
   await expect.poll(() => commands.filter((c) => c.cmd === "settings.update").map((c) => c.patch)).toEqual([{ model: "light" }]);
   await expect(light).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("group", { name: "Failed prints caught against latency for each model" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Detection model" }).getByRole("button", { name: /^Standard/ })).toContainText("First layer50%");
+  await page.getByRole("button", { name: "First layer flagged" }).click();
+  await expect(page.getByRole("group", { name: "First layer flagged against latency for each model" })).toBeVisible();
 });
 
 test("a rename still waiting to send is dropped when its monitor or camera is deleted", async ({ page }) => {

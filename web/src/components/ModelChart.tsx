@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { BENCHMARKS, FAMILIES, GOLD_TEST, type Benchmark, type ModelFamily, type ModelId } from "../models";
+import { BENCHMARKS, FAILURE_TYPES, FAMILIES, GOLD_TEST, type Benchmark, type ModelFamily, type ModelId } from "../models";
 import { NewTab } from "./NewTab";
 
 type Key = Benchmark["id"] | ModelFamily;
@@ -29,6 +29,15 @@ const METRICS: Metric[] = [
   { id: "roc", label: "ROC-AUC", value: (m) => m.roc, max: 1, ticks: QUARTERS, tick: (v) => v.toFixed(2), format: (v) => v.toFixed(3) },
   { id: "r80", label: "Recall at 80% precision", value: (m) => m.r80, max: 1, ticks: QUARTERS, tick: (v) => `${v * 100}%`, format: percent },
   { id: "r90", label: "Recall at 90% precision", value: (m) => m.r90, max: 1, ticks: QUARTERS, tick: (v) => `${v * 100}%`, format: percent },
+  ...FAILURE_TYPES.map((type) => ({
+    id: type.id,
+    label: `${type.label} flagged`,
+    value: (m: Benchmark) => m.flagged[type.id],
+    max: 1,
+    ticks: QUARTERS,
+    tick: (v: number) => `${v * 100}%`,
+    format: percent,
+  })),
 ];
 const X_TICKS = [3, 10, 30, 100, 300, 1000];
 const X_MIN = 3;
@@ -324,7 +333,8 @@ export function ModelChart({ selected }: { selected?: ModelId }) {
         Tested on {GOLD_TEST.frames.toLocaleString("en-GB")} curated frames from {GOLD_TEST.hubs} PrintGuard hubs none of the models had seen before,
         with latency measured on one CPU thread of an M1 Max. Caught and false alarms count whole prints ({GOLD_TEST.failedPrints} failed and{" "}
         {GOLD_TEST.goodPrints} good), alerting after 3 frames in a row at 0.75. Obico's scores aren't probabilities, so its thresholds were
-        matched on separate validation frames.{" "}
+        matched on separate validation frames. Flagged is the share of a failure's frames scoring 0.75 or more, out of{" "}
+        {new Intl.ListFormat("en-GB").format(FAILURE_TYPES.map((type) => `${type.frames} ${type.label.toLowerCase()}`))} frames. None of the models flag blobs yet.{" "}
         <a
           className="text-accent underline hover:opacity-80"
           href="https://oliverbravery.uk/blog/rebuilding-printguards-brain"
