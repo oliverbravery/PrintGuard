@@ -191,6 +191,8 @@ uv version --bump patch   # or minor / major (updates pyproject.toml and uv.lock
 
 That section is published verbatim as the GitHub release notes. The date must match the day the release merges into `main` in London time (both the PR check and the release workflow enforce this; if midnight passes before merging, update the date first, or fix it in a follow-up PR if a release job stops early).
 
+The release branch also owns the dashboard's What's new dialog, which an updated hub shows once. If the release has anything users should see or act on, add an entry for it at the top of `WHATS_NEW` in [web/src/guide.tsx](web/src/guide.tsx), with three pages at most. Delete any page it supersedes, drop entries older than the last three releases and check each remaining page's `shownWhen` still holds. A test in `web/tests/dashboard.spec.ts` fails when the list runs past three releases, falls out of order or gets ahead of `pyproject.toml`.
+
 Five required checks guard `main` (PRs into a release branch run the first four without **launch** or the date check):
 
 | Check | What it verifies |
