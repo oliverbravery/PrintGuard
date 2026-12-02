@@ -18,6 +18,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - Frames sent for training note what was true when they were scored, such as the model, the alert settings and the printer's progress, along with how the print ended and whether a print PrintGuard paused was resumed. [docs/feedback.md](docs/feedback.md#whats-sent) lists all of it.
 - FlashForge's Adventurer 5M, 5M Pro and AD5X connect on stock firmware over their local HTTP API, so a defect pauses the print and you can preheat them and send them G-code. The integration is experimental.
 - The dashboard shows each release's highlights once after you update, and you can open them again under Settings, in Updates.
+- Picking a detection model shows how much of each kind of failure it flags, such as spaghetti and first-layer failures.
 - The printer state in the API and plugins has an `outcome` saying how the last print ended (finished, cancelled or error) where the printer says.
 
 ### Changed
