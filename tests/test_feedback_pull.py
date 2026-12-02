@@ -188,7 +188,7 @@ def test_a_label_named_like_the_rows_own_field_cannot_replace_it(pull: types.Mod
 
 def test_a_bundle_is_unpacked_into_clean_context_frames_and_the_prints_trace(pull: types.ModuleType, tmp_path: Path) -> None:
     marked = jpeg(comment=b"COMMENT-MARKER")
-    bucket = Bucket({key(1): bundled([marked, jpeg((32, 24))], gzip.compress(json.dumps(TRACE).encode()), context_offsets="15,60.2"), key(2): bundled([jpeg()], None, context_offsets="14.9")})
+    bucket = Bucket({key(1): bundled([marked, jpeg((32, 24))], gzip.compress(json.dumps(TRACE).encode(), mtime=0), context_offsets="15,60.2"), key(2): bundled([jpeg()], None, context_offsets="14.9")})
 
     assert pull.pull(bucket, tmp_path) == (2, 0)
 
@@ -204,24 +204,24 @@ def test_a_bundle_is_unpacked_into_clean_context_frames_and_the_prints_trace(pul
 
 
 def test_a_trace_is_rebuilt_from_its_own_fields(pull: types.ModuleType) -> None:
-    assert pull.checked_trace(gzip.compress(json.dumps({**TRACE, "extra": "x", "settings": None}).encode())) == {**TRACE, "settings": None}
+    assert pull.checked_trace(gzip.compress(json.dumps({**TRACE, "extra": "x", "settings": None}).encode(), mtime=0)) == {**TRACE, "settings": None}
 
 
 @pytest.mark.parametrize(
     "trace",
     [
         b"not gzip",
-        gzip.compress(json.dumps(TRACE).encode())[:-9],
-        gzip.compress(b"[" * 100_000),
-        gzip.compress(json.dumps({**TRACE, "pad": "x" * (2 * 1024 * 1024)}).encode()),
-        gzip.compress(json.dumps({**TRACE, "v": 2}).encode()),
-        gzip.compress(json.dumps({**TRACE, "alerts": ["../escape"]}).encode()),
-        gzip.compress(json.dumps({**TRACE, "settings": {**TRACE["settings"], "model": "light\u001b[2J"}}).encode()),
-        gzip.compress(json.dumps({**TRACE, "settings": {**TRACE["settings"], "consecutive": True}}).encode()),
-        gzip.compress(json.dumps({**TRACE, "buckets": [[0, 0.1, 1, 2, "printing", 1.0]]}).encode()),
-        gzip.compress(json.dumps({**TRACE, "buckets": [[0, 0.1, 1, 0, "melting", 1.0]]}).encode()),
-        gzip.compress(json.dumps({**TRACE, "buckets": [[0, 0.1, 1, 0, "printing"]]}).encode()),
-        gzip.compress(json.dumps({**TRACE, "started": float("nan")}).encode()),
+        gzip.compress(json.dumps(TRACE).encode(), mtime=0)[:-9],
+        gzip.compress(b"[" * 100_000, mtime=0),
+        gzip.compress(json.dumps({**TRACE, "pad": "x" * (2 * 1024 * 1024)}).encode(), mtime=0),
+        gzip.compress(json.dumps({**TRACE, "v": 2}).encode(), mtime=0),
+        gzip.compress(json.dumps({**TRACE, "alerts": ["../escape"]}).encode(), mtime=0),
+        gzip.compress(json.dumps({**TRACE, "settings": {**TRACE["settings"], "model": "light\u001b[2J"}}).encode(), mtime=0),
+        gzip.compress(json.dumps({**TRACE, "settings": {**TRACE["settings"], "consecutive": True}}).encode(), mtime=0),
+        gzip.compress(json.dumps({**TRACE, "buckets": [[0, 0.1, 1, 2, "printing", 1.0]]}).encode(), mtime=0),
+        gzip.compress(json.dumps({**TRACE, "buckets": [[0, 0.1, 1, 0, "melting", 1.0]]}).encode(), mtime=0),
+        gzip.compress(json.dumps({**TRACE, "buckets": [[0, 0.1, 1, 0, "printing"]]}).encode(), mtime=0),
+        gzip.compress(json.dumps({**TRACE, "started": float("nan")}).encode(), mtime=0),
     ],
 )
 def test_a_trace_that_is_not_what_a_hub_sends_is_turned_away(pull: types.ModuleType, trace: bytes) -> None:

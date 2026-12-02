@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 MAX_PRINT_BYTES = 512 * 1024 * 1024
 MAX_SAMPLE_BYTES = gcode.HEAD_BYTES + gcode.TAIL_BYTES + 1
 ADD_TIMEOUT_S = 120.0
-GENERATED_NAME = re.compile(rf"^(?:[0-9a-f]{{8}}\.(?:{'|'.join(FORMATS)}|thumb)|review-[0-9a-f]+-[0-9a-f]+\.jpg|recording-[0-9a-f]+\.(?:frames|index))$")
+GENERATED_NAME = re.compile(rf"^(?:[0-9a-f]{{8}}\.(?:{'|'.join(FORMATS)}|thumb)|review-[0-9a-f]+-(?:[0-9a-f]+|ctx[0-9]+)\.jpg|review-[0-9a-f]+\.trace|recording-[0-9a-f]+\.(?:frames|index))$")
 THUMBNAIL_CACHE_CONTROL = "private, max-age=31536000, immutable"
 
 

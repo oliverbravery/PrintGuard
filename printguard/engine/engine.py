@@ -88,7 +88,7 @@ PLUGIN_RESERVED_HEADERS = ("Host", "Connection", PLUGIN_HEADER)
 CALL_TTL_S = 30.0
 FEEDBACK_RETRY_S = 6 * 3600.0
 FEEDBACK_RECHECK_S = 60.0
-FEEDBACK_UNSENDABLE = ("details", "not_jpeg", "too_large", "length")
+FEEDBACK_UNSENDABLE = ("details", "not_jpeg", "too_large", "length", "bad_bundle")
 LOOP_RETRY_S = 1.0
 FAILURE_REPORT_EVERY_S = 30.0
 NOTIFY_TIMEOUT_S = 30.0
@@ -1159,7 +1159,9 @@ class Engine:
         Each frame goes with what was true when it was scored, and the
         monitor's alert rule as it stands now for a frame that has none of its
         own, such as one added from the recording. Anything not known is left
-        out rather than sent empty.
+        out rather than sent empty. A frame goes with the context frames
+        snapshotted for it, and the first frame the inbox takes carries the
+        print's score trace.
         """
         submission = review.submission or {}
         try:
@@ -1179,6 +1181,7 @@ class Engine:
                 "outcome": review.outcome,
             }
             submission["code"] = submission["retry_at"] = None
+            trace = await self.reviews.trace(review) if not submission["sent"] else None
             for frame in review.unsent():
                 frame_details = {
                     **{key: frame.get(key) for key in SCORED_KEYS},
@@ -1192,7 +1195,12 @@ class Engine:
                     "resumed": frame["pause"] == "resumed" if "pause" in frame else None,
                 }
                 details = {key: value for part in (print_details, frame_details) for key, value in part.items() if value is not None}
-                taken = await self._send_frame(frame_key(review.id, frame["id"]), details)
+                context = await self.reviews.read_context(review.id, submission["context"].get(frame["id"], []))
+                if context:
+                    details["context_offsets"] = [round(frame["ts"] - ts, 1) for ts, _ in context]
+                taken = await self._send_frame(frame_key(review.id, frame["id"]), details, [jpeg for _, jpeg in context], trace)
+                if taken:
+                    trace = None
                 chosen = review.submission
                 if chosen is not None and frame["id"] in chosen["labels"]:
                     if taken:
@@ -1202,10 +1210,8 @@ class Engine:
                 if chosen is not submission:
                     break
             else:
-                if submission["sent"]:
-                    review.status = "sent"
-                else:
-                    review.submission, review.status = None, "ready"
+                await self._tidy_up("delete what a print kept to send", self.reviews.finish_sending(review))
+                if review.status != "sent":
                     for req_id in self._requesters(review):
                         self.emit({"event": "error", "message": "none of that print's frames could be sent", "req_id": req_id})
         except Exception as exc:
@@ -1237,12 +1243,14 @@ class Engine:
         """The ``req_id`` of every request an upload answers, or one None when the clock started it."""
         return [req_id for req_id in self._send_requests[review.id] if req_id is not None] or [None]
 
-    async def _send_frame(self, key: str, details: dict[str, Any]) -> bool:
+    async def _send_frame(self, key: str, details: dict[str, Any], context: list[bytes], trace: bytes | None) -> bool:
         """Uploads one kept frame, passing over one that can never be sent.
 
         Args:
             key: The file store key of the frame's JPEG.
             details: The frame's print and frame ids, label, kind, score and context.
+            context: The recorded frames from before it to send with it.
+            trace: The print's gzipped score trace to send with it, or None.
 
         Returns:
             Whether the inbox took the frame.
@@ -1253,7 +1261,7 @@ class Engine:
         try:
             jpeg = await self._fit_for_feedback(await self.platform.files.read(key))
             if jpeg is not None:
-                await self._put_feedback_frame(jpeg, details)
+                await self._put_feedback_frame(jpeg, details, context, trace)
                 return True
             logger.warning("feedback frame %s is too big, so it was not sent", key)
         except FileNotFoundError:
@@ -1272,7 +1280,7 @@ class Engine:
         smaller = await self.platform.encode_jpeg(vision.shrink(rgb, FEEDBACK_SMALLER_PX)) if rgb is not None else None
         return smaller if smaller and len(smaller) <= feedback.FRAME_BYTES_MAX else None
 
-    async def _put_feedback_frame(self, jpeg: bytes, details: dict[str, Any]) -> None:
+    async def _put_feedback_frame(self, jpeg: bytes, details: dict[str, Any], context: list[bytes], trace: bytes | None) -> None:
         """Uploads a frame, registering the hub first and once more if its token is not recognised.
 
         Prints sent together register one at a time, and each uses the token
@@ -1286,7 +1294,7 @@ class Engine:
                     self.save()
                 tried = self.feedback_token
             try:
-                return await feedback.put_frame(self.platform.http, tried, jpeg, details)
+                return await feedback.put_frame(self.platform.http, tried, jpeg, details, context, trace)
             except feedback.Refused as refused:
                 if refused.code != "token" or renew:
                     raise
@@ -1927,7 +1935,8 @@ class Engine:
         review = self.reviews.get(message["id"])
         if review is None:
             raise LookupError(f"no review {message['id']}")
-        self._reply({"event": "review", **review.public(), "frames": review.frames, "timeline": self.reviews.timeline(review.id), "req_id": message.get("req_id")})
+        frames = [{**frame, "context": self.reviews.context(review, frame)} for frame in review.frames]
+        self._reply({"event": "review", **review.public(), "frames": frames, "timeline": self.reviews.timeline(review.id), "req_id": message.get("req_id")})
 
     async def _cmd_review_send(self, message: dict[str, Any]) -> None:
         """Records the frames a reviewer chose and starts uploading them.
@@ -1945,7 +1954,7 @@ class Engine:
         known = self.reviews.get(message["id"])
         monitor = self.monitors.get(known.monitor_id) if known else None
         printer = self.printers.get(monitor.get("printer_id") or "") if monitor else None
-        review = self.reviews.submit(
+        review = await self.reviews.submit(
             message["id"],
             failures=set(message.get("failures") or []),
             removed=set(message.get("removed") or []),
@@ -1961,7 +1970,7 @@ class Engine:
         self._start_send(review, message.get("req_id"))
 
     async def _cmd_review_dismiss(self, message: dict[str, Any]) -> None:
-        self.reviews.dismiss(message["id"])
+        await self.reviews.dismiss(message["id"])
 
     async def _cmd_review_delete(self, message: dict[str, Any]) -> None:
         await self.reviews.delete(message["id"])

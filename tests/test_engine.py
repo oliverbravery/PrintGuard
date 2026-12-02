@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import email.policy
+import gzip
 import hashlib
 import io
 import json
@@ -16,6 +18,8 @@ import time
 import tracemalloc
 import zipfile
 import zlib
+from email.parser import BytesParser
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 from contextlib import asynccontextmanager
 
@@ -3458,11 +3462,132 @@ async def test_prints_queued_to_send_do_not_push_out_the_print_that_just_ended(m
         await library.sample(monitor, frame, 0.1, started, _scoring(), False, recording=False, answered=True)
         library.settle({"m": monitor}, {}, set(), True)
         if started < 200.0:
-            library.submit(library.public(0)[-1]["id"], set(), set(), "")
+            await library.submit(library.public(0)[-1]["id"], set(), set(), "")
 
     await library.sample(monitor, frame, 0.1, 300.0, _scoring(), False, recording=False, answered=True)
 
     assert [review["status"] for review in library.public(0)] == ["queued", "queued", "ready", "running"], "the print waiting for its review was deleted"
+
+
+class _Printers(dict):
+    """A printer registry holding one printer, ``p``, whose status a test sets."""
+
+    def __init__(self, status: str) -> None:
+        super().__init__(p=SimpleNamespace(reported_status=status, device_state=None))
+
+
+async def _paused_print(platform: FakePlatform) -> tuple[reviews.ReviewLibrary, reviews.Review, float]:
+    """Records a print every 5 s with a spaced frame every minute, paused for a moment at 200 s in, then ended at 300 s.
+
+    Returns:
+        The library, the finished print and the wall-clock time its first frame was scored.
+    """
+    library = reviews.ReviewLibrary(platform)
+    frame = Frame(rgb=np.zeros((480, 640, 3), dtype=np.uint8), seq=1.0, ts=0.0)
+    monitor = {"id": "m", "threshold": 0.75, "consecutive": 3, "printer_id": "p", "enabled": True}
+    scoring = reviews.Scoring(**{**vars(_scoring()), "status": "printing", "progress": 12.0})
+    base = time.time() - 200.0
+    for offset in range(0, 305, 5):
+        if offset == 200:
+            for status in ("paused", "paused", "printing"):
+                library.settle({"m": monitor}, _Printers(status), set(), True)
+        await library.sample(monitor, frame, 0.8 if offset == 60 else 0.1, base + offset, scoring, False, recording=True, answered=True)
+    library.settle({"m": monitor}, _Printers("idle"), set(), True)
+    return library, next(iter(library._reviews.values())), base
+
+
+async def test_a_kept_frame_is_sent_with_the_recorded_frames_nearest_15_and_60_seconds_before_it_never_across_a_pause() -> None:
+    platform = FakePlatform()
+    library, review, base = await _paused_print(platform)
+    spaced = {round(frame["ts"] - base): frame for frame in review.of_kind("spaced")}
+
+    picks = {at: [round(pick["ts"] - base) for pick in library.context(review, frame)] for at, frame in spaced.items()}
+
+    assert len(review.pauses) == 1 and base + 195 < review.pauses[0] < base + 205, "one pause seen on three reads was not noted once"
+    assert picks == {0: [], 60: [45, 0], 120: [105, 60], 180: [165, 120], 240: [225], 300: [285, 240]}, "a context frame came from across the pause"
+    assert library.context(review, {**spaced[60], "kind": "streak"}) == [], "a streak frame has context, though its alert does"
+    assert [pick["index"] for pick in library.context(review, spaced[60])] == [9, 0]
+
+
+async def test_pressing_send_snapshots_context_frames_small_leaving_out_any_near_a_removed_frame() -> None:
+    platform = FakePlatform()
+    encoded: list[tuple[int, int]] = []
+    encode = platform.encode_jpeg
+
+    async def recording_shape(rgb: np.ndarray) -> bytes | None:
+        encoded.append(rgb.shape[:2])
+        return await encode(rgb)
+
+    async def recorded_at_640_by_480(data: bytes) -> np.ndarray:
+        return np.zeros((480, 640, 3), dtype=np.uint8)
+
+    library, review, base = await _paused_print(platform)
+    platform.encode_jpeg, platform.decode_jpeg = recording_shape, recorded_at_640_by_480
+    spaced = {round(frame["ts"] - base): frame for frame in review.of_kind("spaced")}
+
+    await library.submit(review.id, set(), {spaced[120]["id"]}, "")
+    await library.tidy_recordings(time.time(), 7)
+
+    at = {frame["id"]: round(frame["ts"] - base) for frame in review.of_kind("spaced")}
+    context = {at[frame_id]: [round(pick["ts"] - base) for pick in picks] for frame_id, picks in review.submission["context"].items() if frame_id in at}
+    assert context == {60: [45, 0], 180: [165], 240: [225], 300: [285, 240]}, "a context frame within 15 s of the removed frame is sent"
+    assert encoded and set(encoded) == {(320, 427)}, "context frames are not snapshotted at 320 px"
+    assert not _recording_files(platform), "the recording outlived pressing Send"
+    snapshots = set(_context_keys_on_disk(platform))
+    assert snapshots == set(reviews._context_keys(review))
+    assert snapshots <= library.stored_keys()
+
+    await library.submit(review.id, set(), {spaced[120]["id"], spaced[240]["id"]}, "")
+
+    assert [round(pick["ts"] - base) for pick in review.submission["context"][spaced[300]["id"]]] == [285], "re-sending without the recording kept a context frame near a newly removed frame"
+    assert set(_context_keys_on_disk(platform)) == set(reviews._context_keys(review)), "a snapshot no longer sent was kept"
+
+    await library.dismiss(review.id)
+
+    assert not _context_keys_on_disk(platform), "dismissing a print kept its snapshots"
+
+
+async def test_the_score_trace_counts_every_scored_frame_in_5_second_buckets_and_widens_them_to_fit(monkeypatch) -> None:
+    platform = FakePlatform()
+    library, review, base = await _paused_print(platform)
+    await library.submit(review.id, set(), set(), "")
+
+    trace = json.loads(gzip.decompress(await library.trace(review)))
+
+    assert trace["v"] == 1 and trace["bucket_s"] == 5 and trace["started"] == round(base, 1)
+    assert trace["settings"] == {"threshold": 0.75, "consecutive": 3, "cooldown_s": 60, "on_defect": "none", "model": "standard"}
+    assert trace["alerts"] == []
+    assert len(trace["buckets"]) == 61 and trace["buckets"][12] == [60, 0.8, 1, 1, "printing", 12.0]
+    assert [bucket[0] for bucket in trace["buckets"]] == list(range(0, 305, 5)), "the last bucket, still open when the print ended, was left out"
+
+    library._buckets[review.id] = [7, 0.9, 3, 2, "paused", 50.0]
+    widened = json.loads(gzip.decompress(await library.trace(review)))
+    assert widened["buckets"][1] == [5, 0.9, 4, 2, "paused", 50.0], "two counts in one bucket were not merged"
+
+    monkeypatch.setattr(reviews, "TRACE_BYTES_MAX", 300)
+    narrow = await library.trace(review)
+    assert len(narrow) <= 300 and json.loads(gzip.decompress(narrow))["bucket_s"] > 5
+
+
+async def test_a_print_dropped_or_switched_off_takes_its_trace_and_snapshots_with_it() -> None:
+    platform = FakePlatform()
+    library, review, _ = await _paused_print(platform)
+    await library.submit(review.id, set(), set(), "")
+    assert reviews.trace_key(review.id) in platform.files.blobs and _context_keys_on_disk(platform)
+
+    await library.stop_asking()
+
+    assert reviews.trace_key(review.id) not in platform.files.blobs and not _context_keys_on_disk(platform)
+
+    library, review, _ = await _paused_print(platform)
+    await library.submit(review.id, set(), set(), "")
+    await library.forget("m")
+
+    assert not [key for key in platform.files.blobs if key.startswith("review-")]
+
+
+def _context_keys_on_disk(platform: FakePlatform) -> list[str]:
+    return [key for key in platform.files.blobs if "-ctx" in key]
 
 
 async def test_a_print_left_with_no_frames_is_dropped_before_one_with_alert_frames(monkeypatch) -> None:
@@ -3579,12 +3704,27 @@ def _inbox(platform: FakePlatform, monkeypatch, refuse=lambda uploads: None) -> 
             answer = refuse(uploads)
             if answer is not None:
                 return answer
-            uploads.append({"authorization": request["headers"]["Authorization"], "jpeg": request["data"], **json.loads(request["headers"]["X-Frame"])})
+            uploads.append({"authorization": request["headers"]["Authorization"], **_unbundled(request), **json.loads(request["headers"]["X-Frame"])})
             return 201, {}
         return await passthrough(method, url, **request)
 
     monkeypatch.setattr(platform, "http", http)
     return uploads
+
+
+def _unbundled(request: dict) -> dict:
+    """Reads an upload as the Worker does, into the frame, its context frames and the print's inflated trace."""
+    content_type = request["headers"]["Content-Type"]
+    if content_type == "image/jpeg":
+        return {"jpeg": request["data"], "context": [], "trace": None}
+    message = BytesParser(policy=email.policy.default).parsebytes(f"Content-Type: {content_type}\r\n\r\n".encode() + request["data"])
+    parts = [(part.get_param("name", header="content-disposition"), part.get_payload(decode=True)) for part in message.iter_parts()]
+    trace = next((data for name, data in parts if name == "trace"), None)
+    return {
+        "jpeg": next(data for name, data in parts if name == "frame"),
+        "context": [data for name, data in parts if name == "context"],
+        "trace": json.loads(gzip.decompress(trace)) if trace else None,
+    }
 
 
 def _slow_inbox(platform: FakePlatform, monkeypatch) -> list[dict]:
@@ -3645,6 +3785,40 @@ async def test_a_reviewed_print_is_sent_with_its_labels(monkeypatch) -> None:
     assert state["feedback_hub"] == "a" * 32 and TOKEN not in json.dumps(state), "the state names the hub and never carries its token"
     assert platform.state["feedback_token"] == TOKEN, "the token is kept so the hub registers once"
     assert platform.http_calls.count(("POST", f"{feedback.ENDPOINT}/register")) == 1
+
+
+async def test_each_frame_goes_with_its_context_and_the_first_one_the_inbox_takes_carries_the_prints_trace(monkeypatch) -> None:
+    monkeypatch.setattr(reviews, "RECORD_EVERY_S", 0.1)
+    monkeypatch.setattr(reviews, "SPACED_START_S", 0.3)
+    monkeypatch.setattr(reviews, "CONTEXT_TARGETS", ((0.3, 0.15), (0.8, 0.2)))
+    platform = FakePlatform(infer_s=0.02, failing=True)
+    refused: list[str] = []
+
+    def refuse_the_first(uploads: list[dict]) -> tuple[int, dict] | None:
+        if refused:
+            return None
+        refused.append("first")
+        return 415, {"code": "not_jpeg"}
+
+    uploads = _inbox(platform, monkeypatch, refuse=refuse_the_first)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine, wait_s=1.5)
+        await engine.handle({"cmd": "review.send", "id": review["id"], "failures": [], "removed": []})
+        outcome = await _sent(events)
+        left = [key for key in platform.files.blobs if "-ctx" in key or key.endswith(".trace")]
+
+    by_frame = {upload["frame"]: upload for upload in uploads}
+    traced = [upload for upload in uploads if upload["trace"]]
+    assert outcome["ok"] and len(uploads) == len(review["frames"]) - 1, "the frame the inbox turned away was sent anyway"
+    assert traced == uploads[:1], "the trace did not go once, with the first frame the inbox took"
+    assert traced[0]["trace"]["alerts"] == [frame["id"] for frame in _of_kind(review, "alert") if frame["id"] in by_frame]
+    assert any(frame["context"] for frame in review["frames"]) and not any(frame["context"] for frame in _of_kind(review, "streak"))
+    for frame in review["frames"]:
+        if frame["id"] in by_frame:
+            sent = by_frame[frame["id"]]
+            assert len(sent["context"]) == len(frame["context"]) and all(jpeg == b"\xff\xd8fake" for jpeg in sent["context"])
+            assert sent.get("context_offsets", []) == [round(frame["ts"] - pick["ts"], 1) for pick in frame["context"]]
+    assert not left, "a sent print kept its snapshots or its score trace"
 
 
 def _scripted(platform: FakePlatform, scores: list[float]) -> None:
@@ -6721,6 +6895,11 @@ _FAKE_TOKEN = {"id": "t1", "name": "t", "scope": "read", "hash": "0" * 64, "hint
         {"reviews": [{**_QUEUED_REVIEW, "frames": [{**_FAKE_FRAME, "pause": "maybe"}]}]},
         {"reviews": [{**_QUEUED_REVIEW, "outcome": "abandoned"}]},
         {"reviews": [{**_QUEUED_REVIEW, "underway": "yes"}]},
+        *({"reviews": [{**_QUEUED_REVIEW, "pauses": junk}]} for junk in ("x", [None], [True])),
+        *(
+            {"reviews": [{**_QUEUED_REVIEW, "submission": {**_QUEUED_REVIEW["submission"], "context": junk}}]}
+            for junk in ([], {"f1": {}}, {"f1": [{"index": "../x", "ts": 1.0}]}, {"f1": [{"index": -1, "ts": 1.0}]}, {"f1": [{"index": True, "ts": 1.0}]}, {"f1": [{"index": 1}]})
+        ),
         *({"tokens": [{**_FAKE_TOKEN, "hash": junk}]} for junk in ([], {}, None, 5)),
         {"tokens": [{**_FAKE_TOKEN, "scope": "root"}]},
         {"tokens": [{**_FAKE_TOKEN, "created": "now"}]},
