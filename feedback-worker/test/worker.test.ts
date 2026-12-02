@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import worker, { expiresSoon, networkOf, reminders } from "../src";
 import type { Reservation } from "../src/gate";
 import {
+  BUNDLE_BYTES_MAX,
+  CONTEXT_BYTES_MAX,
   DAY_MS,
   EXPIRY_DAYS,
   EXPIRY_WARN_DAYS,
@@ -11,6 +13,7 @@ import {
   REGISTRATIONS_PER_NETWORK,
   STORED_BYTES_MAX,
   STORED_BYTES_WARN,
+  TRACE_BYTES_MAX,
   UPLOADS_PER_DAY,
   UPLOADS_PER_HUB,
   UPLOADS_PER_NETWORK,
@@ -21,6 +24,22 @@ const ORIGIN = "https://feedback.example";
 const jpegOf = (width: number, height: number, extra: number[] = []) =>
   new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, height >> 8, height & 0xff, width >> 8, width & 0xff, 1, 1, 0x11, 0, ...extra, 0xff, 0xd9]);
 const JPEG = jpegOf(16, 16);
+
+const GZIP = new Uint8Array([0x1f, 0x8b, 0x08, ...Array<number>(17).fill(0)]);
+const BOUNDARY = "pg0123456789abcdef";
+const BUNDLE = `multipart/form-data; boundary=${BOUNDARY}`;
+const part = (name: string, bytes: Uint8Array, filename = name) => [name, bytes, filename] as const;
+const bundleOf = (...parts: (readonly [string, Uint8Array, string])[]) => {
+  const text = (value: string) => [...new TextEncoder().encode(value)];
+  return new Uint8Array([
+    ...parts.flatMap(([name, bytes, filename]) => [
+      ...text(`--${BOUNDARY}\r\nContent-Disposition: form-data; name="${name}"${filename ? `; filename="${filename}"` : ""}\r\n\r\n`),
+      ...bytes,
+      ...text("\r\n"),
+    ]),
+    ...text(`--${BOUNDARY}--\r\n`),
+  ]);
+};
 
 const callWorker = (request: Parameters<typeof worker.fetch>[0], bindings: Env, context = createExecutionContext()) =>
   worker.fetch(request, bindings, context);
@@ -44,21 +63,21 @@ const frameId = (index: number) => index.toString(16).padStart(12, "0");
 const register = (address: string, headers: Record<string, string> = { "Content-Type": "application/json" }) =>
   exports.default.fetch(`${ORIGIN}/register`, { method: "POST", headers: { "CF-Connecting-IP": address, ...headers }, body: "{}" });
 
-const frameRequest = (token: string, address: string, frame: string, body: Uint8Array = JPEG, changes: Record<string, unknown> = {}) =>
+const frameRequest = (token: string, address: string, frame: string, body: Uint8Array = JPEG, changes: Record<string, unknown> = {}, contentType = "image/jpeg") =>
   new Request<unknown, IncomingRequestCfProperties>(`${ORIGIN}/frame`, {
     method: "PUT",
     headers: {
       Authorization: `Bearer ${token}`,
       "CF-Connecting-IP": address,
-      "Content-Type": "image/jpeg",
+      "Content-Type": contentType,
       "Content-Length": String(body.byteLength),
       "X-Frame": JSON.stringify(details(frame, changes)).replace(/[\u0080-\uffff]/g, (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`),
     },
     body,
   });
 
-const upload = (token: string, address: string, frame: string, body: Uint8Array = JPEG, changes: Record<string, unknown> = {}) =>
-  exports.default.fetch(frameRequest(token, address, frame, body, changes));
+const upload = (token: string, address: string, frame: string, body: Uint8Array = JPEG, changes: Record<string, unknown> = {}, contentType = "image/jpeg") =>
+  exports.default.fetch(frameRequest(token, address, frame, body, changes, contentType));
 
 type PendingPut = { key: string; finish: (error?: Error) => Promise<void> };
 
@@ -340,6 +359,61 @@ describe("uploading a frame", () => {
     expect((await upload(token, "203.0.113.14", frameId(3998))).status).toBe(201);
     expect(await code(await upload(token, "203.0.113.14", frameId(3999)))).toBe("hub_daily");
     expect((await upload(token, "203.0.113.14", frameId(3000))).status).toBe(201);
+  });
+
+  it("stores a frame with its context and the print's trace as one object, counted as one upload at its full size", async () => {
+    const token = await issueToken(env.TOKEN_SECRET);
+    const hub = token.split(".")[0];
+    const body = bundleOf(part("frame", JPEG), part("context", jpegOf(8, 8)), part("context", jpegOf(9, 9)), part("trace", GZIP));
+    const before = await gateState();
+
+    expect((await upload(token, "203.0.113.20", frameId(8600), body, { context_offsets: [15, 60.2] }, BUNDLE)).status).toBe(201);
+
+    const stored = await env.FRAMES.get(`${hub}/aaaaaaaaaaaa/${frameId(8600)}.jpg`);
+    expect(new Uint8Array(await stored!.arrayBuffer())).toEqual(body);
+    expect(stored!.httpMetadata?.contentType).toBe(BUNDLE);
+    expect(stored!.customMetadata).toMatchObject({ context_offsets: "15,60.2" });
+    expect(await hubCount(hub)).toBe(1);
+    expect((await gateState()).stored).toBe(before.stored + body.byteLength);
+
+    const resent = countingCalls(env.FRAMES, "put");
+    const again = frameRequest(token, "203.0.113.20", frameId(8600), body, { context_offsets: [15, 60.2] }, BUNDLE);
+    expect((await callWorker(again, { ...env, FRAMES: resent.bucket })).status).toBe(201);
+    expect(resent.calls).toEqual([]);
+    expect(await hubCount(hub)).toBe(1);
+    expect((await upload(token, "203.0.113.20", frameId(8601), bundleOf(part("frame", JPEG), part("trace", GZIP)), {}, BUNDLE)).status).toBe(201);
+  });
+
+  it("turns away a bundle that is not what a hub sends, without taking quota for it", async () => {
+    const token = await issueToken(env.TOKEN_SECRET);
+    const context = { context_offsets: [15] };
+    const bad: [Uint8Array, Record<string, unknown>, string, number, string][] = [
+      [new Uint8Array([1, 2, 3]), {}, BUNDLE, 400, "bad_bundle"],
+      [bundleOf(part("context", JPEG)), context, BUNDLE, 400, "bad_bundle"],
+      [bundleOf(part("frame", JPEG), part("frame", JPEG)), {}, BUNDLE, 400, "bad_bundle"],
+      [bundleOf(part("frame", JPEG), part("extra", JPEG)), {}, BUNDLE, 400, "bad_bundle"],
+      [bundleOf(part("frame", JPEG), part("trace", GZIP), part("trace", GZIP)), {}, BUNDLE, 400, "bad_bundle"],
+      [bundleOf(part("frame", JPEG, "")), {}, BUNDLE, 400, "bad_bundle"],
+      [bundleOf(part("frame", JPEG), part("context", JPEG)), {}, BUNDLE, 400, "bad_bundle"],
+      [bundleOf(part("frame", JPEG)), context, BUNDLE, 400, "bad_bundle"],
+      [bundleOf(part("frame", JPEG), part("context", JPEG), part("context", JPEG), part("context", JPEG)), { context_offsets: [1, 2, 3] }, BUNDLE, 400, "details"],
+      [bundleOf(part("frame", JPEG), part("context", jpegOf(16, 16, Array<number>(CONTEXT_BYTES_MAX).fill(0)))), context, BUNDLE, 413, "too_large"],
+      [bundleOf(part("frame", JPEG), part("context", new Uint8Array([0x89, 0x50]))), context, BUNDLE, 415, "not_jpeg"],
+      [bundleOf(part("frame", new Uint8Array([0x89, 0x50]))), {}, BUNDLE, 415, "not_jpeg"],
+      [bundleOf(part("frame", JPEG), part("trace", GZIP.slice(0, 19))), {}, BUNDLE, 400, "bad_bundle"],
+      [bundleOf(part("frame", JPEG), part("trace", new Uint8Array(20))), {}, BUNDLE, 400, "bad_bundle"],
+      [bundleOf(part("frame", JPEG), part("trace", new Uint8Array([...GZIP, ...Array<number>(TRACE_BYTES_MAX).fill(0)]))), {}, BUNDLE, 413, "too_large"],
+      [new Uint8Array(BUNDLE_BYTES_MAX + 1), {}, BUNDLE, 413, "too_large"],
+      [JPEG, context, "image/jpeg", 400, "bad_bundle"],
+      [bundleOf(part("frame", JPEG)), {}, `multipart/form-data; boundary="${BOUNDARY}"`, 415, "not_jpeg"],
+    ];
+    const refusals = [];
+    for (const [index, [body, changes, contentType]] of bad.entries()) refusals.push(await upload(token, "203.0.113.21", frameId(8700 + index), body, changes, contentType));
+
+    expect(refusals.map((response) => response.status)).toEqual(bad.map(([, , , status]) => status));
+    expect(await Promise.all(refusals.map(code))).toEqual(bad.map(([, , , , refused]) => refused));
+    expect(await hubCount(token.split(".")[0])).toBeUndefined();
+    expect((await env.FRAMES.list({ prefix: token.split(".")[0] })).objects).toEqual([]);
   });
 
   it("answers closed when collection is switched off", async () => {
