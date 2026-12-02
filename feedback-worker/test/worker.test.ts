@@ -373,7 +373,7 @@ describe("two requests for one frame at once", () => {
     await env.GATE.getByName("gate").release(hub, "unrelated-network", key, counted);
   });
 
-  it("leaves an object that is already in the bucket as it is and counts nothing for the send", async () => {
+  it("leaves an object that is already in the bucket as it is and counts the send, so resending it cannot write to the bucket for free", async () => {
     const token = await issueToken(env.TOKEN_SECRET);
     const hub = token.split(".")[0];
     const key = `${hub}/aaaaaaaaaaaa/${frameId(7100)}.jpg`;
@@ -384,7 +384,7 @@ describe("two requests for one frame at once", () => {
 
     expect(response.status).toBe(201);
     expect((await env.FRAMES.head(key))!.customMetadata).toEqual({ label: "failure" });
-    expect(await hubCount(hub)).toBe(0);
+    expect(await hubCount(hub)).toBe(1);
     expect((await gateState()).stored).toBe(before.stored);
   });
 });

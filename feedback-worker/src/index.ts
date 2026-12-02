@@ -90,16 +90,18 @@ async function reserveAndWrite(env: Env, hub: string, network: string, key: stri
   }
   if ("code" in reserved) return refuse(reserved);
   if (reserved.uploads === 0) return (await env.FRAMES.head(key)) ? Response.json({}, { status: 201 }) : refuse(tooFast());
-  let written: R2Object | null = null;
+  let written: R2Object | null;
   try {
     written = await env.FRAMES.put(key, jpeg, {
       onlyIf: { etagDoesNotMatch: "*" },
       httpMetadata: { contentType: "image/jpeg" },
       customMetadata: Object.fromEntries(Object.entries(labels).map(([name, value]) => [name, String(value)])),
     });
-  } finally {
-    if (!written) await gate.release(hub, network, key, reserved);
+  } catch (error) {
+    await gate.release(hub, network, key, reserved);
+    throw error;
   }
+  if (!written) await gate.release(hub, network, key, { ...reserved, uploads: 0 });
   return Response.json({}, { status: 201 });
 }
 
