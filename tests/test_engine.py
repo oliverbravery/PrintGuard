@@ -6550,6 +6550,7 @@ async def test_a_value_a_setting_does_not_take_is_refused_rather_than_rewritten(
             ({"cmd": "settings.update", "patch": {"mqtt": {"port": True}}}, "MQTT port"),
             ({"cmd": "settings.update", "patch": {"update_check": "banana"}}, "update_check is true or false"),
             ({"cmd": "settings.update", "patch": {"catalogue_url": 5}}, "catalogue_url is an address"),
+            ({"cmd": "settings.update", "patch": {"whats_new_seen": 3}}, "whats_new_seen is a version"),
             ({"cmd": "settings.update", "patch": {"mqtt": {"host": "broker", "port": 0}}}, "MQTT port"),
             ({"cmd": "settings.update", "patch": {"mqtt": {"enabled": True, "host": "  "}}}, "MQTT needs the broker's host"),
             ({"cmd": "settings.update", "patch": {"mqtt": {"enabled": True}}}, "MQTT needs the broker's host"),
@@ -6754,6 +6755,23 @@ async def test_a_queued_review_and_a_token_as_saved_are_restored() -> None:
         assert engine.token_scopes() == {"0" * 64: "read"}
     finally:
         await engine.stop()
+
+
+async def test_only_a_hub_saved_before_this_version_is_shown_its_highlights() -> None:
+    fresh = Engine(FakePlatform())
+    await fresh.start()
+    saved_platform = FakePlatform()
+    saved_platform.state = {"settings": {"theme": "dark"}}
+    saved = Engine(saved_platform)
+    await saved.start()
+    try:
+        assert fresh.state_event()["settings"]["whats_new_seen"] == FakePlatform.version
+        assert saved.state_event()["settings"]["whats_new_seen"] == ""
+        await saved.request({"cmd": "settings.update", "patch": {"whats_new_seen": "2.1.0"}})
+        assert saved.state_event()["settings"]["whats_new_seen"] == "2.1.0"
+    finally:
+        await fresh.stop()
+        await saved.stop()
 
 
 async def test_a_stored_setting_of_the_wrong_kind_goes_back_to_its_default() -> None:

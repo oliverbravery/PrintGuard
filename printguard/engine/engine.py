@@ -136,6 +136,7 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "update_check": True,
     "auto_update": False,
     "skipped_version": "",
+    "whats_new_seen": "",
     "mqtt": {},
     "theme": "system",
     "themes": [],
@@ -287,9 +288,15 @@ class Engine:
         from, and any other would refuse every edit after it. A hub with no
         saved state installs its updates automatically, while one saved before
         that setting existed keeps installing them by hand until it is turned on.
+        A hub with no saved state has also seen its own version's highlights, so
+        only a hub that was updated is shown what's new.
         """
         persisted = self.platform.load_state() or {}
-        self.settings = {**SETTINGS_DEFAULTS, "auto_update": not persisted}
+        self.settings = {
+            **SETTINGS_DEFAULTS,
+            "auto_update": not persisted,
+            "whats_new_seen": "" if persisted else self.platform.version,
+        }
         self.settings.update({k: v for k, v in persisted.get("settings", {}).items() if k in SETTINGS_DEFAULTS})
         unusable = []
         for key, check in CHECKS.items():

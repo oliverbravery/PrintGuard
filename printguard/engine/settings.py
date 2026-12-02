@@ -33,10 +33,13 @@ def _true_or_false(label: str) -> Callable[[Any], bool]:
     return check
 
 
-def _version(raw: Any) -> str:
-    if not isinstance(raw, str):
-        raise ValueError("skipped_version is a version")
-    return raw
+def _version(label: str) -> Callable[[Any], str]:
+    def check(raw: Any) -> str:
+        if not isinstance(raw, str):
+            raise ValueError(f"{label} is a version")
+        return raw
+
+    return check
 
 
 def _recording_days(raw: Any) -> int:
@@ -68,7 +71,8 @@ CHECKS: dict[str, Callable[[Any], Any]] = {
     "notifiers": _channels,
     "update_check": _true_or_false("update_check"),
     "auto_update": _true_or_false("auto_update"),
-    "skipped_version": _version,
+    "skipped_version": _version("skipped_version"),
+    "whats_new_seen": _version("whats_new_seen"),
     "mqtt": _broker,
     "model": _one_of("model", "legacy", "light", "standard"),
     "inference_runtime": _one_of("inference runtime", "auto", "litert", "onnx"),
