@@ -192,6 +192,11 @@ heading in [CHANGELOG.md](CHANGELOG.md). The release branch owns the bump and th
 The changelog section is published **verbatim** as the GitHub release notes - write it for
 someone deciding whether to pull the new image, not about the implementation.
 
+The release branch also owns `WHATS_NEW` in [`web/src/guide.tsx`](web/src/guide.tsx), the What's
+new dialog an updated hub shows once. Add the release's highlights if users should see or act on
+something, delete pages it supersedes, drop entries older than three releases and check each
+remaining page's `shownWhen` still holds. A dashboard test fails if the list isn't kept that way.
+
 Five checks are required: **tests** (`uv run pytest`, the UI's `typecheck` and
 `test:sandbox`, and the feedback Worker's `typecheck` and tests), **audit** (`uv audit` and `npm audit`
 over the lockfiles), the production **image** build (which
