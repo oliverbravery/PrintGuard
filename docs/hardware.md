@@ -63,7 +63,7 @@ PrintGuard 3.0 bundles three detection models. You pick one during the first-run
 | Model | Architecture | Size | Latency | Failed prints caught | Good prints alarmed |
 |---|---|---|---|---|---|
 | **Standard** | ConvNeXt-Atto, distilled (default) | 12.9 MB | 28.7 ms | 10 of 20 | 1 of 70 |
-| **Light** | MobileNetV4-Conv-Small, distilled | 9.5 MB | 11.2 ms | 5 of 20 | 1 of 70 |
+| **Light** | MobileNetV4-Conv-Small, distilled | 9.5 MB | 10.8 ms | 10 of 20 | 0 of 70 |
 | **Legacy** | ShuffleNetV2 prototype network (used before 3.0.0) | 4.8 MB | 5.3 ms | 1 of 20 | 1 of 70 |
 | Obico, Dec 2025 | Obico's YOLOv2 Spaghetti Detective (for comparison) | 193 MB | 360 ms | 3 of 20 | 0 of 70 |
 

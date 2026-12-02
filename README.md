@@ -22,10 +22,10 @@ The detection models are my own. PrintGuard 3.0 ships with three options, and Se
 
 | | Standard | Light | Legacy | Spaghetti Detective |
 |---|---|---|---|---|
-| Failed prints caught | 10 of 20 | 5 of 20 | 1 of 20 | 3 of 20 |
-| Good prints alarmed | 1 of 70 | 1 of 70 | 1 of 70 | 0 of 70 |
+| Failed prints caught | 10 of 20 | 10 of 20 | 1 of 20 | 3 of 20 |
+| Good prints alarmed | 1 of 70 | 0 of 70 | 1 of 70 | 0 of 70 |
 | Size | 12.9 MB | 9.5 MB | 4.8 MB | 193 MB |
-| One CPU thread, M1 Max | 28.7 ms | 11.2 ms | 5.3 ms | 360 ms |
+| One CPU thread, M1 Max | 28.7 ms | 10.8 ms | 5.3 ms | 360 ms |
 
 **Standard** is the default and the best all-rounder, **Light** is there if you are running on a slower machine or watching several cameras at once, and **Legacy** keeps the original ShuffleNetV2 model from my [university dissertation](https://github.com/oliverbravery/Edge-FDM-Fault-Detection/blob/main/dissertation.pdf) ([Edge-FDM-Fault-Detection](https://github.com/oliverbravery/Edge-FDM-Fault-Detection)) available if you want it. Full details on how Standard and Light were trained and evaluated are in [this blog post](https://oliverbravery.uk/blog/rebuilding-printguards-brain).
 
