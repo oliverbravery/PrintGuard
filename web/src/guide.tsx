@@ -171,7 +171,7 @@ export interface GuidePage {
 
 export const WHATS_NEW: Release[] = [
   {
-    version: "3.0.2",
+    version: "3.1.0",
     pages: [
       {
         id: "light",
