@@ -232,6 +232,7 @@ jobs:
           name: desktop-${{ matrix.os }}
           path: |
             dist/PrintGuard-*
+            dist/*.nupkg
             dist/releases.*.json
           if-no-files-found: error
 
@@ -248,7 +249,7 @@ jobs:
           pattern: desktop-*
           merge-multiple: true
           path: dist
-      - run: gh release upload "v${VERSION}" dist/PrintGuard-* dist/releases.*.json --clobber
+      - run: gh release upload "v${VERSION}" dist/PrintGuard-* dist/*.nupkg dist/releases.*.json --clobber
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

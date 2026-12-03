@@ -258,6 +258,8 @@ Where the data directory lives:
 | macOS desktop app | `~/Library/Application Support/PrintGuard` |
 | Windows desktop app | `%LOCALAPPDATA%\PrintGuard\PrintGuard` |
 
+The Windows app itself installs to `%LOCALAPPDATA%\PrintGuardDesktop`, so reinstalling or uninstalling it leaves the data directory in place.
+
 The desktop app also stores `printguard.log` (plus `.1`/`.2`) there, and Windows stores WebView2 profile data in `webview/` (on macOS, WebKit stores its data under `~/Library/WebKit`). **Start at login** lives in `~/Library/LaunchAgents` on macOS and the `Run` registry key on Windows; installed builds update that path automatically on launch, while copies launched from a DMG or from source leave it untouched.
 
 To back up your hub, stop PrintGuard and copy the data directory (note: in Docker, unless you run as a [non-root user](#running-the-container-as-your-own-user), a bind-mounted `state.json` is owned by root so copying needs `sudo`). To migrate to a new machine, drop the backup in place before first boot. Risk history charts and the live alert log are in-memory only and aren't backed up.
