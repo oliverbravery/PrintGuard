@@ -126,6 +126,7 @@ class MonitorFields(_FiniteNumbers):
     camera_id: str | None = None
     printer_id: str | None = None
     enabled: bool | None = None
+    override: bool | None = None
     threshold: float | None = None
     consecutive: int | None = None
     notify: bool | None = None
@@ -262,12 +263,14 @@ class MonitorOut(_ReadModel):
     camera_id: str | None = None
     printer_id: str | None = None
     enabled: bool | None = None
+    override: bool | None = None
     threshold: float | None = None
     consecutive: int | None = None
     notify: bool | None = None
     on_defect: Literal["none", "pause", "cancel"] | None = None
     cooldown_s: int | None = None
     pause_on_camera_loss: bool | None = None
+    detecting: bool | None = None
     watching: bool | None = None
     result: MonitorResult | None = None
     alert: MonitorAlert | None = None
@@ -390,7 +393,7 @@ def build_api_app(auth: ApiAuth) -> FastAPI:
 
     @api.patch("/monitors/{monitor_id}", operation_id="update_monitor", tags=["manage"], response_model=MonitorOut)
     async def update_monitor(monitor_id: str, body: MonitorFields, engine: Engine = Depends(get_engine)) -> dict[str, Any]:
-        """Updates a monitor's bindings, thresholds or defect response."""
+        """Updates a monitor's bindings, thresholds or defect response, or starts or stops its detection by hand with ``override``."""
         await engine.request({"cmd": "monitor.update", "id": monitor_id, "patch": body.model_dump(exclude_none=True)})
         return _find(public_state(engine)["monitors"], monitor_id, "monitor")
 
