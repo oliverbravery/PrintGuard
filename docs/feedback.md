@@ -33,7 +33,7 @@ PrintGuard also records one frame every 5 seconds during a print so you can scru
 
 Each print also keeps a score trace whether recordings are on or off. For every 5 seconds it notes the highest risk score, how many frames were scored and how many were at or over the alert threshold, with the printer's status and progress. An 8-hour print's trace is around 200 KB, and it's deleted once the print is sent, ignored or pruned.
 
-A print opens as soon as its monitor starts watching, even before the linked printer has answered, and losing contact with the printer doesn't close it. It closes when the printer reports idle or an error, or when you switch the monitor off (a paused print stays open in case you rescue and resume it). Monitors without a linked printer have no way of knowing when a print ends, so they roll over once every 24 hours.
+A print opens as soon as its monitor starts watching, even before the linked printer has answered, and losing contact with the printer doesn't close it. It closes when the printer reports idle or an error, or when you stop detection (a paused print stays open in case you rescue and resume it). Detection started by hand before a print counts as part of that print. Monitors without a linked printer have no way of knowing when a print ends, so they roll over once every 24 hours.
 
 ## Reviewing a print
 

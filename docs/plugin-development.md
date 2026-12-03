@@ -234,7 +234,7 @@ Neither browser iframe has `fetch`, `WebSocket` or `RTCPeerConnection`, and nest
 
 ```js
 plugin.action((name, arg, ctx) => {
-  if (name === "watch") ctx.command({ cmd: "monitor.update", id: arg, patch: { enabled: true } });
+  if (name === "watch") ctx.command({ cmd: "monitor.update", id: arg, patch: { override: true } });
 });
 
 plugin.render((ctx) => ({
@@ -243,7 +243,7 @@ plugin.render((ctx) => ({
     type: "row",
     children: [
       { type: "text", value: monitor.name },
-      { type: "chip", value: monitor.enabled ? "watching" : "idle", tone: monitor.enabled ? "ok" : undefined },
+      { type: "chip", value: monitor.detecting ? "detecting" : "idle", tone: monitor.detecting ? "ok" : undefined },
       { type: "button", label: "Watch", action: "watch", arg: monitor.id },
     ],
   })),

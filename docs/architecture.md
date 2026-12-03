@@ -176,7 +176,7 @@ Fields inside `state_event()` ([`engine/engine.py`](../printguard/engine/engine.
 |---|---|
 | `host`, `version`, `update`, `installs_updates` | Deployment target, package version, release check status (`null` until checked, with `ready` naming a downloaded release) and whether the hub installs its own updates |
 | `cameras`, `printers`, `prints`, `tokens`, `plugins` | Public registry views (no token hashes, no plugin code/secret values, no adapter secrets, no Bambu access codes, URLs redacted) |
-| `monitors` | Monitor configs plus `watching`, latest `result` and active `alert` |
+| `monitors` | Monitor configs plus `detecting` (switched on and its printer printing), `watching` (detecting with a registered camera), latest `result` and active `alert` |
 | `reviews`, `feedback_hub` | Per-print frame/recording summaries and review statuses, plus the public half of the hub's training token |
 | `startup_warnings` | Boot-time warnings (skipped GPU, reset setting, dropped record) retained until restart and toasted once per page load |
 | `settings` | Public settings (notifier configs without secrets, MQTT without password, theme/custom themes/glass/layout, model, runtime, catalogue URL, grace period, preheat presets, update check and automatic installs, skipped release, the last release whose highlights were shown, feedback/recording settings) |
@@ -199,7 +199,8 @@ Cameras and printers are independent registries; monitors bind one camera and an
 
 | Monitor field | Default | Clamped range |
 |---|---|---|
-| `enabled` | `true` | |
+| `enabled` | `true` | Auto-detect with a printer, or whether it watches without one |
+| `override` | `null` | `true` or `false` while started or stopped by hand, with a printer only |
 | `threshold` | `0.75` | `0.05` to `0.95` |
 | `consecutive` | `3` | `1` to `30` |
 | `cooldown_s` | `60` | `0` to `600` |
@@ -343,14 +344,15 @@ Inference gating lives in [`monitors.monitor_watching`](../printguard/engine/mon
 
 | Linked printer state | Watched? | Reasoning |
 |---|---|---|
-| Monitor disabled | No | Explicitly turned off |
+| Monitor switched off | No | Auto-detect off, or stopped by hand |
+| Started by hand | Yes, unless `paused` | Watches before the print, never during a pause |
 | No printer linked | Yes | Nothing to gate on |
 | No poll received yet | Yes | Fail safe until confirmed idle |
 | `printing` | Yes | Print in progress |
 | `idle`, `paused`, `error` | No (standby) | Positively not printing |
 | `offline`, `unknown`, unreachable | Last known state | Mid-print dropout keeps watching; powered-off idle printer stays on standby |
 
-Only a positive "not printing" puts a monitor on standby, and only positive "printing" wakes it (`Printer.observe` persists the last known state across restarts). Manual commands refresh printer state immediately via `Watchdog.refresh` (serialised against polls so stale polls can't overwrite fresh state).
+Only a positive "not printing" puts a monitor on standby, and only positive "printing" wakes it (`Printer.observe` persists the last known state across restarts). A start or stop by hand is `override`, which `monitors.settle_override` hands back to Auto-detect once the two agree: a start once the print starts or pauses, a stop once it ends. It runs after every command, on boot and after every printer read, and never changes whether the monitor is watched. A monitor without a printer folds `override` into `enabled`, so the dashboard, REST and Home Assistant all start and stop detection the same way. Manual commands refresh printer state immediately via `Watchdog.refresh` (serialised against polls so stale polls can't overwrite fresh state).
 
 ```mermaid
 stateDiagram-v2

@@ -131,7 +131,7 @@ Tag a file with the printers it was sliced for so you can't accidentally send it
 
 ## Home Assistant
 
-Point PrintGuard at your MQTT broker under **Settings** -> **Home Assistant** and every monitor shows up automatically via MQTT discovery, complete with a defect binary sensor, live risk score, latest snapshot and an **Enabled** toggle. If a printer is linked, you also get its status, print progress, temperatures and **Pause**, **Resume** and **Cancel** buttons. Control goes both ways, so your Home Assistant automations can drive PrintGuard directly. [docs/api.md](docs/api.md#home-assistant) lists every entity.
+Point PrintGuard at your MQTT broker under **Settings** -> **Home Assistant** and every monitor shows up automatically via MQTT discovery, complete with a defect binary sensor, live risk score, latest snapshot and a **Detection** switch. If a printer is linked, you also get an **Auto-detect** switch, its status, print progress, temperatures and **Pause**, **Resume** and **Cancel** buttons. Control goes both ways, so your Home Assistant automations can drive PrintGuard directly. [docs/api.md](docs/api.md#home-assistant) lists every entity.
 
 ## MCP and the REST API
 

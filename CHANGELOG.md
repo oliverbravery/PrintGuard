@@ -12,7 +12,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 ### Added
 
 - The desktop app installs its own updates, downloading each release in the background and asking before it restarts. If you don't answer it installs once no monitor is watching a print. It's on for new installs, and you can turn it on under Settings, in Updates. This is the last release you need to download by hand.
-- Each monitor's **Control** tab can start and stop detection, or switch **Auto-detect** on and off when a printer is linked.
+- Each monitor's Control tab can start and stop detection by hand, in place of Watch this monitor in the Configure tab. With a printer linked, an Auto-detect switch beside it starts detection when the printer starts printing and stops it when the print ends, and a stop by hand lasts until the print ends.
 - Monitors can pause their printer when the camera has been offline or frozen for longer than the fault grace period, switched on in the monitor's Tune tab.
 - Prints kept for review keep every frame of the streak that set off an alert, and up to five spikes that scored over the alert threshold without setting one off. Flagging an alert on the review page flags the frames that built up to it too.
 - Frames sent for training note what was true when they were scored, such as the model, the alert settings and the printer's progress, along with how the print ended and whether a print PrintGuard paused was resumed. [docs/feedback.md](docs/feedback.md#whats-sent) lists all of it.
@@ -30,6 +30,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - Light is the default model for new installs. If you're already set up your choice is kept, and you can switch any time under Settings, in Detection.
 - Regular frames and near misses wait until a linked printer reports it's past 0%, so the empty bed while it heats and levels isn't kept.
 - Klipper reads as 0% through a print until the first extrusion, where it used to count the start code and thumbnails.
+- In Home Assistant the Enabled switch is called Auto-detect and only shows on monitors with a printer, and every monitor has a Detection switch that starts and stops detection. An automation that flips Enabled on a monitor without a printer needs to use Detection.
 
 ### Fixed
 

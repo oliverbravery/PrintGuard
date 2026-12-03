@@ -182,7 +182,7 @@ Payload shapes for manage routes (every field is optional on `PATCH`):
 
 | Resource | Fields |
 |---|---|
-| Monitor | `name`, `camera_id`, `printer_id` (send `""` to unlink), `enabled`, `threshold`, `consecutive`, `cooldown_s`, `on_defect`, `notify`, `pause_on_camera_loss`. Defaults and ranges in [Monitoring](monitoring.md#monitor-settings) |
+| Monitor | `name`, `camera_id`, `printer_id` (send `""` to unlink), `enabled` (Auto-detect), `override` (`true` starts detection by hand and `false` stops it, see [Monitoring](monitoring.md#when-a-monitor-watches)), `threshold`, `consecutive`, `cooldown_s`, `on_defect`, `notify`, `pause_on_camera_loss`. Defaults and ranges in [Monitoring](monitoring.md#monitor-settings) |
 | New camera | `name` and `source` (`{"kind": "url", "url"}` for streams, or an object returned by `/cameras/discover`) |
 | Camera update | `name`, `brightness`, `contrast`, `sharpness`, `rotation` (`0`, `90`, `180` or `270`), `detect_fps`, `crop` (`{"x", "y", "w", "h"}` as fractions 0 to 1; full frame clears it) |
 | Printer | `name`, `provider`, `model`, `config` |
@@ -273,7 +273,8 @@ Leave the port blank to default to `1883` (or `8883` with TLS). Ports must be wh
 | Defect | Binary sensor (`problem`) | Always |
 | Defect score | Sensor (0 to 100%) | Always |
 | State | Sensor (`watching`, `idle`, `triggered`, `disabled`) | Always |
-| Enabled | Switch | Always |
+| Detection | Switch (starts and stops detection by hand) | Always |
+| Auto-detect | Switch | When a printer is linked |
 | Snapshot | Camera (updated on each defect alert; skipped if camera has no frame) | Always |
 | Printer | Sensor (printer status) | When a printer is linked |
 | Progress | Sensor (%) | When a printer is linked |
@@ -292,14 +293,15 @@ Retained topics published by PrintGuard at QoS 1 (`<base>` = base topic, `<prefi
 |---|---|
 | `<base>/status` | `online` or `offline` (also configured as the bridge's LWT) |
 | `<prefix>/device/printguard_<monitor id>/config` | Home Assistant MQTT discovery config |
-| `<base>/monitor/<monitor id>/state` | JSON read by entities: `enabled`, `watching`, `defect` (`on`/`off`), `state`, `score`, plus `printer_status`, `progress`, `job`, `nozzle_temp`, `bed_temp` when a printer is linked |
+| `<base>/monitor/<monitor id>/state` | JSON read by entities: `enabled`, `detection`, `watching`, `defect` (`on`/`off`), `state`, `score`, plus `printer_status`, `progress`, `job`, `nozzle_temp`, `bed_temp` when a printer is linked |
 | `<base>/monitor/<monitor id>/snapshot` | Latest defect alert JPEG |
 
 Command topics subscribed at QoS 1 (never published to by PrintGuard):
 
 | Topic | Accepted values |
 |---|---|
-| `<base>/monitor/<monitor id>/enabled/set` | `on`, `true`, `1` to enable; `off`, `false`, `0` to disable |
+| `<base>/monitor/<monitor id>/detection/set` | `on`, `true`, `1` to start detection; `off`, `false`, `0` to stop it |
+| `<base>/monitor/<monitor id>/enabled/set` | `on`, `true`, `1` to switch Auto-detect on; `off`, `false`, `0` to switch it off |
 | `<base>/monitor/<monitor id>/printer_action/set` | `pause`, `resume`, `cancel` |
 
 Unrecognised payloads, unknown monitor IDs and retained messages on command topics are ignored (so the broker doesn't replay an old cancel on reconnect; always publish commands unretained). Any command rejected by the engine surfaces as a dashboard error.
@@ -385,13 +387,16 @@ Monitor object (`GET /monitors` and `GET /monitors/{id}`):
   "id": "5b20a6f3",
   "camera_id": "1a2b3c4d",
   "printer_id": "9c41d7e0" | "",
-  "name": "Left printer", "enabled": true,
+  "name": "Left printer",
+  "enabled": true,             // Auto-detect, or whether a monitor without a printer watches
+  "override": null,            // true or false while started or stopped by hand
   "threshold": 0.6,            // defect score cutoff for this monitor
   "consecutive": 3, "cooldown_s": 60,
   "on_defect": "pause",        // "none" | "pause" | "cancel"
   "notify": true,
   "pause_on_camera_loss": false, // pause the printer once a camera fault is announced
-  "watching": true,            // actively inferring right now
+  "detecting": true,           // switched on and its printer printing
+  "watching": true,            // detecting with a registered camera, so inferring right now
   "result": {                  // latest score, or null before first inference
     "score": 0.42, "ts": 1720000000.0
   },

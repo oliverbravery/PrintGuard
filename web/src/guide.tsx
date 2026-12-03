@@ -192,9 +192,10 @@ export const WHATS_NEW: Release[] = [
         title: "Start and stop detection",
         body: (
           <>
-            Each monitor's Control tab can start and stop detection, or switch Auto-detect on and off when a printer is
-            linked. A monitor can also pause its printer when the camera has been offline or frozen for longer than the
-            fault grace period, which you can switch on in its Tune tab.
+            Each monitor's Control tab can start and stop detection by hand. With a printer linked, Auto-detect starts it
+            when the printer starts printing and stops it when the print ends. A monitor can also pause its printer when
+            the camera has been offline or frozen for longer than the fault grace period, which you can switch on in its
+            Tune tab.
           </>
         ),
         action: { label: "Open monitors", to: "/" },
