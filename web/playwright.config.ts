@@ -1,11 +1,12 @@
 import { defineConfig, devices } from "@playwright/test";
-import type { LaunchOptions } from "./launch/launch.spec.ts";
+import type { LaunchOptions } from "./launch/hub.ts";
 
 const HUB = process.env.PRINTGUARD_URL;
 const CAMERA_PORT = 8090;
 const DEV_PORT = Number(process.env.PW_PORT ?? 4180);
 const launch = {
   testDir: "launch",
+  testMatch: "launch.spec.ts",
   timeout: 240_000,
   use: {
     cameraUrl: `http://${process.env.PRINTGUARD_CAMERA_HOST || "127.0.0.1"}:${CAMERA_PORT}`,
@@ -24,6 +25,7 @@ export default defineConfig<LaunchOptions>({
     { name: "sandbox-webkit", testDir: "tests", fullyParallel: true, use: { ...devices["Desktop Safari"] } },
     { name: "launch", ...launch, use: { ...devices["Desktop Chrome"], channel: "chrome", ...launch.use } },
     { name: "launch-webkit", ...launch, use: { ...devices["Desktop Safari"], ...launch.use } },
+    { name: "upgrade", ...launch, testMatch: "upgrade.spec.ts" },
   ],
   webServer: HUB
     ? { command: `node launch/camera.ts ${CAMERA_PORT}`, url: `http://127.0.0.1:${CAMERA_PORT}` }
