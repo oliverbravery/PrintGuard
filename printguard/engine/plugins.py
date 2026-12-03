@@ -85,7 +85,7 @@ PERMISSIONS: dict[str, dict[str, Any]] = {
         "label": "Read the dashboard",
         "description": "Monitor names, scores and alerts, camera and printer status.",
         "fields": {
-            "monitors": ["id", "name", "camera_id", "printer_id", "enabled", "watching", "threshold", "result", "alert"],
+            "monitors": ["id", "name", "camera_id", "printer_id", "enabled", "override", "detecting", "watching", "threshold", "result", "alert"],
             "cameras": ["id", "name", "online", "standby", "in_use", "max_fps", "achieved_fps"],
             "printers": ["id", "name", "provider", "online", "device_state"],
         },

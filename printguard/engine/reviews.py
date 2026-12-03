@@ -43,7 +43,7 @@ from . import vision
 from .bounds import clamp
 from .feedback import CONTEXT_BYTES_MAX, FRAMES_PER_DAY, TRACE_BYTES_MAX
 from .integrations import PrintOutcome
-from .monitors import ALERT_RULE
+from .monitors import ALERT_RULE, ENDED_STATUSES, monitor_on
 from .platform import Frame, Platform, as_chunks
 
 if TYPE_CHECKING:
@@ -70,7 +70,6 @@ CONTEXT_EXCLUSION_S = 15.0
 CONTEXT_SHORTEST_PX = 320
 TRACE_BUCKET_S = 5
 TRACE_SETTINGS = (*ALERT_RULE, "model")
-ENDED_STATUSES = ("idle", "error")
 STATUSES = ("running", "ready", "dismissed", "skipped", "queued", "sent")
 RECORDED_STATUSES = ("running", "ready")
 FRAME_KINDS = ("alert", "streak", "spike", "near", "spaced", "added")
@@ -834,8 +833,9 @@ class ReviewLibrary:
         """Follows every running print's printer, and ends the review of each print that is over.
 
         A print is over once its printer positively reports it is idle or has
-        failed, or the monitor is switched off. A monitor with no printer has
-        no print end, so its print is over after a day. A pause is part of the
+        failed, or the monitor is switched off. A monitor with no printer, or
+        one started by hand before its print, has no print end, so its print is
+        over after a day. A pause is part of the
         same print, and a printer that cannot be read keeps the review running. So
         does a defect response still in flight, since the command that stops a
         print is sent before the frame that fired it is kept. A print with no
@@ -869,9 +869,10 @@ class ReviewLibrary:
             printer = printers.get(monitor.get("printer_id") or "") if monitor else None
             changed = self._follow_pause(review, printer) or changed
             changed = self._note_pause(review, printer, now) or changed
-            day_long = monitor and not monitor.get("printer_id") and now - review.started >= UNLINKED_PRINT_S
-            over = printer and printer.reported_status in ENDED_STATUSES
-            if review.monitor_id in responding or (monitor and monitor.get("enabled") and not over and not day_long):
+            no_print_end = monitor and (not monitor["printer_id"] or monitor["override"])
+            day_long = no_print_end and now - review.started >= UNLINKED_PRINT_S
+            over = printer and not no_print_end and printer.reported_status in ENDED_STATUSES
+            if review.monitor_id in responding or (monitor and monitor_on(monitor) and not over and not day_long):
                 continue
             review.ended = now
             review.outcome = printer.device_state["outcome"] if over and printer.device_state else None

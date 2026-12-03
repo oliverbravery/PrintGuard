@@ -28,7 +28,7 @@ from .adapters import Adapter
 from .cameras import declared_camera_id, same_stream, sanitise_camera, sanitise_source, stored_camera, tidy_stream_url
 from .history import MonitorHistory
 from .integrations import INTEGRATIONS, DeviceAction, DeviceStatus, integrations_meta
-from .monitors import ALERT_RULE, MONITOR_DEFAULTS, monitor_watching, persisted_monitor, sanitise_monitor, stored_monitor
+from .monitors import ALERT_RULE, MONITOR_DEFAULTS, monitor_on, monitor_watching, persisted_monitor, sanitise_monitor, settle_override, stored_monitor
 from .notifiers import NOTIFIERS, notifiers_meta
 from .platform import PLUGIN_HEADER, Frame, FrameSource, Platform, as_chunks, plain_failure
 from .printers import PREHEAT_DEFAULTS, connection_settings, sanitise_printer, sanitise_targets
@@ -349,6 +349,8 @@ class Engine:
         except OSError as exc:
             self._warn_at_start(f"The recordings of prints waiting for review could not be read: {logs.describe(exc)}")
         await self.reconcile_declared_cameras()
+        if self.settle_overrides():
+            self.save()
         self.sync_cameras()
         self.watchdog.reconcile_cameras_once_read(self.printers.items)
         self.settle_reviews()
@@ -559,6 +561,7 @@ class Engine:
             "monitors": [
                 {
                     **monitor,
+                    "detecting": monitor_watching(monitor, self.printers),
                     "watching": self._watching(monitor),
                     "result": self._results.get(monitor["id"]),
                 }
@@ -812,7 +815,12 @@ class Engine:
         """Recomputes which cameras are inferred on and which keep capturing."""
         self.cameras.sync_in_use(self.monitors, self.printers, self.watchdog.awaited_cameras())
 
+    def settle_overrides(self) -> bool:
+        """Hands every monitor started or stopped by hand back to Auto-detect once its print has moved on, returning whether any did."""
+        return any([settle_override(monitor, self.printers) for monitor in self.monitors.values()])
+
     def _sync(self, req_id: Any = None) -> None:
+        self.settle_overrides()
         self.sync_cameras()
         self.settle_reviews()
         self.save()
@@ -982,7 +990,7 @@ class Engine:
     def _holds_a_print(self, monitor: dict[str, Any]) -> bool:
         """Whether a monitor is watching a print, or its printer holds one paused, perhaps by this hub after a defect."""
         printer = self.printers.get(monitor["printer_id"] or "")
-        return self._watching(monitor) or (monitor["enabled"] and printer is not None and printer.reported_status == "paused")
+        return self._watching(monitor) or (monitor_on(monitor) and printer is not None and printer.reported_status == "paused")
 
     async def _install_update_when_idle(self) -> None:
         """Restarts into a downloaded update while the hub installs its own, once no monitor holds a print.
@@ -1907,7 +1915,7 @@ class Engine:
         self.monitors[message["id"]] = updated
         if updated["camera_id"] != existing["camera_id"] or not monitor_watching(updated, self.printers):
             self.watchdog.drop_streak(updated["id"])
-        if not updated["enabled"]:
+        if not monitor_on(updated):
             updated["alert"] = None
 
     async def _cmd_monitor_remove(self, message: dict[str, Any]) -> None:

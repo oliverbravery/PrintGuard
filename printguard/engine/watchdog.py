@@ -20,9 +20,8 @@ from typing import TYPE_CHECKING, Any, Coroutine, Iterable
 from . import logs
 from .bounds import clamp
 from .integrations import INTEGRATIONS, DeviceAction, DeviceState, DeviceStatus
-from .monitors import monitor_watching
+from .monitors import ENDED_STATUSES, STANDBY_STATUSES, monitor_on, monitor_watching
 from .platform import Frame
-from .reviews import ENDED_STATUSES
 
 if TYPE_CHECKING:
     from .engine import Engine
@@ -69,7 +68,7 @@ def clamp_grace(seconds: Any) -> float:
 
 def _stopped_statuses(wanted: str) -> tuple[str, ...]:
     """The statuses that show a defect action has done its work: a paused print counts for a pause and not for a cancel."""
-    return ENDED_STATUSES if wanted == "cancel" else (*ENDED_STATUSES, DeviceStatus.PAUSED.value)
+    return ENDED_STATUSES if wanted == "cancel" else STANDBY_STATUSES
 
 
 class Watchdog:
@@ -227,8 +226,11 @@ class Watchdog:
         prints, and a monitor that stands down drops its defect streak. The
         cooldown belongs to the print that set it, so it ends once the printer
         reports that print over. A pause keeps it, so a print resumed after a
-        false alarm is not paused again at once.
+        false alarm is not paused again at once. A monitor started or stopped
+        by hand goes back to Auto-detect once the print it was held for has
+        started or ended.
         """
+        settled = self._engine.settle_overrides()
         self._engine.sync_cameras()
         for monitor in self._engine.monitors.values():
             if not monitor_watching(monitor, self._engine.printers):
@@ -236,7 +238,7 @@ class Watchdog:
             printer = self._engine.printers.get(monitor.get("printer_id") or "")
             if printer and printer.reported_status in ENDED_STATUSES:
                 self._cooldown_until.pop(monitor["id"], None)
-        if self._engine.settle_reviews():
+        if self._engine.settle_reviews() or settled:
             self._save()
 
     def _save(self) -> None:
@@ -317,7 +319,7 @@ class Watchdog:
             watching = monitor_watching(monitor, self._engine.printers)
             printer = self._engine.printers.get(monitor["printer_id"]) if monitor.get("printer_id") else None
             device_key = f"device:{mid}"
-            if not monitor.get("enabled") or printer is None:
+            if not monitor_on(monitor) or printer is None:
                 self._forget(device_key)
             else:
                 await self._edge(
@@ -592,9 +594,9 @@ class Watchdog:
         that stopped the print is kept, and it is settled once that is done.
 
         The alert stays on the monitor unless a clean frame arrived while the
-        printer was answering. A monitor stood down meanwhile keeps it, since
-        the pause that stood it down is the one being announced, while one
-        switched off meanwhile had its alert cleared and stays clear. A command the
+        printer was answering. A monitor stood down by the pause or cancel it
+        sent keeps it, since that is what is being announced, while one
+        switched off or stopped meanwhile had its alert cleared and stays clear. A command the
         printer did not take is tried again after ACT_FAILED_COOLDOWN_S, whatever
         the monitor's own cooldown.
         """
@@ -607,7 +609,7 @@ class Watchdog:
             if action == "failed":
                 self._cooldown_until[mid] = time.monotonic() + ACT_FAILED_COOLDOWN_S
             alert = {"score": round(score, 3), "action": action, "ts": time.time()}
-            if self._streaks.get(mid) != 0 and monitor["enabled"]:
+            if self._streaks.get(mid) != 0 and monitor_on(monitor) and (action in ("pause", "cancel") or monitor_watching(monitor, self._engine.printers)):
                 monitor["alert"] = alert
             self._engine.emit({"event": "alert", "monitor_id": mid, **alert})
             picture = await self._engine.platform.encode_jpeg(frame.rgb)
