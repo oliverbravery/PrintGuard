@@ -110,6 +110,7 @@ export interface Monitor {
   camera_id: string;
   printer_id: string;
   enabled: boolean;
+  override: boolean | null;
   threshold: number;
   consecutive: number;
   notify: boolean;
@@ -117,6 +118,7 @@ export interface Monitor {
   cooldown_s: number;
   pause_on_camera_loss: boolean;
   alert?: Alert | null;
+  detecting?: boolean;
   watching?: boolean;
   result?: ScorePoint | null;
 }

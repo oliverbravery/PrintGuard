@@ -1889,7 +1889,7 @@ test("a slider is named by its label and reads its formatted value", async ({ pa
 
   await expect(threshold).toHaveAttribute("aria-valuetext", "0.60");
   await page.getByRole("tab", { name: "Configure" }).click();
-  await expect(page.getByRole("switch", { name: "Watch this monitor", exact: true })).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Push notifications", exact: true })).toBeVisible();
 });
 
 test("an alerting monitor shows no signal below its banner and no inference figures, and its row is selected from its frame", async ({ page }) => {
@@ -3660,48 +3660,66 @@ test("a dashboard served under a path reaches its hub and camera feeds under tha
   await feed;
 });
 
-test("a monitor without a printer starts and stops detecting from Control, and disables starting with no camera", async ({ page }) => {
-  await dashboard(page, { engine: engine({ monitors: [monitor({ enabled: true, watching: true })] }) }, "/monitors/m1");
+test("a monitor without a printer starts and stops detection from Control, and disables starting with no camera", async ({ page }) => {
+  await dashboard(page, {}, "/monitors/m1");
   const panel = page.getByRole("tabpanel", { name: "Control" });
-  const stop = panel.getByRole("button", { name: "Stop detecting" });
-  await expect(stop).toBeVisible();
-  await expect(panel).toContainText("Stop detecting when your print finishes");
+  await expect(panel).toContainText("No printer linked. Stop detection when your print finishes");
+  await expect(panel.getByRole("switch", { name: "Auto-detect" })).toHaveCount(0);
 
-  await stop.click();
-  await expect(panel.getByRole("button", { name: "Start detecting" })).toBeVisible();
-  await expect(panel).toContainText("Start detecting when you start a print");
-  await expect.poll(() => lastSent(page, "monitor.update")).toMatchObject({ id: "m1", patch: { enabled: false } });
-
-  await panel.getByRole("button", { name: "Start detecting" }).click();
-  await expect(panel.getByRole("button", { name: "Stop detecting" })).toBeVisible();
-  await expect.poll(() => lastSent(page, "monitor.update")).toMatchObject({ id: "m1", patch: { enabled: true } });
+  await panel.getByRole("button", { name: "Stop detection" }).click();
+  await expect.poll(() => lastSent(page, "monitor.update")).toMatchObject({ id: "m1", patch: { override: false } });
+  await expect(panel.getByRole("button", { name: "Stop detection" })).toBeDisabled();
   const { req_id } = await lastSent(page, "monitor.update");
+  await emit(page, { event: "state", req_id, ...engine({ monitors: [monitor({ enabled: false, detecting: false, watching: false })] }) });
+  await expect(panel.getByRole("button", { name: "Start detection" })).toBeEnabled();
+  await expect(panel).toContainText("No printer linked. Start detection when you start a print");
 
-  await emit(page, { event: "state", req_id, ...engine({ monitors: [monitor({ camera_id: "", enabled: false, watching: false })] }) });
-  await expect(panel.getByRole("button", { name: "Start detecting" })).toBeDisabled();
-  await expect(panel).toContainText("Link a camera to start detecting.");
+  await emit(page, { event: "state", ...engine({ monitors: [monitor({ camera_id: "", enabled: false, detecting: false, watching: false })] }) });
+  await expect(panel.getByRole("button", { name: "Start detection" })).toBeDisabled();
+  await expect(panel).toContainText("No camera linked, so nothing is being watched.");
 });
 
-test("a monitor with a printer shows an Auto-detect switch and explains its automatic state on Control", async ({ page }) => {
+test("a monitor with a printer starts and stops detection by hand beside its Auto-detect switch on Control", async ({ page }) => {
   const linked = (printerOver = {}, monitorOver = {}) =>
     engine({
       printers: [printer(printerOver)],
       monitors: [monitor({ printer_id: "p1", ...monitorOver })],
     });
+  const status = (name: string) => ({ device_state: { ...printer().device_state, status: name } });
+  const stopped = { detecting: false, watching: false };
   await dashboard(page, { engine: linked() }, "/monitors/m1");
   const panel = page.getByRole("tabpanel", { name: "Control" });
   const toggle = panel.getByRole("switch", { name: "Auto-detect" });
   await expect(toggle).toHaveAttribute("aria-checked", "true");
-  await expect(panel).toContainText("Automatic with Ender. Watching stops when the print ends.");
+  await expect(toggle).toHaveAccessibleDescription("Starts detection when Ender starts printing and stops it when the print ends.");
+  await expect(panel).toContainText("Auto-detect is watching this print. Stopping only affects this print.");
 
-  await emit(page, { event: "state", ...linked({ device_state: { ...printer().device_state, status: "idle" } }, { watching: false }) });
-  await expect(panel).toContainText("Automatic with Ender. Watching starts when it prints.");
+  await panel.getByRole("button", { name: "Stop detection" }).click();
+  await expect.poll(() => lastSent(page, "monitor.update")).toMatchObject({ id: "m1", patch: { override: false } });
+  const { req_id } = await lastSent(page, "monitor.update");
+  await emit(page, { event: "state", req_id, ...linked({}, { override: false, ...stopped }) });
+  await expect(panel).toContainText("Stopped by hand for this print. Auto-detect watches the next one.");
+  await expect(panel.getByRole("button", { name: "Start detection" })).toBeEnabled();
 
-  await emit(page, { event: "state", ...linked({ online: false, device_state: null }, { watching: true }) });
-  await expect(panel).toContainText("Automatic with Ender. Still watching until it confirms it isn't printing.");
+  await emit(page, { event: "state", ...linked(status("idle"), stopped) });
+  await expect(panel).toContainText("Auto-detect starts when Ender starts printing. Start detection to watch early.");
+  await panel.getByRole("button", { name: "Start detection" }).click();
+  await expect.poll(() => lastSent(page, "monitor.update")).toMatchObject({ id: "m1", patch: { override: true } });
+  await emit(page, { event: "state", ...linked(status("idle"), { override: true }) });
+  await expect(panel).toContainText("Started by hand. Auto-detect takes over once Ender starts printing.");
+
+  await emit(page, { event: "state", ...linked(status("paused"), stopped) });
+  await expect(panel).toContainText("Paused with the print. Detection carries on when Ender resumes.");
+  await expect(panel.getByRole("button", { name: "Start detection" })).toBeDisabled();
+
+  await emit(page, { event: "state", ...linked({ online: false, device_state: null }) });
+  await expect(panel).toContainText("Still watching until Ender confirms it isn't printing.");
 
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await expect(panel).toContainText("Detection is off. PrintGuard won't watch when Ender prints.");
   await expect.poll(() => lastSent(page, "monitor.update")).toMatchObject({ id: "m1", patch: { enabled: false } });
+  await emit(page, { event: "state", ...linked(status("idle"), { enabled: false, ...stopped }) });
+  await expect(panel).toContainText("Auto-detect is off, so start detection when you start a print.");
+  await emit(page, { event: "state", ...linked({}, { enabled: false, override: true }) });
+  await expect(panel).toContainText("Auto-detect is off, so stop detection when the print ends.");
 });
