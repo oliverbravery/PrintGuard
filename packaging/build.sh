@@ -10,12 +10,14 @@
 # GITHUB_TOKEN, when set, lifts GitHub's rate limit on fetching the last release to diff against.
 # `build.sh app` stops after PyInstaller and `build.sh pack` packages that build, so CI can
 # sign PrintGuard.exe with SignPath in between. With no argument it runs both.
+# `build.sh feed` packs that build again as the next patch version into build/update-feed,
+# a local feed CI updates the installed app from.
 set -euo pipefail
 
 STAGE="${1:-all}"
 case "$STAGE" in
-  app | pack | all) ;;
-  *) echo "usage: build.sh [app|pack]" >&2; exit 1 ;;
+  app | pack | feed | all) ;;
+  *) echo "usage: build.sh [app|pack|feed]" >&2; exit 1 ;;
 esac
 
 MEDIAMTX_VERSION=1.21.4
@@ -23,6 +25,7 @@ CREATE_DMG_COMMIT=a2b71d0fda6d0df2a86dc7f67082d4d73e84c59f # v1.3.0
 # Velopack installs to %LOCALAPPDATA%\<id> and deletes that folder on a reinstall or uninstall,
 # so it must not be PrintGuard, whose folder holds the hub's data.
 PACK_ID=PrintGuardDesktop
+VPK=build/desktop/vpk/vpk
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
@@ -75,24 +78,40 @@ build_app() {
   uv run --locked --extra desktop pyinstaller packaging/printguard.spec --noconfirm --distpath dist --workpath build/pyinstaller
 }
 
-pack_app() {
-  VERSION="$(uv version --short)"
+ensure_vpk() {
+  [ -x "$VPK" ] || [ -x "$VPK.exe" ] && return
   VELOPACK_VERSION="$(uv run --locked --extra desktop python -c 'from importlib.metadata import version; print(version("velopack"))')"
-  rm -rf build/desktop/vpk build/velopack
   dotnet tool install vpk --version "$VELOPACK_VERSION" --tool-path build/desktop/vpk
-  VPK=build/desktop/vpk/vpk
+}
 
-  # The last release's package lets vpk add a delta, so an update downloads only what changed.
-  releases=build/velopack
-  "$VPK" download github --repoUrl https://github.com/oliverbravery/PrintGuard --outputDir "$releases" ${GITHUB_TOKEN:+--token "$GITHUB_TOKEN"}
-  pack=("$VPK" pack --packId "$PACK_ID" --packVersion "$VERSION" --packTitle PrintGuard --packAuthors "Oliver Bravery" --outputDir "$releases")
-
+vpk_pack() {
+  local version="$1" output="$2"
+  local pack=("$VPK" pack --packId "$PACK_ID" --packVersion "$version" --packTitle PrintGuard --packAuthors "Oliver Bravery" --outputDir "$output")
   if [ "$OS" = darwin ]; then
-    signing=()
+    local signing=()
     if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
       signing=(--signAppIdentity "$APPLE_SIGNING_IDENTITY" --signEntitlements packaging/PrintGuard.entitlements)
     fi
     "${pack[@]}" --packDir dist/PrintGuard.app --mainExe PrintGuard --noInst ${signing[@]+"${signing[@]}"}
+  else
+    # Explorer marks every file of a downloaded zip as from the internet, and .NET refuses
+    # to load the window's assemblies with that mark unless the exe's config allows it.
+    cp packaging/PrintGuard.exe.config dist/PrintGuard/
+    "${pack[@]}" --packDir dist/PrintGuard --mainExe PrintGuard.exe --icon build/desktop/icon.ico
+  fi
+}
+
+pack_app() {
+  VERSION="$(uv version --short)"
+  rm -rf build/desktop/vpk build/velopack
+  ensure_vpk
+
+  # The last release's package lets vpk add a delta, so an update downloads only what changed.
+  releases=build/velopack
+  "$VPK" download github --repoUrl https://github.com/oliverbravery/PrintGuard --outputDir "$releases" ${GITHUB_TOKEN:+--token "$GITHUB_TOKEN"}
+  vpk_pack "$VERSION" "$releases"
+
+  if [ "$OS" = darwin ]; then
     out="dist/PrintGuard-${LABEL}.dmg"
     git clone -q https://github.com/create-dmg/create-dmg "build/desktop/create-dmg"
     git -C "build/desktop/create-dmg" checkout -q "$CREATE_DMG_COMMIT"
@@ -112,10 +131,6 @@ pack_app() {
     fi
   else
     out="dist/PrintGuard-${LABEL}-Setup.exe"
-    # Explorer marks every file of a downloaded zip as from the internet, and .NET refuses
-    # to load the window's assemblies with that mark unless the exe's config allows it.
-    cp packaging/PrintGuard.exe.config dist/PrintGuard/
-    "${pack[@]}" --packDir dist/PrintGuard --mainExe PrintGuard.exe --icon build/desktop/icon.ico
     mv "$releases/${PACK_ID}-win-Setup.exe" "$out"
     mv "$releases/${PACK_ID}-win-Portable.zip" "dist/PrintGuard-${LABEL}.zip"
   fi
@@ -124,5 +139,15 @@ pack_app() {
   echo "$out"
 }
 
-[ "$STAGE" = pack ] || build_app
-[ "$STAGE" = app ] || pack_app
+pack_update_feed() {
+  ensure_vpk
+  rm -rf build/update-feed
+  vpk_pack "$(uv version --bump patch --dry-run --short)" build/update-feed
+}
+
+case "$STAGE" in
+  app) build_app ;;
+  pack) pack_app ;;
+  feed) pack_update_feed ;;
+  all) build_app; pack_app ;;
+esac
