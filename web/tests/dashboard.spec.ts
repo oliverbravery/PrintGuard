@@ -325,6 +325,30 @@ test("every frame of a review can be cleared at once and one added from the reco
   expect(await sent(page, "review.send")).toMatchObject({ id: "r1", failures: [], removed: ["a1", "s1", "s2"] });
 });
 
+test("each frame shows the recorded frames sent with it, and leaving a frame out drops any within 15 seconds of it", async ({ page }) => {
+  await dashboard(page, { engine: engine({ reviews: [recorded()] }) }, "/monitors/m1/review/r1");
+  const main = page.getByRole("main");
+  const frames = [
+    { id: "s1", ts: 120, score: 0.1, kind: "spaced", size: 1, context: [{ index: 21, ts: 105 }, { index: 12, ts: 60 }] },
+    { id: "a1", ts: 180, score: 0.9, kind: "alert", action: "pause", size: 1, context: [{ index: 33, ts: 165 }, { index: 24, ts: 120 }] },
+    { id: "n1", ts: 190, score: 0.4, kind: "near", size: 1, context: [] },
+  ];
+  await emit(page, { event: "review", ...recorded({ frames: 3 }), frames, timeline });
+  const sentWith = (frame: number) => main.getByRole("group", { name: new RegExp(`^Sent with frame ${frame} of \\d at`) });
+
+  await expect(sentWith(1).getByRole("figure")).toHaveText(["-15s", "-60s"]);
+  await expect(sentWith(2).getByRole("figure")).toHaveText(["-15s", "-60s"]);
+  await expect(sentWith(3)).toHaveCount(0);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__sent.filter((c: any) => c.cmd === "recording.frame").map((c: any) => c.index).sort()))
+    .toEqual([12, 21, 24, 33]);
+
+  await main.getByRole("button", { name: /^Don't send frame 1 of 3/ }).click();
+  await expect(sentWith(1).getByRole("figure")).toHaveText(["-15s"]);
+  await main.getByRole("button", { name: "Send 2 frames" }).click();
+  expect(await sent(page, "review.send")).toMatchObject({ id: "r1", removed: ["s1"] });
+});
+
 test("a reviewer scrubs through the print's recording and adds a frame PrintGuard didn't pick", async ({ page }) => {
   const picture = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
   await dashboard(page, { engine: engine({ reviews: [recorded()] }), snapshotCache: { "r1:39": picture } }, "/monitors/m1/review/r1");

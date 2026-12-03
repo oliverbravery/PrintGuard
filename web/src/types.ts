@@ -138,8 +138,14 @@ export interface Snapshot {
   action: string;
 }
 
+export interface ContextFrame {
+  index: number;
+  ts: number;
+}
+
 export interface ReviewFrame extends Omit<Snapshot, "action"> {
   action?: string;
+  context?: ContextFrame[];
   kind: "alert" | "streak" | "spike" | "near" | "spaced" | "added";
   label?: "good" | "failure";
   alert?: string;
