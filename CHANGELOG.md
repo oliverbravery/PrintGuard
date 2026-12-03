@@ -25,7 +25,6 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 ### Changed
 
 - The Windows download is an installer that needs no admin rights, `PrintGuard-windows-x64-Setup.exe`. The portable zip is still on every release.
-- The Windows installer and app are signed by SignPath Foundation, so Windows names a verified publisher when you install PrintGuard.
 - The Standard and Light detection model weights are now dual-licensed under `AGPL-3.0-only` and a commercial licence (see [models/LICENSE.md](models/LICENSE.md)), with an exception so self-hosted PrintGuard continues to bundle and run them under `GPL-2.0-only`. PrintGuard itself and the Legacy model remain under `GPL-2.0-only`.
 - Light has been retrained on the frames you've sent from your prints. It catches as many failed prints as Standard in my tests, 10 of 20 where it used to catch 5, with no false alarms on the 70 good prints. It's the same size and speed as before.
 - Light is the default model for new installs. If you're already set up your choice is kept, and you can switch any time under Settings, in Detection.

@@ -63,7 +63,7 @@ If you want to run PrintGuard on the computer next to your printer without touch
 Turn on **Start at login** from the tray menu and you can leave it running in the background. The app keeps itself up to date. It asks before restarting to install a release, and if you don't answer it waits until no monitor is watching a print.
 
 > [!NOTE]
-> The macOS app is signed and notarised, and the Windows installer and app are [signed](#code-signing-policy) by SignPath Foundation. A portable `PrintGuard-windows-x64.zip` is on every [release](https://github.com/oliverbravery/PrintGuard/releases/latest) if you'd rather not install it, but it starts through an unsigned launcher, so SmartScreen warns you the first time: click **More info** and then **Run anyway**. On Linux, use the [Docker hub](#docker-for-an-always-on-server-or-nas) instead.
+> The macOS app is signed and notarised. The Windows installer and app are unsigned for now, so Windows SmartScreen will warn you on first launch: click **More info** and then **Run anyway**. A portable `PrintGuard-windows-x64.zip` is on every [release](https://github.com/oliverbravery/PrintGuard/releases/latest) if you'd rather not install it. On Linux, use the [Docker hub](#docker-for-an-always-on-server-or-nas) instead.
 
 ### Docker for an always-on server or NAS
 

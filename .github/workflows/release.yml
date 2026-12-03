@@ -201,7 +201,7 @@ jobs:
           APPLE_SIGNING_IDENTITY: Developer ID Application
         run: bash packaging/build.sh app
       - uses: ./.github/actions/signpath
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && vars.SIGNPATH_RELEASE_SIGNING == 'true'
         with:
           directory: dist/PrintGuard
           file: PrintGuard.exe
@@ -214,7 +214,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash packaging/build.sh pack
       - uses: ./.github/actions/signpath
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && vars.SIGNPATH_RELEASE_SIGNING == 'true'
         with:
           directory: dist
           file: PrintGuard-windows-x64-Setup.exe
