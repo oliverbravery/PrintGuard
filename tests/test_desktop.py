@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import errno
+import re
 import sys
 import threading
+from pathlib import PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from platformdirs.macos import MacOS
+from platformdirs.windows import Windows
 
 from printguard.server import desktop
 
@@ -149,9 +153,45 @@ def test_only_a_copy_vpk_packed_and_run_from_where_it_stays_installs_updates(
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", executable)
-    monkeypatch.setitem(sys.modules, "velopack", SimpleNamespace(UpdateManager=manager, GithubSource=lambda url: url))
+    monkeypatch.setitem(sys.modules, "velopack", SimpleNamespace(UpdateManager=manager))
 
     assert (desktop._updater(lambda: None) is not None) == updates
+
+
+@pytest.mark.parametrize(
+    ("feed", "source"),
+    [(None, desktop.RELEASES_REPO), ("", desktop.RELEASES_REPO), ("/tmp/feed", "/tmp/feed")],
+)
+def test_an_installed_app_updates_from_github_unless_pointed_at_a_feed(
+    monkeypatch: pytest.MonkeyPatch, feed: str | None, source: str
+) -> None:
+    """CI installs a release it packed itself from a local folder, which Velopack reads as a feed."""
+    sources: list[str] = []
+    if feed is None:
+        monkeypatch.delenv("PRINTGUARD_UPDATE_FEED", raising=False)
+    else:
+        monkeypatch.setenv("PRINTGUARD_UPDATE_FEED", feed)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", "/Applications/PrintGuard.app/Contents/MacOS/PrintGuard")
+    monkeypatch.setitem(sys.modules, "velopack", SimpleNamespace(UpdateManager=sources.append))
+
+    desktop._updater(lambda: None)
+
+    assert sources == [source]
+
+
+def test_reinstalling_or_updating_the_app_never_deletes_the_hubs_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Setup.exe deletes its whole install folder on a reinstall or uninstall, and an update swaps the macOS app bundle."""
+    pack_id = re.search(r"^PACK_ID=(\S+)$", (desktop.REPO_ROOT / "packaging" / "build.sh").read_text(), re.M)[1]
+    local_app_data = r"C:\Users\maker\AppData\Local"
+    monkeypatch.setenv("WIN_PD_OVERRIDE_LOCAL_APPDATA", local_app_data)
+    windows_data = PureWindowsPath(Windows(desktop.APP_NAME, desktop.APP_NAME).user_data_dir)
+    install_root = PureWindowsPath(local_app_data, pack_id)
+    macos_data = PurePosixPath(MacOS(desktop.APP_NAME, desktop.APP_NAME).user_data_dir)
+
+    assert not windows_data.is_relative_to(install_root) and not install_root.is_relative_to(windows_data)
+    assert not any(part.endswith(".app") for part in macos_data.parts)
+    assert "Caches" not in macos_data.parts
 
 
 def test_reopening_the_running_app_opens_its_window(monkeypatch: pytest.MonkeyPatch) -> None:
