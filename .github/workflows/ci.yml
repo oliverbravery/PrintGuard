@@ -360,8 +360,9 @@ jobs:
         if: matrix.name == 'Windows'
         shell: pwsh
         run: |
-          Stop-Process -Name PrintGuard, mediamtx, msedgewebview2 -Force -ErrorAction SilentlyContinue
-          Wait-Process -Name PrintGuard, mediamtx, msedgewebview2 -ErrorAction SilentlyContinue
+          $app = Get-Process PrintGuard, mediamtx, msedgewebview2 -ErrorAction SilentlyContinue
+          $app | Stop-Process -Force -ErrorAction SilentlyContinue
+          $app.WaitForExit()
           Remove-Item "$env:LOCALAPPDATA\PrintGuard" -Recurse -Force
       - name: Unzip the last release where a download lands and open it
         if: matrix.name == 'Windows'
@@ -404,8 +405,9 @@ jobs:
           LOG_FILE: ${{ runner.temp }}\upgraded.log
           PRINTGUARD_UPDATE_FEED: ${{ github.workspace }}\build\update-feed
         run: |
-          Stop-Process -Name PrintGuard, mediamtx, msedgewebview2 -Force -ErrorAction SilentlyContinue
-          Wait-Process -Name PrintGuard, mediamtx, msedgewebview2 -ErrorAction SilentlyContinue
+          $app = Get-Process PrintGuard, mediamtx, msedgewebview2 -ErrorAction SilentlyContinue
+          $app | Stop-Process -Force -ErrorAction SilentlyContinue
+          $app.WaitForExit()
           $setup = Start-Process dist\PrintGuard-windows-x64-Setup.exe -ArgumentList --silent, --log, "$env:RUNNER_TEMP\setup.log" -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Setup.exe exited with $($setup.ExitCode)" }
           Start-Process "$env:LOCALAPPDATA\PrintGuardDesktop\PrintGuard.exe"
