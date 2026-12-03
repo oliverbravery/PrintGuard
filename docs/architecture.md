@@ -490,7 +490,7 @@ User settings live in `state.json`, and deployment variables are in [Deployment]
 | `PRINTGUARD_UPDATE_FEED` | Folder holding a Velopack feed the desktop app updates from instead of GitHub releases, for CI's upgrade test | Unset |
 | `MEDIAMTX_BUNDLE`, `PRINTGUARD_ICON` | Exported by `packaging/build.sh` for PyInstaller | Set by build |
 | `APPLE_SIGNING_IDENTITY`, `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | macOS signing (`build.sh`) and notarisation (`notarise.sh`) | Unset |
-| `PRINTGUARD_URL`, `PW_PORT`, `PRINTGUARD_CAMERA_HOST`, `PRINTGUARD_CDP`, `PRINTGUARD_LOG` | Launch test harness settings | `PW_PORT=4180`, `PRINTGUARD_CAMERA_HOST=127.0.0.1` |
+| `PRINTGUARD_URL`, `PW_PORT`, `PRINTGUARD_CAMERA_HOST`, `PRINTGUARD_CDP`, `PRINTGUARD_LOG`, `PRINTGUARD_SEEDED` | Launch and upgrade test harness settings (`PRINTGUARD_SEEDED` is the file the upgrade seed writes and its check reads) | `PW_PORT=4180`, `PRINTGUARD_CAMERA_HOST=127.0.0.1` |
 | `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | R2 credentials for `feedback-worker/pull.py` | Unset |
 
 ## Repository layout
@@ -547,14 +547,14 @@ printguard/
 web/                 React + Tailwind dashboard (presentation only)
   src/               store, WebSocket client, router and UI components
   public/            plugin-sandbox.html, plugin-panel.html, guide screenshots and icons
-  launch/            end-to-end Playwright launch test
+  launch/            end-to-end Playwright launch and upgrade tests
   tests/             Playwright tests for sandbox, dashboard, a11y and Markdown rendering
   screenshots/       Playwright screenshot generator for docs/assets
   scripts/           static plugin permission linter
 feedback-worker/     Cloudflare Worker + R2 training inbox and pull script
 plugins/             official plugins, catalogue.json, plugin.d.ts, schema.py and pin.py
 models/              legacy/, light/ and standard/ TFLite + ONNX models, metadata and the weights licence
-tests/               pytest suite (engine simulation, adapters, hub, plugin sandbox)
+tests/               pytest suite (engine simulation, adapters, hub, plugin sandbox) and saved_states/ from earlier releases
 packaging/           PyInstaller spec, build.sh (PyInstaller, then Velopack's vpk), notarise.sh, macOS entitlements, Windows config and the SignPath artifact configuration
 templates/           Unraid Community Applications template
 ca_profile.xml       Unraid Community Applications maintainer profile

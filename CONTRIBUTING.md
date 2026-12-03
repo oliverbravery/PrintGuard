@@ -46,6 +46,7 @@ Here is where different tests live:
 - `tests/test_plugin_lint.py`: verifies every shipped plugin matches its own manifest (requires `npm install` in `web/` since the linter runs in Node).
 - `tests/test_plugin_network.py`, `tests/test_urls.py`, `tests/test_plugin_schema.py`: pin plugin network/SSRF rules, URL match patterns and the manifest JSON Schema.
 - `tests/test_app.py`, `tests/test_platform.py`, `tests/test_desktop.py`, `tests/test_feedback_pull.py`: cover FastAPI routes, real hub `Platform` implementations, desktop launch logic and the training-frame pull script.
+- `tests/test_saved_states.py`: starts today's engine on the `state.json` and `prints/` that earlier releases saved, kept under `tests/saved_states/`, and fails if any record, stored value or file is lost.
 - Dedicated `tests/test_<name>.py` files cover the REST API, MCP server, MQTT bridge, API tokens, update checks, G-code parsing, MediaMTX client, plugin installs, `state.json` recovery and feedback uploads.
 
 On the frontend, `npm run test:sandbox` runs everything under `web/tests/` against the faked hub in `fixtures.ts`: `sandbox.spec.ts` (browser plugin isolation), `dashboard.spec.ts` (dashboard flows and reconnection), `a11y.spec.ts` (WCAG 2.2 AA checks via axe on every page and dialog) and `markdown.spec.ts` (plugin README sanitisation). CI rejects any leftover `test.only`. If you edit `web/public/plugin-sandbox.html` or `web/public/plugin-panel.html`, remember both files allowlist their inline scripts by CSP hash, so update the hash in the CSP meta tag whenever you change the inline script.
@@ -62,7 +63,7 @@ npx wrangler deploy --secrets-file <file>   # TOKEN_SECRET, REMINDER_TO and REMI
 
 Note that rotating `TOKEN_SECRET` issues fresh hub IDs and makes previously uploaded frames untraceable for [deletion requests](docs/feedback.md#having-your-frames-deleted). Also, because every request (even rejected ones) counts toward Cloudflare's free Worker quota, put a WAF rate-limiting rule on the route in the Cloudflare dashboard, and make sure the `ratelimits` namespace IDs in `wrangler.jsonc` aren't shared with another Worker.
 
-Finally, `web/launch/launch.spec.ts` runs an end-to-end smoke test against real builds: it spins up a fake MJPEG server with one healthy print and one failing print, registers both cameras and monitors, and confirms only the failing print triggers an alert. CI runs **launch** on PRs into `main` across the Docker container, macOS app (via Playwright WebKit) and Windows app (driving its real WebView2 window over DevTools via `PRINTGUARD_DEBUG_PORT`). To run it locally against a fresh hub (with Chrome installed):
+Finally, `web/launch/launch.spec.ts` runs an end-to-end smoke test against real builds: it spins up a fake MJPEG server with one healthy print and one failing print, registers both cameras and monitors, and confirms only the failing print triggers an alert. CI runs **launch** on PRs into `main` across the Docker container, macOS app (via Playwright WebKit) and Windows app (driving its real WebView2 window over DevTools via `PRINTGUARD_DEBUG_PORT`). The same job then installs the last release, seeds it with a user's data through `web/launch/upgrade.spec.ts`, updates it the ways users do (the new image, the new disk image, Setup.exe and a reinstall, and a Velopack update from a local feed) and checks every record survives. To run it locally against a fresh hub (with Chrome installed):
 
 ```bash
 cd web && PRINTGUARD_URL=http://localhost:8000 npx playwright test --project=launch
@@ -191,6 +192,12 @@ uv version --bump patch   # or minor / major (updates pyproject.toml and uv.lock
 
 That section is published verbatim as the GitHub release notes. The date must match the day the release merges into `main` in London time (both the PR check and the release workflow enforce this; if midnight passes before merging, update the date first, or fix it in a follow-up PR if a release job stops early).
 
+The release branch captures the saved state of the release before it, which `tests/test_saved_states.py` fails without. It needs Docker and `npm ci` in `web/`:
+
+```bash
+bash tests/saved_states/capture.sh X.Y.Z
+```
+
 The release branch also owns the dashboard's What's new dialog, which an updated hub shows once. If the release has anything users should see or act on, add an entry for it at the top of `WHATS_NEW` in [web/src/guide.tsx](web/src/guide.tsx), with three pages at most. Delete any page it supersedes, drop entries older than the last three releases and check each remaining page's `shownWhen` still holds. A test in `web/tests/dashboard.spec.ts` fails when the list runs past three releases, falls out of order or gets ahead of `pyproject.toml`.
 
 Five required checks guard `main` (PRs into a release branch run the first four without **launch** or the date check):
@@ -200,7 +207,7 @@ Five required checks guard `main` (PRs into a release branch run the first four 
 | **tests** | `uv run pytest` on Python 3.12 (3.12.4+) and 3.14, UI + Playwright `typecheck`, browser sandbox/dashboard/a11y/markdown suites in Chromium and WebKit, and `feedback-worker` typecheck + tests |
 | **audit** | `uv audit` and `npm audit` pass with no known vulnerabilities in `uv.lock` or either `package-lock.json` |
 | **image** | All production Docker variants build cleanly (including the UI); PRs into `main` also build `arm64` for the standard image |
-| **launch** | PRs into `main` only: boots the built container plus both macOS and Windows desktop apps and confirms they catch a failing print |
+| **launch** | PRs into `main` only: boots the built container plus both macOS and Windows desktop apps, confirms they catch a failing print and that updating from the last release keeps every record |
 | **version** | Version isn't already tagged and matches a `CHANGELOG.md` section dated today (London time) on PRs into `main` |
 
 Retargeting a PR onto `main` re-triggers all checks including **launch**. Title/body edits re-run checks without rebuilding desktop apps (reusing the commit's existing **launch** result).
