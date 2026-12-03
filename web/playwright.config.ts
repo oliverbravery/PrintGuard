@@ -25,7 +25,7 @@ export default defineConfig<LaunchOptions>({
     { name: "sandbox-webkit", testDir: "tests", fullyParallel: true, use: { ...devices["Desktop Safari"] } },
     { name: "launch", ...launch, use: { ...devices["Desktop Chrome"], channel: "chrome", ...launch.use } },
     { name: "launch-webkit", ...launch, use: { ...devices["Desktop Safari"], ...launch.use } },
-    { name: "upgrade", ...launch, testMatch: "upgrade.spec.ts" },
+    { name: "upgrade", ...launch, testMatch: "upgrade.spec.ts", outputDir: "test-results/upgrade" },
   ],
   webServer: HUB
     ? { command: `node launch/camera.ts ${CAMERA_PORT}`, url: `http://127.0.0.1:${CAMERA_PORT}` }
