@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import errno
+import re
 import sys
 import threading
+from pathlib import PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from platformdirs.macos import MacOS
+from platformdirs.windows import Windows
 
 from printguard.server import desktop
 
@@ -174,6 +178,20 @@ def test_an_installed_app_updates_from_github_unless_pointed_at_a_feed(
     desktop._updater(lambda: None)
 
     assert sources == [source]
+
+
+def test_reinstalling_or_updating_the_app_never_deletes_the_hubs_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Setup.exe deletes its whole install folder on a reinstall or uninstall, and an update swaps the macOS app bundle."""
+    pack_id = re.search(r"^PACK_ID=(\S+)$", (desktop.REPO_ROOT / "packaging" / "build.sh").read_text(), re.M)[1]
+    local_app_data = r"C:\Users\maker\AppData\Local"
+    monkeypatch.setenv("WIN_PD_OVERRIDE_LOCAL_APPDATA", local_app_data)
+    windows_data = PureWindowsPath(Windows(desktop.APP_NAME, desktop.APP_NAME).user_data_dir)
+    install_root = PureWindowsPath(local_app_data, pack_id)
+    macos_data = PurePosixPath(MacOS(desktop.APP_NAME, desktop.APP_NAME).user_data_dir)
+
+    assert not windows_data.is_relative_to(install_root) and not install_root.is_relative_to(windows_data)
+    assert not any(part.endswith(".app") for part in macos_data.parts)
+    assert "Caches" not in macos_data.parts
 
 
 def test_reopening_the_running_app_opens_its_window(monkeypatch: pytest.MonkeyPatch) -> None:
