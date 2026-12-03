@@ -225,12 +225,14 @@ const idlePrinters = (e: EngineState) => {
   e.printers[1] = { ...e.printers[1], device_state: idle };
 };
 
+const RECORDED = 1020;
+const contextOf = (ts: number) =>
+  [15, 60].filter((before) => ts - before >= NOW / 1000 - 5400).map((before) => ({ index: (ts - before - (NOW / 1000 - 5400)) / 5, ts: ts - before }));
 const REVIEW_FRAMES = [
   ...[0.04, 0.06, 0.05, 0.07, 0.08, 0.11].map((score, index) => ({ id: `s${index}`, kind: "spaced" as const, score, ts: NOW / 1000 - 5400 + index * 600, action: "none", size: 41_000 })),
   ...[0.58, 0.66].map((score, index) => ({ id: `n${index}`, kind: "near" as const, score, ts: NOW / 1000 - 1500 + index * 300, action: "none", size: 43_000 })),
   { id: "a0", kind: "alert" as const, score: 0.91, ts: NOW / 1000 - 600, action: "pause", size: 44_000 },
-];
-const RECORDED = 1020;
+].map((frame) => ({ ...frame, context: contextOf(frame.ts) }));
 const REVIEW_TIMELINE = Array.from({ length: RECORDED }, (_, index) => [NOW / 1000 - 5400 + index * 5, index > RECORDED - 140 ? 0.62 + (index % 7) / 30 : 0.05 + (index % 11) / 100]);
 const REVIEW = {
   id: "r1", monitor_id: "m2", started: NOW / 1000 - 5400, ended: NOW / 1000 - 300, status: "ready" as const,
@@ -245,6 +247,7 @@ async function openReview(page: Page): Promise<void> {
         reviewData: { [review.id]: { ...review, frames, timeline } },
         snapshotCache: {
           ...Object.fromEntries(frames.map((frame) => [frame.id, frame.score > 0.5 ? pictures.defect : pictures.healthy])),
+          ...Object.fromEntries(frames.flatMap((frame) => frame.context.map((context) => [`${review.id}:${context.index}`, frame.score > 0.5 ? pictures.defect : pictures.healthy]))),
           [`${review.id}:${timeline.length - 1}`]: pictures.defect,
         },
       });
