@@ -20,6 +20,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - The dashboard shows each release's highlights once after you update, and you can open them again under Settings, in Updates.
 - Picking a detection model shows how much of each kind of failure it flags, such as spaghetti and first-layer failures.
 - The printer state in the API and plugins has an `outcome` saying how the last print ended (finished, cancelled or error) where the printer says.
+- Frames sent for training go with up to two smaller frames from the recording about 15 and 60 seconds earlier, shown beside each frame on the review page, and the first frame carries the print's risk score every five seconds.
 
 ### Changed
 

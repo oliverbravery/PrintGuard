@@ -1,4 +1,8 @@
 export const FRAME_BYTES_MAX = 150 * 1024;
+export const CONTEXT_BYTES_MAX = 60 * 1024;
+export const CONTEXT_MAX = 2;
+export const TRACE_BYTES_MAX = 32 * 1024;
+export const BUNDLE_BYTES_MAX = 320 * 1024;
 export const PIXELS_MAX = 4096 * 4096;
 export const STORED_BYTES_MAX = 5 * 1024 ** 3;
 export const STORED_BYTES_WARN = 4 * 1024 ** 3;

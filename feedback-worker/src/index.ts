@@ -1,6 +1,20 @@
 import { z } from "zod";
 import { Gate, type Refusal } from "./gate";
-import { DAY_MS, EXPIRY_DAYS, EXPIRY_WARN_DAYS, FRAME_BYTES_MAX, RATE_PERIOD_S, RECOUNT_GAP_MS, RECOUNT_PAGES_PER_RUN, STORED_BYTES_MAX, STORED_BYTES_WARN } from "./limits";
+import {
+  BUNDLE_BYTES_MAX,
+  CONTEXT_BYTES_MAX,
+  CONTEXT_MAX,
+  DAY_MS,
+  EXPIRY_DAYS,
+  EXPIRY_WARN_DAYS,
+  FRAME_BYTES_MAX,
+  RATE_PERIOD_S,
+  RECOUNT_GAP_MS,
+  RECOUNT_PAGES_PER_RUN,
+  STORED_BYTES_MAX,
+  STORED_BYTES_WARN,
+  TRACE_BYTES_MAX,
+} from "./limits";
 import { isJpeg } from "./jpeg";
 import { hubOf, issueToken, keyed } from "./token";
 
@@ -34,7 +48,15 @@ const FrameDetails = z.object({
   alert: frameId.optional(),
   action: z.enum(["none", "pause", "cancel", "failed"]).optional(),
   resumed: z.boolean().optional(),
+  context_offsets: z.array(z.number().positive().max(120)).min(1).max(CONTEXT_MAX).optional(),
 });
+
+const BUNDLE_TYPE = /^multipart\/form-data; boundary=[0-9A-Za-z_-]{1,70}$/;
+const BAD_BUNDLE: Refusal = { status: 400, code: "bad_bundle" };
+const NOT_JPEG: Refusal = { status: 415, code: "not_jpeg" };
+const TOO_LARGE: Refusal = { status: 413, code: "too_large" };
+
+const isGzip = (bytes: Uint8Array) => bytes.byteLength >= 20 && bytes[0] === 0x1f && bytes[1] === 0x8b && bytes[2] === 0x08;
 
 const refuse = ({ status, code, retryAt }: Refusal) =>
   Response.json(
@@ -80,34 +102,72 @@ async function storeFrame(request: Request, env: Env, context: ExecutionContext)
   const hub = await hubOf((request.headers.get("Authorization") ?? "").replace(/^Bearer /, ""), env.TOKEN_SECRET);
   if (!hub) return refuse({ status: 401, code: "token" });
   if (!(await env.FRAME_RATE.limit({ key: hub })).success) return refuse(tooFast());
+  const contentType = request.headers.get("Content-Type") ?? "";
+  const bundled = BUNDLE_TYPE.test(contentType);
+  const bytesMax = bundled ? BUNDLE_BYTES_MAX : FRAME_BYTES_MAX;
   const declaredBytes = Number(request.headers.get("Content-Length"));
   if (!(declaredBytes > 0)) return refuse({ status: 411, code: "length" });
-  if (declaredBytes > FRAME_BYTES_MAX) return refuse({ status: 413, code: "too_large" });
+  if (declaredBytes > bytesMax) return refuse(TOO_LARGE);
   const details = parseDetails(request.headers.get("X-Frame"));
   if (!details.success) return refuse({ status: 400, code: "details" });
-  const jpeg = new Uint8Array(await request.arrayBuffer());
-  if (jpeg.byteLength > FRAME_BYTES_MAX) return refuse({ status: 413, code: "too_large" });
-  if (!isJpeg(jpeg)) return refuse({ status: 415, code: "not_jpeg" });
+  const body = new Uint8Array(await request.arrayBuffer());
+  if (body.byteLength > bytesMax) return refuse(TOO_LARGE);
+  const contexts = details.data.context_offsets?.length ?? 0;
+  const refusal = bundled ? await bundleRefusal(body, contentType, contexts) : contexts ? BAD_BUNDLE : isJpeg(body) ? null : NOT_JPEG;
+  if (refusal) return refuse(refusal);
 
   const { print, frame, ...labels } = details.data;
-  const stored = reserveAndWrite(env, hub, await callerNetwork(request, env), `${hub}/${print}/${frame}.jpg`, jpeg, labels);
+  const key = `${hub}/${print}/${frame}.jpg`;
+  const stored = reserveAndWrite(env, hub, await callerNetwork(request, env), key, body, bundled ? contentType : "image/jpeg", labels);
   context.waitUntil(stored);
   return stored;
 }
 
-async function reserveAndWrite(env: Env, hub: string, network: string, key: string, jpeg: Uint8Array, labels: Record<string, unknown>): Promise<Response> {
+async function bundleRefusal(body: Uint8Array, contentType: string, contexts: number): Promise<Refusal | null> {
+  let form: FormData;
+  try {
+    form = await new Response(body, { headers: { "Content-Type": contentType } }).formData();
+  } catch {
+    return BAD_BUNDLE;
+  }
+  const parts: [(File | string)[], number, (bytes: Uint8Array) => boolean, Refusal][] = [
+    [form.getAll("frame"), FRAME_BYTES_MAX, isJpeg, NOT_JPEG],
+    [form.getAll("context"), CONTEXT_BYTES_MAX, isJpeg, NOT_JPEG],
+    [form.getAll("trace"), TRACE_BYTES_MAX, isGzip, BAD_BUNDLE],
+  ];
+  const [frames, context, traces] = parts.map(([values]) => values.length);
+  if (frames !== 1 || context !== contexts || traces > 1 || [...form.keys()].length !== frames + context + traces) return BAD_BUNDLE;
+  for (const [values, bytesMax, valid, invalid] of parts) {
+    for (const value of values) {
+      if (typeof value === "string") return BAD_BUNDLE;
+      if (value.size > bytesMax) return TOO_LARGE;
+      if (!valid(new Uint8Array(await value.arrayBuffer()))) return invalid;
+    }
+  }
+  return null;
+}
+
+async function reserveAndWrite(
+  env: Env,
+  hub: string,
+  network: string,
+  key: string,
+  body: Uint8Array,
+  contentType: string,
+  labels: Record<string, unknown>,
+): Promise<Response> {
   const gate = env.GATE.getByName("gate");
-  let reserved = await gate.reserve(hub, network, key, jpeg.byteLength);
+  let reserved = await gate.reserve(hub, network, key, body.byteLength);
   if ("code" in reserved && reserved.code === "storage_full" && (await recountBucket(env, RECOUNT_GAP_MS))) {
-    reserved = await gate.reserve(hub, network, key, jpeg.byteLength);
+    reserved = await gate.reserve(hub, network, key, body.byteLength);
   }
   if ("code" in reserved) return refuse(reserved);
   if (reserved.uploads === 0) return (await env.FRAMES.head(key)) ? Response.json({}, { status: 201 }) : refuse(tooFast());
   let written: R2Object | null;
   try {
-    written = await env.FRAMES.put(key, jpeg, {
+    written = await env.FRAMES.put(key, body, {
       onlyIf: { etagDoesNotMatch: "*" },
-      httpMetadata: { contentType: "image/jpeg" },
+      httpMetadata: { contentType },
       customMetadata: Object.fromEntries(Object.entries(labels).map(([name, value]) => [name, String(value)])),
     });
   } catch (error) {

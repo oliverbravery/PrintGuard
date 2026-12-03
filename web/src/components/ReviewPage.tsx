@@ -2,10 +2,25 @@ import { Flag } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { useShallow } from "zustand/react/shallow";
-import { clock, day, framesLabel, FRAMES_PER_DAY, isDailyLimit, LIMIT_REASON, megabytes, printedAt, printsToReview, reviewable, sending, waitingMessage } from "../review";
+import {
+  clock,
+  contextSent,
+  day,
+  framesLabel,
+  FRAMES_PER_DAY,
+  isDailyLimit,
+  LIMIT_REASON,
+  megabytes,
+  printedAt,
+  printsToReview,
+  recordedFrameKey,
+  reviewable,
+  sending,
+  waitingMessage,
+} from "../review";
 import { useLazySnapshot } from "../snapshot";
 import { useStore } from "../store";
-import type { Monitor, ReviewFrame, ReviewSummary } from "../types";
+import type { ContextFrame, Monitor, ReviewFrame, ReviewSummary } from "../types";
 import { Dialog } from "./Dialog";
 import { DetailHead, ListHead, Page, Split } from "./Page";
 import { RecordingScrubber } from "./RecordingScrubber";
@@ -44,9 +59,27 @@ function pickedAs(frame: ReviewFrame, frames: ReviewFrame[]): string | null {
   return frame.kind === "added" || frame.kind === "spike" ? frame.kind : null;
 }
 
+function ContextThumbnail({ reviewId, frame, context, nearViewport }: { reviewId: string; frame: ReviewFrame; context: ContextFrame; nearViewport: boolean }) {
+  const { url, fetchRecordedFrame, reconnecting } = useStore(
+    useShallow((s) => ({ url: s.snapshotCache[recordedFrameKey(reviewId, context.index)], fetchRecordedFrame: s.fetchRecordedFrame, reconnecting: s.reconnecting })),
+  );
+  useEffect(() => {
+    if (nearViewport && !reconnecting) fetchRecordedFrame(reviewId, context.index);
+  }, [reviewId, context.index, nearViewport, reconnecting]);
+  const before = `${Math.round(frame.ts - context.ts)}s`;
+  return (
+    <figure className="w-16">
+      <div className="aspect-video border border-line-0 bg-ink-1">{url && <img src={url} alt={`${before} before`} className="h-full w-full object-contain" />}</div>
+      <figcaption className="mono text-xs text-text-2">-{before}</figcaption>
+    </figure>
+  );
+}
+
 function FrameCard({
   monitorId,
+  reviewId,
   frame,
+  context,
   position,
   pickedAs,
   failure,
@@ -55,7 +88,9 @@ function FrameCard({
   onEnlarge,
 }: {
   monitorId: string;
+  reviewId: string;
   frame: ReviewFrame;
+  context: ContextFrame[];
   position: string;
   pickedAs: string | null;
   failure: boolean;
@@ -63,13 +98,20 @@ function FrameCard({
   onRemove: () => void;
   onEnlarge: () => void;
 }) {
-  const { ref, url } = useLazySnapshot<HTMLLIElement>(monitorId, frame.id);
+  const { ref, url, nearViewport } = useLazySnapshot<HTMLLIElement>(monitorId, frame.id);
   const at = `${position.toLowerCase()} at ${clock(frame.ts)}`;
   return (
     <li ref={ref} className="relative border-b border-r border-line-0">
       <button type="button" className="block aspect-video w-full cursor-zoom-in bg-ink-1" aria-label={`Enlarge ${at}`} onClick={onEnlarge}>
         {url && <img src={url} alt="" className="h-full w-full object-contain" />}
       </button>
+      {context.length > 0 && (
+        <div className="flex gap-2 px-3 pt-2" aria-label={`Sent with ${at}`} role="group">
+          {context.map((recorded) => (
+            <ContextThumbnail key={recorded.index} reviewId={reviewId} frame={frame} context={recorded} nearViewport={nearViewport} />
+          ))}
+        </div>
+      )}
       <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-2 pr-12">
         <Status tone={failure ? "bad" : "ok"}>{verdict(frame, failure)}</Status>
         <span className="mono text-xs text-text-2">
@@ -163,11 +205,12 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
 
   useEffect(() => {
     if (!reconnecting) fetchReview(review.id);
-  }, [reconnecting, review.id, review.frames]);
+  }, [reconnecting, review.id, review.frames, Boolean(review.recording)]);
 
   const loaded = detail?.frames;
   const frames = loaded ?? [];
   const kept = frames.filter((frame) => !removed.has(frame.id));
+  const removedTimes = frames.filter((frame) => removed.has(frame.id)).map((frame) => frame.ts);
   const over = kept.length - FRAMES_PER_DAY;
   const showsFailure = (frame: ReviewFrame) => (frame.kind === "added" && frame.label === "failure") !== flagged.has(frame.id);
   const list = `/monitors/${monitor.id}/review`;
@@ -216,7 +259,9 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
           <FrameCard
             key={frame.id}
             monitorId={monitor.id}
+            reviewId={review.id}
             frame={frame}
+            context={contextSent(frame, removedTimes)}
             position={`Frame ${index + 1} of ${kept.length}`}
             pickedAs={pickedAs(frame, frames)}
             failure={showsFailure(frame)}
@@ -243,7 +288,9 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
           <p className="mt-1.5 leading-relaxed">
             The frames shown here with the labels you gave them. With each frame goes its risk score, timestamp and why it
             was picked, the detection model and runtime that scored it, how many frames in a row were over the threshold,
-            the printer's status and progress at the time and whether the camera was cropped. With each print goes a random
+            the printer's status and progress at the time and whether the camera was cropped. Each frame bar an alert's
+            streak goes with up to two smaller frames from the recording about 15 and 60 seconds earlier, shown beside it,
+            and the first frame carries the print's risk score every five seconds. With each print goes a random
             ID for it and for each frame, this monitor's alert settings, what PrintGuard did on each alert and whether you
             resumed a print it paused, how the print ended, the printer integration type, the printer model (if set on the
             printer), the PrintGuard version and a random ID for this hub. No names or camera URLs are sent. The inbox sees your IP address like any web server does,
