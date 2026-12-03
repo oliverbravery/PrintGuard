@@ -449,7 +449,9 @@ def _updater(quit_app: Callable[[], None]) -> _Updater | None:
 
     A copy run from source or a disk image has nowhere to put them, and
     Velopack refuses a PyInstaller build that vpk never packed as not
-    installed, so those run without one.
+    installed, so those run without one. ``PRINTGUARD_UPDATE_FEED`` points it
+    at a folder holding a Velopack feed instead of GitHub releases, which is
+    how CI updates a release it packed itself.
 
     Args:
         quit_app: Ends the app once an update is handed to Velopack.
@@ -462,7 +464,7 @@ def _updater(quit_app: Callable[[], None]) -> _Updater | None:
     import velopack
 
     try:
-        manager = velopack.UpdateManager(velopack.GithubSource(RELEASES_REPO))
+        manager = velopack.UpdateManager(os.environ.get("PRINTGUARD_UPDATE_FEED") or RELEASES_REPO)
     except RuntimeError as exc:
         logger.info("this copy does not install its own updates: %s", exc)
         return None

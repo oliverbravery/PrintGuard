@@ -149,9 +149,31 @@ def test_only_a_copy_vpk_packed_and_run_from_where_it_stays_installs_updates(
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", executable)
-    monkeypatch.setitem(sys.modules, "velopack", SimpleNamespace(UpdateManager=manager, GithubSource=lambda url: url))
+    monkeypatch.setitem(sys.modules, "velopack", SimpleNamespace(UpdateManager=manager))
 
     assert (desktop._updater(lambda: None) is not None) == updates
+
+
+@pytest.mark.parametrize(
+    ("feed", "source"),
+    [(None, desktop.RELEASES_REPO), ("", desktop.RELEASES_REPO), ("/tmp/feed", "/tmp/feed")],
+)
+def test_an_installed_app_updates_from_github_unless_pointed_at_a_feed(
+    monkeypatch: pytest.MonkeyPatch, feed: str | None, source: str
+) -> None:
+    """CI installs a release it packed itself from a local folder, which Velopack reads as a feed."""
+    sources: list[str] = []
+    if feed is None:
+        monkeypatch.delenv("PRINTGUARD_UPDATE_FEED", raising=False)
+    else:
+        monkeypatch.setenv("PRINTGUARD_UPDATE_FEED", feed)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", "/Applications/PrintGuard.app/Contents/MacOS/PrintGuard")
+    monkeypatch.setitem(sys.modules, "velopack", SimpleNamespace(UpdateManager=sources.append))
+
+    desktop._updater(lambda: None)
+
+    assert sources == [source]
 
 
 def test_reopening_the_running_app_opens_its_window(monkeypatch: pytest.MonkeyPatch) -> None:
