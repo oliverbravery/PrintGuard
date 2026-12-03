@@ -31,6 +31,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - Regular frames and near misses wait until a linked printer reports it's past 0%, so the empty bed while it heats and levels isn't kept.
 - Klipper reads as 0% through a print until the first extrusion, where it used to count the start code and thumbnails.
 
+### Fixed
+
+- The Windows app no longer crashes at launch on ARM PCs, such as Snapdragon laptops and Windows VMs on Apple silicon Macs.
+
 ## [3.0.1] - 2026-11-23
 
 ### Changed

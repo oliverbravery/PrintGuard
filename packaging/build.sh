@@ -20,6 +20,9 @@ esac
 
 MEDIAMTX_VERSION=1.21.4
 CREATE_DMG_COMMIT=a2b71d0fda6d0df2a86dc7f67082d4d73e84c59f # v1.3.0
+# Velopack installs to %LOCALAPPDATA%\<id> and deletes that folder on a reinstall or uninstall,
+# so it must not be PrintGuard, whose folder holds the hub's data.
+PACK_ID=PrintGuardDesktop
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
@@ -82,7 +85,7 @@ pack_app() {
   # The last release's package lets vpk add a delta, so an update downloads only what changed.
   releases=build/velopack
   "$VPK" download github --repoUrl https://github.com/oliverbravery/PrintGuard --outputDir "$releases" ${GITHUB_TOKEN:+--token "$GITHUB_TOKEN"}
-  pack=("$VPK" pack --packId PrintGuard --packVersion "$VERSION" --packTitle PrintGuard --packAuthors "Oliver Bravery" --outputDir "$releases")
+  pack=("$VPK" pack --packId "$PACK_ID" --packVersion "$VERSION" --packTitle PrintGuard --packAuthors "Oliver Bravery" --outputDir "$releases")
 
   if [ "$OS" = darwin ]; then
     signing=()
@@ -94,7 +97,7 @@ pack_app() {
     git clone -q https://github.com/create-dmg/create-dmg "build/desktop/create-dmg"
     git -C "build/desktop/create-dmg" checkout -q "$CREATE_DMG_COMMIT"
     staging="build/desktop/dmg"; rm -rf "$staging"; mkdir -p "$staging"
-    ditto -x -k "$releases/PrintGuard-osx-Portable.zip" "$staging"
+    ditto -x -k "$releases/${PACK_ID}-osx-Portable.zip" "$staging"
     "build/desktop/create-dmg/create-dmg" \
       --volname PrintGuard \
       --volicon build/desktop/icon.icns \
@@ -113,10 +116,10 @@ pack_app() {
     # to load the window's assemblies with that mark unless the exe's config allows it.
     cp packaging/PrintGuard.exe.config dist/PrintGuard/
     "${pack[@]}" --packDir dist/PrintGuard --mainExe PrintGuard.exe --icon build/desktop/icon.ico
-    mv "$releases/PrintGuard-win-Setup.exe" "$out"
-    mv "$releases/PrintGuard-win-Portable.zip" "dist/PrintGuard-${LABEL}.zip"
+    mv "$releases/${PACK_ID}-win-Setup.exe" "$out"
+    mv "$releases/${PACK_ID}-win-Portable.zip" "dist/PrintGuard-${LABEL}.zip"
   fi
-  mv "$releases/PrintGuard-${VERSION}"-*.nupkg dist/
+  mv "$releases/${PACK_ID}-${VERSION}"-*.nupkg dist/
   mv "$releases"/releases.*.json dist/
   echo "$out"
 }
