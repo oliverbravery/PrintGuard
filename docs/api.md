@@ -149,6 +149,7 @@ Like the dashboard, `/api/v1` and `/mcp` enforce [host and origin checking](depl
 |---|---|---|
 | `POST` | `/printers/{id}/action` | `{"action": "pause" \| "resume" \| "cancel"}` |
 | `POST` | `/printers/{id}/heat` | `{"nozzle", "bed"}` in °C (at least one required; `0` turns heater off). Values over 350/150 or unsupported printers return `400`; non-numbers return `422` |
+| `POST` | `/monitors/{id}/detection` | `{"detecting": true \| false}`: starts or stops detection by hand until the printer next starts or finishes a print, see [Monitoring](monitoring.md#when-a-monitor-watches) |
 | `POST` | `/prints/{id}/start` | `{"printer_id"}`: uploads and starts the print. Rejected if printer isn't idle, doesn't support the format, or isn't in the file's `printer_ids` tags |
 
 </details>
@@ -182,7 +183,7 @@ Payload shapes for manage routes (every field is optional on `PATCH`):
 
 | Resource | Fields |
 |---|---|
-| Monitor | `name`, `camera_id`, `printer_id` (send `""` to unlink), `enabled` (Auto-detect), `override` (`true` starts detection by hand and `false` stops it, see [Monitoring](monitoring.md#when-a-monitor-watches)), `threshold`, `consecutive`, `cooldown_s`, `on_defect`, `notify`, `pause_on_camera_loss`. Defaults and ranges in [Monitoring](monitoring.md#monitor-settings) |
+| Monitor | `name`, `camera_id`, `printer_id` (send `""` to unlink), `enabled` (Auto-detect), `threshold`, `consecutive`, `cooldown_s`, `on_defect`, `notify`, `pause_on_camera_loss`. Defaults and ranges in [Monitoring](monitoring.md#monitor-settings) |
 | New camera | `name` and `source` (`{"kind": "url", "url"}` for streams, or an object returned by `/cameras/discover`) |
 | Camera update | `name`, `brightness`, `contrast`, `sharpness`, `rotation` (`0`, `90`, `180` or `270`), `detect_fps`, `crop` (`{"x", "y", "w", "h"}` as fractions 0 to 1; full frame clears it) |
 | Printer | `name`, `provider`, `model`, `config` |
@@ -231,7 +232,7 @@ Arguments containing `NaN` or `Infinity` return a tool error, as do any REST err
 | `read` | `get_state`, `list_monitors`, `get_monitor`, `get_monitor_history`, `list_printers`, `get_printer`, `list_cameras`, `get_camera`, `list_prints`, `get_print`, `recent_events` |
 | `read` | `get_camera_frame`, `get_monitor_snapshot` (return native image content an AI agent can view directly; fail wherever their REST route returns `404`) |
 | `read` | `classify_frame` (scores a base64 JPEG/PNG up to 32 MB / 50 MP with no registered camera needed) |
-| `control` | `control_printer`, `heat_printer`, `start_print` |
+| `control` | `control_printer`, `heat_printer`, `set_detection`, `start_print` |
 | `manage` | `add_monitor`, `update_monitor`, `remove_monitor`, `add_printer`, `update_printer`, `remove_printer`, `test_printer`, `add_camera`, `update_camera`, `remove_camera`, `discover_cameras`, `refresh_printer_cameras`, `update_print`, `remove_print`, `update_settings`, `test_notifier` |
 
 Uploading and downloading print files stay REST-only because of their raw binary bodies.

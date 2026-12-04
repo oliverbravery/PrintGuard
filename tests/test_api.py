@@ -558,6 +558,19 @@ async def test_unknown_ids_and_events() -> None:
         assert isinstance((await client.get("/events")).json(), list)
 
 
+async def test_detection_route_needs_control_and_starts_and_stops_by_hand() -> None:
+    async with api(("read", "control")) as (client, _engine, _platform, monitor_id, _printer_id, _camera_id, tokens):
+        read = {"Authorization": f"Bearer {tokens['read']}"}
+        control = {"Authorization": f"Bearer {tokens['control']}"}
+        assert (await client.post(f"/monitors/{monitor_id}/detection", json={"detecting": False}, headers=read)).status_code == 403
+        stopped = (await client.post(f"/monitors/{monitor_id}/detection", json={"detecting": False}, headers=control)).json()
+        assert (stopped["override"], stopped["detecting"]) == (False, False)
+        started = (await client.post(f"/monitors/{monitor_id}/detection", json={"detecting": True}, headers=control)).json()
+        assert (started["override"], started["detecting"]) == (None, True)
+        assert (await client.post("/monitors/nope/detection", json={"detecting": True}, headers=control)).status_code == 404
+        assert (await client.post(f"/monitors/{monitor_id}/detection", json={"detecting": "yes"}, headers=control)).status_code == 422
+
+
 async def test_heat_route_needs_control_and_returns_the_printer() -> None:
     async with api(("read", "control")) as (client, _engine, platform, _monitor_id, printer_id, _camera_id, tokens):
         read = {"Authorization": f"Bearer {tokens['read']}"}
