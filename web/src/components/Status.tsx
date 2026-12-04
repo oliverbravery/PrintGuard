@@ -35,7 +35,7 @@ export function DeviceStatus({ state }: { state: DeviceState | null | undefined 
 
 export function monitorState(monitor: Monitor, cameraOnline: boolean): { tone: Tone; text: string } {
   if (monitor.alert) return { tone: "bad", text: "defect" };
-  if (!monitor.enabled) return { tone: "idle", text: "off" };
+  if (!(monitor.override ?? monitor.enabled)) return { tone: "idle", text: "off" };
   if (!monitor.camera_id) return { tone: "idle", text: "no camera" };
   if (!monitor.watching) return { tone: "idle", text: "standby" };
   if (!cameraOnline) return { tone: "warn", text: "no signal" };

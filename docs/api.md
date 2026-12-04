@@ -107,7 +107,7 @@ Command timeouts are enforced by the engine identically across REST, MCP and plu
 
 | Operation | Timeout |
 |---|---|
-| Printer action or heater target | 15 s (25 s for Creality; 105 s for Elegoo since a Centauri Carbon 2 waits until reheated to confirm resume) |
+| Printer action or heater target | 15 s (25 s for Creality and FlashForge; 105 s for Elegoo since a Centauri Carbon 2 waits until reheated to confirm resume) |
 | Adding a camera | 40 s (waiting for first frame) |
 | `/cameras/refresh-printers` | 115 s (printers' cameras open sequentially) |
 | Changing `model` or `inference_runtime` via `PATCH /settings` | 85 s (draining in-flight frames and loading/benchmarking) |
@@ -149,6 +149,7 @@ Like the dashboard, `/api/v1` and `/mcp` enforce [host and origin checking](depl
 |---|---|---|
 | `POST` | `/printers/{id}/action` | `{"action": "pause" \| "resume" \| "cancel"}` |
 | `POST` | `/printers/{id}/heat` | `{"nozzle", "bed"}` in °C (at least one required; `0` turns heater off). Values over 350/150 or unsupported printers return `400`; non-numbers return `422` |
+| `POST` | `/monitors/{id}/detection` | `{"detecting": true \| false}`: starts or stops detection by hand until the printer next starts or finishes a print, see [Monitoring](monitoring.md#when-a-monitor-watches) |
 | `POST` | `/prints/{id}/start` | `{"printer_id"}`: uploads and starts the print. Rejected if printer isn't idle, doesn't support the format, or isn't in the file's `printer_ids` tags |
 
 </details>
@@ -182,7 +183,7 @@ Payload shapes for manage routes (every field is optional on `PATCH`):
 
 | Resource | Fields |
 |---|---|
-| Monitor | `name`, `camera_id`, `printer_id` (send `""` to unlink), `enabled`, `threshold`, `consecutive`, `cooldown_s`, `on_defect`, `notify`. Defaults and ranges in [Monitoring](monitoring.md#monitor-settings) |
+| Monitor | `name`, `camera_id`, `printer_id` (send `""` to unlink), `enabled` (Auto-detect), `threshold`, `consecutive`, `cooldown_s`, `on_defect`, `notify`, `pause_on_camera_loss`. Defaults and ranges in [Monitoring](monitoring.md#monitor-settings) |
 | New camera | `name` and `source` (`{"kind": "url", "url"}` for streams, or an object returned by `/cameras/discover`) |
 | Camera update | `name`, `brightness`, `contrast`, `sharpness`, `rotation` (`0`, `90`, `180` or `270`), `detect_fps`, `crop` (`{"x", "y", "w", "h"}` as fractions 0 to 1; full frame clears it) |
 | Printer | `name`, `provider`, `model`, `config` |
@@ -231,7 +232,7 @@ Arguments containing `NaN` or `Infinity` return a tool error, as do any REST err
 | `read` | `get_state`, `list_monitors`, `get_monitor`, `get_monitor_history`, `list_printers`, `get_printer`, `list_cameras`, `get_camera`, `list_prints`, `get_print`, `recent_events` |
 | `read` | `get_camera_frame`, `get_monitor_snapshot` (return native image content an AI agent can view directly; fail wherever their REST route returns `404`) |
 | `read` | `classify_frame` (scores a base64 JPEG/PNG up to 32 MB / 50 MP with no registered camera needed) |
-| `control` | `control_printer`, `heat_printer`, `start_print` |
+| `control` | `control_printer`, `heat_printer`, `set_detection`, `start_print` |
 | `manage` | `add_monitor`, `update_monitor`, `remove_monitor`, `add_printer`, `update_printer`, `remove_printer`, `test_printer`, `add_camera`, `update_camera`, `remove_camera`, `discover_cameras`, `refresh_printer_cameras`, `update_print`, `remove_print`, `update_settings`, `test_notifier` |
 
 Uploading and downloading print files stay REST-only because of their raw binary bodies.
@@ -273,7 +274,8 @@ Leave the port blank to default to `1883` (or `8883` with TLS). Ports must be wh
 | Defect | Binary sensor (`problem`) | Always |
 | Defect score | Sensor (0 to 100%) | Always |
 | State | Sensor (`watching`, `idle`, `triggered`, `disabled`) | Always |
-| Enabled | Switch | Always |
+| Detection | Switch (starts and stops detection by hand) | Always |
+| Auto-detect | Switch | When a printer is linked |
 | Snapshot | Camera (updated on each defect alert; skipped if camera has no frame) | Always |
 | Printer | Sensor (printer status) | When a printer is linked |
 | Progress | Sensor (%) | When a printer is linked |
@@ -292,14 +294,15 @@ Retained topics published by PrintGuard at QoS 1 (`<base>` = base topic, `<prefi
 |---|---|
 | `<base>/status` | `online` or `offline` (also configured as the bridge's LWT) |
 | `<prefix>/device/printguard_<monitor id>/config` | Home Assistant MQTT discovery config |
-| `<base>/monitor/<monitor id>/state` | JSON read by entities: `enabled`, `watching`, `defect` (`on`/`off`), `state`, `score`, plus `printer_status`, `progress`, `job`, `nozzle_temp`, `bed_temp` when a printer is linked |
+| `<base>/monitor/<monitor id>/state` | JSON read by entities: `enabled`, `detection`, `watching`, `defect` (`on`/`off`), `state`, `score`, plus `printer_status`, `progress`, `job`, `nozzle_temp`, `bed_temp` when a printer is linked |
 | `<base>/monitor/<monitor id>/snapshot` | Latest defect alert JPEG |
 
 Command topics subscribed at QoS 1 (never published to by PrintGuard):
 
 | Topic | Accepted values |
 |---|---|
-| `<base>/monitor/<monitor id>/enabled/set` | `on`, `true`, `1` to enable; `off`, `false`, `0` to disable |
+| `<base>/monitor/<monitor id>/detection/set` | `on`, `true`, `1` to start detection; `off`, `false`, `0` to stop it |
+| `<base>/monitor/<monitor id>/enabled/set` | `on`, `true`, `1` to switch Auto-detect on; `off`, `false`, `0` to switch it off |
 | `<base>/monitor/<monitor id>/printer_action/set` | `pause`, `resume`, `cancel` |
 
 Unrecognised payloads, unknown monitor IDs and retained messages on command topics are ignored (so the broker doesn't replay an old cancel on reconnect; always publish commands unretained). Any command rejected by the engine surfaces as a dashboard error.
@@ -347,7 +350,7 @@ Every printer integration normalises to the same schema:
 | Field | Values |
 |---|---|
 | **Status** | `printing`, `paused`, `idle`, `error`, `offline`, `unknown` |
-| **State** | `{"status", "progress" (0-100), "job", "remaining_s", "nozzle", "bed"}` under `device_state` (`null` until first read). Heaters are `{"actual", "target"}` in °C or `null`; `remaining_s` is `null` if unavailable. `online` indicates whether the last poll succeeded |
+| **State** | `{"status", "progress" (0-100), "job", "remaining_s", "nozzle", "bed", "outcome"}` under `device_state` (`null` until first read). Heaters are `{"actual", "target"}` in °C or `null`; `remaining_s` is `null` if unavailable. `outcome` is how the last print ended (`finished`, `cancelled` or `error`) while the printer still says so, and `null` where it doesn't. `online` indicates whether the last poll succeeded |
 | **Actions** | `pause`, `resume`, `cancel`, plus heater targets via `/heat` |
 
 ## Reading detection state
@@ -385,12 +388,16 @@ Monitor object (`GET /monitors` and `GET /monitors/{id}`):
   "id": "5b20a6f3",
   "camera_id": "1a2b3c4d",
   "printer_id": "9c41d7e0" | "",
-  "name": "Left printer", "enabled": true,
+  "name": "Left printer",
+  "enabled": true,             // Auto-detect, or whether a monitor without a printer watches
+  "override": null,            // true or false while started or stopped by hand
   "threshold": 0.6,            // defect score cutoff for this monitor
   "consecutive": 3, "cooldown_s": 60,
   "on_defect": "pause",        // "none" | "pause" | "cancel"
   "notify": true,
-  "watching": true,            // actively inferring right now
+  "pause_on_camera_loss": false, // pause the printer once a camera fault is announced
+  "detecting": true,           // switched on and its printer printing
+  "watching": true,            // detecting with a registered camera, so inferring right now
   "result": {                  // latest score, or null before first inference
     "score": 0.42, "ts": 1720000000.0
   },

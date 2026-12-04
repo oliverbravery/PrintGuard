@@ -4,7 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { sourceLabel } from "../cameras";
 import { alertOutcome } from "../history";
 import { useStore } from "../store";
-import type { Monitor } from "../types";
+import type { Monitor, Printer } from "../types";
 import { Feed, useCovered } from "./Feed";
 import { DetailHead } from "./Page";
 import { MonitorSettings } from "./MonitorSettings";
@@ -18,6 +18,7 @@ import { Slider } from "./Slider";
 import { Sparkline } from "./Sparkline";
 import { DeviceStatus, monitorState, Status } from "./Status";
 import { TabPanel, Tabs } from "./Tabs";
+import { Toggle } from "./Toggle";
 
 type Pane = "control" | "tune" | "preheat" | "configure" | "review";
 
@@ -69,15 +70,35 @@ function RiskBlock({ monitor }: { monitor: Monitor }) {
   );
 }
 
+function detectionNote(monitor: Monitor, hasCamera: boolean, printer: Printer | undefined): string {
+  if (!hasCamera) return "No camera linked, so nothing is being watched.";
+  if (!printer)
+    return monitor.detecting
+      ? "No printer linked. Stop detection when your print finishes, or link a printer to watch and pause automatically."
+      : "No printer linked. Start detection when you start a print, or link a printer to watch and pause automatically.";
+  if (monitor.override === false) return "Stopped by hand for this print. Auto-detect watches the next one.";
+  if (!monitor.enabled && !monitor.override) return "Auto-detect is off, so start detection when you start a print.";
+  if (printer.device_state?.status === "paused") return `Paused with the print. Detection carries on when ${printer.name} resumes.`;
+  if (!monitor.enabled) return "Auto-detect is off, so stop detection when the print ends.";
+  if (monitor.override) return `Started by hand. Auto-detect takes over once ${printer.name} starts printing.`;
+  if (!monitor.detecting) return `Auto-detect starts when ${printer.name} starts printing. Start detection to watch early.`;
+  if (!printer.online) return `Still watching until ${printer.name} confirms it isn't printing.`;
+  return "Auto-detect is watching this print. Stopping only affects this print.";
+}
+
 function ControlPane({ monitor }: { monitor: Monitor }) {
-  const { camera, printer } = useStore(
+  const { camera, printer, updateMonitor, send, switching } = useStore(
     useShallow((s) => ({
       camera: s.engine?.cameras.find((c) => c.id === monitor.camera_id),
       printer: s.engine?.printers.find((p) => p.id === monitor.printer_id),
+      updateMonitor: s.updateMonitor,
+      send: s.send,
+      switching: s.isPending("monitor.update", monitor.id),
     })),
   );
   const device = printer?.device_state;
   const state = monitorState(monitor, Boolean(camera?.online));
+  const detecting = Boolean(monitor.detecting);
   return (
     <>
       <Block>
@@ -89,17 +110,36 @@ function ControlPane({ monitor }: { monitor: Monitor }) {
           {activeJob(device) ? jobText(device) : printer ? `${printer.name}, ${printer.device_state?.status ?? "no status yet"}` : "No printer, alerts only"}
         </p>
       </Block>
-      {printer ? (
+      {printer && (
         <>
-          <div className="border-b border-rule">
+          <div className="border-b border-line-0">
             <HeaterReadouts state={device} />
           </div>
-          <div className="surface z-[1] @3xl:sticky @3xl:bottom-0">
-            <PrintActions key={printer.id} printer={printer} />
-          </div>
+          <Block>
+            <Toggle
+              label="Auto-detect"
+              on={monitor.enabled}
+              hint={`Starts detection when ${printer.name} starts printing and stops it when the print ends.`}
+              onChange={(v) => updateMonitor(monitor.id, { enabled: v })}
+            />
+          </Block>
         </>
-      ) : (
-        <p className="surface z-[1] border-b border-rule px-4 py-3 text-sm text-text-1 @3xl:sticky @3xl:bottom-0">Link a printer to pause or cancel failing prints automatically.</p>
+      )}
+      <p className="border-b border-line-0 px-4 py-3 text-sm text-text-2">{detectionNote(monitor, Boolean(camera), printer)}</p>
+      <div className="border-b border-rule">
+        <button
+          type="button"
+          className={`cell-action w-full ${!detecting && (!printer || !monitor.enabled) ? "cell-action-primary" : ""}`}
+          disabled={switching || (!detecting && (!camera || device?.status === "paused"))}
+          onClick={() => send({ cmd: "monitor.update", id: monitor.id, patch: { override: !detecting } })}
+        >
+          {detecting ? "Stop detection" : "Start detection"}
+        </button>
+      </div>
+      {printer && (
+        <div className="surface z-[1] @3xl:sticky @3xl:bottom-0">
+          <PrintActions key={printer.id} printer={printer} />
+        </div>
       )}
     </>
   );
@@ -145,6 +185,14 @@ function TunePane({ monitor }: { monitor: Monitor }) {
           format={String}
           hint="How long to wait after acting before triggering again, so one failure doesn't spam repeat alerts."
           onChange={(v) => updateMonitor(monitor.id, { cooldown_s: v })}
+        />
+      </Block>
+      <Block>
+        <Toggle
+          label="Pause if the camera drops out"
+          on={monitor.pause_on_camera_loss}
+          hint="Pauses the print once the camera has been offline or frozen for longer than the fault grace period under Alerts in Settings."
+          onChange={(v) => updateMonitor(monitor.id, { pause_on_camera_loss: v })}
         />
       </Block>
     </>

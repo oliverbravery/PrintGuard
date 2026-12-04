@@ -20,5 +20,5 @@ export function useLazySnapshot<Element extends HTMLElement>(monitorId: string, 
     if (nearViewport && !reconnecting) fetchSnapshot(monitorId, id);
   }, [monitorId, id, nearViewport, reconnecting]);
 
-  return { ref, url };
+  return { ref, url, nearViewport };
 }

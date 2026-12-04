@@ -807,6 +807,8 @@ async def test_a_plugin_socket_sent_frames_at_wire_speed_is_closed_with_the_reas
         with contextlib.suppress(websockets.ConnectionClosed):
             while True:
                 await connection.send("frame")
+                # Loopback rarely fills, so send never yields, and the client would never finish its handshake.
+                await asyncio.sleep(0)
         hung_up.set()
 
     heard: list[tuple[str, str]] = []

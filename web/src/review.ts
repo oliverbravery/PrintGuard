@@ -1,10 +1,15 @@
-import type { ReviewSummary } from "./types";
+import type { ContextFrame, ReviewFrame, ReviewSummary } from "./types";
 
 export const LIMIT_REASON = "The training inbox runs on a small free-tier bucket I pay for out of pocket, so there's a daily limit.";
 export const FRAMES_PER_DAY = 60;
+export const CONTEXT_EXCLUSION_S = 15;
 
 export function recordedFrameKey(reviewId: string, index: number): string {
   return `${reviewId}:${index}`;
+}
+
+export function contextSent(frame: ReviewFrame, removedTimes: number[]): ContextFrame[] {
+  return (frame.context ?? []).filter((context) => removedTimes.every((ts) => Math.abs(context.ts - ts) > CONTEXT_EXCLUSION_S));
 }
 
 export function megabytes(bytes: number): string {

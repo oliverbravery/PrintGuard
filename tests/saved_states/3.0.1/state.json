@@ -1,0 +1,257 @@
+{
+  "cameras": [
+    {
+      "id": "8a9ba756",
+      "name": "Nozzle",
+      "source": {
+        "kind": "url",
+        "url": "http://host.docker.internal:8090/healthy.mjpg"
+      },
+      "printer_id": null,
+      "declared": false,
+      "max_fps": 4.978318469922929,
+      "detect_fps": 60.0,
+      "brightness": 1.1,
+      "contrast": 1.0,
+      "sharpness": 0.0,
+      "crop": null,
+      "rotation": 90
+    },
+    {
+      "id": "97c31a00",
+      "name": "Bed",
+      "source": {
+        "kind": "url",
+        "url": "http://host.docker.internal:8090/defect.mjpg"
+      },
+      "printer_id": null,
+      "declared": false,
+      "max_fps": 4.974987986709948,
+      "detect_fps": 60.0,
+      "brightness": 1.0,
+      "contrast": 1.0,
+      "sharpness": 0.0,
+      "crop": null,
+      "rotation": 0
+    }
+  ],
+  "printers": [
+    {
+      "id": "4f670431",
+      "name": "Workshop",
+      "provider": "octoprint",
+      "model": "",
+      "config": {
+        "base_url": "http://octoprint.invalid",
+        "api_key": "k"
+      },
+      "reported_status": null
+    }
+  ],
+  "prints": [
+    {
+      "id": "3bd4f21d",
+      "name": "upgrade",
+      "filename": "upgrade.gcode",
+      "ext": "gcode",
+      "size": 150,
+      "printer_ids": [],
+      "uploaded": 1796333442.8027503,
+      "meta": {
+        "slicer": "PrusaSlicer 2.8.1",
+        "time_s": 60,
+        "filament_g": null,
+        "filament_mm": null,
+        "printer_model": null,
+        "nozzle": 215.0,
+        "bed": 60.0
+      },
+      "thumbnail": null
+    }
+  ],
+  "monitors": [
+    {
+      "id": "8ceea128",
+      "name": "Bed print",
+      "camera_id": "97c31a00",
+      "printer_id": "",
+      "enabled": false,
+      "threshold": 0.05,
+      "consecutive": 3,
+      "notify": false,
+      "on_defect": "none",
+      "cooldown_s": 60
+    },
+    {
+      "id": "bd19f8dd",
+      "name": "Workshop print",
+      "camera_id": "8a9ba756",
+      "printer_id": "4f670431",
+      "enabled": true,
+      "threshold": 0.05,
+      "consecutive": 3,
+      "notify": false,
+      "on_defect": "none",
+      "cooldown_s": 60
+    }
+  ],
+  "reviews": [
+    {
+      "id": "3a11726b4df5",
+      "monitor_id": "8ceea128",
+      "started": 1796333442.8635569,
+      "spacing_s": 60.0,
+      "ended": 1796333444.6740515,
+      "status": "ready",
+      "submission": null,
+      "frames": [
+        {
+          "id": "83d81770d49b",
+          "ts": 1796333442.8635569,
+          "score": 0.9944,
+          "kind": "spaced",
+          "size": 12294
+        },
+        {
+          "id": "f6dd7ce0503e",
+          "ts": 1796333443.2566297,
+          "score": 0.994,
+          "kind": "alert",
+          "action": "none",
+          "size": 12294
+        }
+      ]
+    },
+    {
+      "id": "0c0c048a9799",
+      "monitor_id": "bd19f8dd",
+      "started": 1796333444.7635164,
+      "spacing_s": 60.0,
+      "ended": null,
+      "status": "running",
+      "submission": null,
+      "frames": [
+        {
+          "id": "002535ef95a9",
+          "ts": 1796333444.7635164,
+          "score": 0.0233,
+          "kind": "spaced",
+          "size": 8184
+        }
+      ]
+    }
+  ],
+  "feedback_token": null,
+  "settings": {
+    "notifiers": {
+      "ntfy": {
+        "url": "https://ntfy.invalid/printguard",
+        "token": "t"
+      }
+    },
+    "update_check": false,
+    "mqtt": {
+      "host": "broker.invalid",
+      "password": "p"
+    },
+    "theme": "dark",
+    "themes": [],
+    "glass": {
+      "opacity": 0.0,
+      "tone": 0.0
+    },
+    "layout": {},
+    "model": "standard",
+    "inference_runtime": "auto",
+    "catalogue_url": "https://raw.githubusercontent.com/oliverbravery/PrintGuard/main/plugins/catalogue.json",
+    "fault_grace_s": 300.0,
+    "preheat": [
+      {
+        "name": "PLA",
+        "nozzle": 210.0,
+        "bed": 60.0
+      },
+      {
+        "name": "PETG",
+        "nozzle": 240.0,
+        "bed": 85.0
+      },
+      {
+        "name": "ABS",
+        "nozzle": 250.0,
+        "bed": 100.0
+      }
+    ],
+    "feedback": "ask",
+    "recording_days": 3
+  },
+  "tokens": [
+    {
+      "id": "78c2357b",
+      "name": "Home Assistant",
+      "scope": "manage",
+      "hash": "2d781514de05628ae849c0f51ba404de1c8ce33494c9e5f24df896fd41622ea0",
+      "hint": "pg_2dt6BQs\u2026",
+      "created": 1796333442.5251515
+    }
+  ],
+  "plugins": [
+    {
+      "id": "upgrade-probe",
+      "manifest": {
+        "id": "upgrade-probe",
+        "name": "Upgrade probe",
+        "version": "1.0.0",
+        "description": "",
+        "author": "",
+        "homepage": "",
+        "icon": "",
+        "media": [],
+        "permissions": [
+          "state:read"
+        ],
+        "reasons": {
+          "state:read": "Shows which monitors are watching"
+        },
+        "surfaces": [
+          "monitor"
+        ],
+        "platforms": [],
+        "assets": [],
+        "urls": [],
+        "secrets": {
+          "api_key": "A key the probe never uses"
+        },
+        "provides": {},
+        "consumes": [],
+        "oauth": {},
+        "events": [],
+        "tick_s": 0.0
+      },
+      "sources": {
+        "plugin.js": "export default () => null;\n"
+      },
+      "assets": {},
+      "page": {},
+      "digests": {
+        "plugin.json": "b6bf80f4203a618aaaf84bb48ed263e3895670cfcaeeae691d3aacadaa4fa903",
+        "plugin.js": "0f4cb4d839bac55f41d2555b3166b085a217277cf3e8854182440077fa2f0fd0"
+      },
+      "source": {
+        "kind": "file",
+        "filename": "upgrade-probe.zip"
+      },
+      "granted": [
+        "state:read"
+      ],
+      "config": {},
+      "secrets": {
+        "api_key": "secret"
+      },
+      "verified": false,
+      "enabled": true,
+      "failure": null,
+      "installed": 1796333442.7864103
+    }
+  ]
+}

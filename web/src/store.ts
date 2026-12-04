@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { releasePages, unseenReleases, type Release } from "./guide";
 import { alertOutcome } from "./history";
 import { section } from "./layout";
 import type { Finding } from "./lint";
@@ -22,6 +23,7 @@ const REMOVAL = /^(camera|monitor|print)\.remove$/;
 const BOOT_DROPS_BEFORE_HINT = 3;
 const HUB_NOT_ANSWERING = "The hub is not answering. Check the address, and that a proxy forwards WebSockets and the Origin header";
 const INTRO_SEEN_KEY = "pg.intro.seen";
+const UPDATE_OFFERED_KEY = "pg.update.offered";
 const RECONNECTING = "The hub is reconnecting, so that wasn't sent. Try again in a moment.";
 const updateTimers: Record<string, ReturnType<typeof setTimeout>> = {};
 
@@ -51,7 +53,7 @@ export interface Toast {
   text: string;
 }
 
-export type DialogKind = "monitor" | "camera" | "printer" | "update" | "guide" | "intro" | "report" | null;
+export type DialogKind = "monitor" | "camera" | "printer" | "update" | "guide" | "intro" | "whats_new" | "report" | null;
 
 export interface Upload {
   id: number;
@@ -88,6 +90,7 @@ interface PgStore {
   historyData: Record<string, MonitorHistory | null>;
   snapshotCache: Record<string, string>;
   dialog: DialogKind;
+  whatsNew: Release[];
   createdToken: { name: string; secret: string } | null;
   customising: boolean;
   optimistic: Record<string, OptimisticEntry>;
@@ -119,6 +122,7 @@ interface PgStore {
   flushUpdates(): void;
   discover(): void;
   openDialog(dialog: DialogKind): void;
+  openWhatsNew(releases: Release[]): void;
   leavePage(sectionChanged: boolean): void;
   fetchHistory(monitorId: string): void;
   fetchReview(id: string): void;
@@ -261,7 +265,13 @@ export const useStore = create<PgStore>((set, get) => {
         lastSnapshot = server;
         const optimistic = event.req_id == null ? get().optimistic : settle(get().optimistic, event.req_id);
         const acknowledged = Object.keys(get().optimistic).filter((key) => !(key in optimistic));
-        const firstRun = get().phase !== "ready" && !readStored(INTRO_SEEN_KEY);
+        const firstSnapshot = get().phase !== "ready";
+        const firstRun = firstSnapshot && !readStored(INTRO_SEEN_KEY);
+        const unseen = firstSnapshot && !firstRun ? unseenReleases(server) : [];
+        const showWhatsNew = releasePages(server, unseen).length > 0;
+        const ready = server.installs_updates ? server.update?.ready : null;
+        const offerUpdate = Boolean(ready) && !firstRun && !showWhatsNew && !get().dialog && readStored(UPDATE_OFFERED_KEY) !== ready;
+        if (offerUpdate) writeStored(UPDATE_OFFERED_KEY, ready!);
         const engine = Object.keys(optimistic).length ? applyOptimistic(server, optimistic) : server;
         let history = get().history;
         for (const monitor of server.monitors) {
@@ -275,8 +285,15 @@ export const useStore = create<PgStore>((set, get) => {
           outcome: issuedHere(event.req_id) ? { req_id: event.req_id, error: null } : s.outcome,
           phase: "ready",
           savedAt: { ...s.savedAt, ...Object.fromEntries(acknowledged.map((key) => [key, Date.now()])) },
-          ...(firstRun ? { dialog: "intro" as const } : {}),
+          ...(firstRun
+            ? { dialog: "intro" as const }
+            : showWhatsNew
+              ? { dialog: "whats_new" as const, whatsNew: unseen }
+              : offerUpdate
+                ? { dialog: "update" as const }
+                : {}),
         }));
+        if (showWhatsNew) sendSilent({ cmd: "settings.update", patch: { whats_new_seen: server.version } });
         for (const warning of server.startup_warnings ?? []) {
           if (toastedStartupWarnings.has(warning)) continue;
           toastedStartupWarnings.add(warning);
@@ -456,6 +473,7 @@ export const useStore = create<PgStore>((set, get) => {
     historyData: {},
     snapshotCache: {},
     dialog: null,
+    whatsNew: [],
     createdToken: null,
     customising: false,
     optimistic: {},
@@ -551,6 +569,11 @@ export const useStore = create<PgStore>((set, get) => {
       get().flushUpdates();
       if (get().dialog === "intro") writeStored(INTRO_SEEN_KEY, "1");
       set({ dialog, reportResult: null });
+    },
+
+    openWhatsNew(releases) {
+      set({ whatsNew: releases });
+      get().openDialog("whats_new");
     },
 
     leavePage(sectionChanged) {

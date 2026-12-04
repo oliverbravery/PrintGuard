@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import email.policy
+import gzip
 import hashlib
 import io
 import json
@@ -16,6 +18,8 @@ import time
 import tracemalloc
 import zipfile
 import zlib
+from email.parser import BytesParser
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 from contextlib import asynccontextmanager
 
@@ -337,6 +341,135 @@ async def test_switching_a_monitor_off_clears_its_alert_and_its_cameras_rate() -
         state = engine.state_event()
         assert state["monitors"][0]["alert"] is None, "a monitor that is switched off still shows its defect"
         assert state["cameras"][0]["achieved_fps"] == 0, "a camera nothing watches still reports an inference rate"
+
+
+async def _linked_monitor(engine: Engine, platform: FakePlatform, status: str) -> tuple[str, Any]:
+    """Links the engine's monitor to a printer reporting ``status`` and waits for the read.
+
+    Returns:
+        The monitor's id and a function reading its snapshot from the state event.
+    """
+    platform.device_status = status
+    monitor_id = next(iter(engine.monitors))
+    printer_id = await _register_printer(engine)
+    await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"printer_id": printer_id}})
+    await asyncio.sleep(0.3)
+    return monitor_id, lambda: engine.state_event()["monitors"][0]
+
+
+async def test_a_start_by_hand_watches_an_idle_printer_until_auto_detect_takes_over(monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    platform = FakePlatform(infer_s=0.02)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        monitor_id, snapshot = await _linked_monitor(engine, platform, "Operational")
+        assert not snapshot()["detecting"]
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": True}})
+        assert snapshot()["override"] is True and snapshot()["detecting"] and snapshot()["watching"], "a start by hand watches an idle printer"
+        await asyncio.sleep(0.4)
+        first = engine.state_event()["reviews"]
+        await asyncio.sleep(1.2)
+        later = engine.state_event()["reviews"]
+        assert [(review["id"], review["ended"]) for review in later] == [(first[0]["id"], None)], "a print started by hand stays one review while its printer idles"
+
+        platform.device_status = "Printing"
+        await asyncio.sleep(0.3)
+        assert snapshot()["override"] is None and snapshot()["detecting"], "a print starting hands the monitor back to Auto-detect"
+        assert platform.state["monitors"][0]["override"] is None
+
+        platform.device_status = "Operational"
+        await asyncio.sleep(0.3)
+        assert not snapshot()["detecting"], "Auto-detect stops when the print ends"
+        assert [review["ended"] is not None for review in engine.state_event()["reviews"]] == [True]
+
+
+async def test_a_start_by_hand_on_a_paused_print_is_left_to_auto_detect(monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    platform = FakePlatform(infer_s=0.02)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        monitor_id, snapshot = await _linked_monitor(engine, platform, "Paused")
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": True}})
+        assert snapshot()["override"] is None and not snapshot()["detecting"], "a paused print is never scored"
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"enabled": False}})
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": True}})
+        assert snapshot()["override"] is True and not snapshot()["detecting"], "with Auto-detect off the start holds for the print to resume"
+
+
+async def test_a_stop_by_hand_lasts_the_print_pause_and_all(monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    platform = FakePlatform(infer_s=0.02, failing=True)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        monitor_id, snapshot = await _linked_monitor(engine, platform, "Printing")
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"threshold": 0.3, "consecutive": 1}})
+        await asyncio.sleep(0.3)
+        assert snapshot()["alert"] and snapshot()["detecting"]
+
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": False}})
+        assert snapshot()["alert"] is None and not snapshot()["detecting"], "a stop by hand clears the defect"
+        assert [review["ended"] is not None for review in engine.state_event()["reviews"]] == [True], "a stop by hand ends the print's review"
+        platform.device_status = "Paused"
+        await asyncio.sleep(0.2)
+        platform.device_status = "Printing"
+        await asyncio.sleep(0.2)
+        assert snapshot()["override"] is False and not snapshot()["detecting"], "a resumed print stays stopped"
+
+        platform.device_status = "Operational"
+        await asyncio.sleep(0.2)
+        assert snapshot()["override"] is None, "the print ending hands the monitor back to Auto-detect"
+        platform.device_status = "Printing"
+        await asyncio.sleep(0.2)
+        assert snapshot()["detecting"], "Auto-detect watches the next print"
+
+
+async def test_a_stop_by_hand_on_an_idle_printer_clears_the_defect_it_started_with() -> None:
+    platform = FakePlatform(infer_s=0.02, failing=True)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        monitor_id, snapshot = await _linked_monitor(engine, platform, "Operational")
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"threshold": 0.3, "consecutive": 1, "override": True}})
+        await asyncio.sleep(0.3)
+        assert snapshot()["alert"]
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": False}})
+        assert snapshot()["override"] is None and snapshot()["alert"] is None
+
+
+async def test_with_auto_detect_off_a_start_by_hand_lasts_until_stopped(monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    platform = FakePlatform(infer_s=0.02)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        monitor_id, snapshot = await _linked_monitor(engine, platform, "Printing")
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"enabled": False}})
+        assert not snapshot()["detecting"], "turning Auto-detect off mid-print stops detection"
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": True}})
+        platform.device_status = "Operational"
+        await asyncio.sleep(0.2)
+        assert snapshot()["override"] is True and snapshot()["detecting"], "the print ending does not stop a start by hand"
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": False}})
+        assert snapshot()["override"] is None and not snapshot()["detecting"]
+
+
+async def test_a_monitor_without_a_printer_starts_and_stops_through_enabled() -> None:
+    platform = FakePlatform(infer_s=0.02)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        monitor_id = next(iter(engine.monitors))
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": False}})
+        state = engine.state_event()["monitors"][0]
+        assert (state["enabled"], state["override"], state["detecting"]) == (False, None, False)
+
+    restarted = Engine(platform)
+    await restarted.start()
+    try:
+        assert not restarted.state_event()["monitors"][0]["detecting"], "a stop by hand survives a restart"
+    finally:
+        await restarted.stop()
+
+
+async def test_unlinking_a_printer_keeps_a_stop_by_hand(monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    platform = FakePlatform(infer_s=0.02)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        monitor_id, snapshot = await _linked_monitor(engine, platform, "Printing")
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": False}})
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"printer_id": ""}})
+        assert (snapshot()["enabled"], snapshot()["override"], snapshot()["detecting"]) == (False, None, False)
 
 
 async def test_lost_contact_keeps_the_last_reported_status(monkeypatch) -> None:
@@ -680,6 +813,88 @@ async def test_a_taken_command_is_not_resent_when_the_read_back_does_not_show_it
     assert len(commands) == 1, "a command the printer took is not sent again every frame"
     assert len(_of(events, "alert")) == 1
     assert printer["online"] or read_back == "says_unknown", "a failed read after a command that went through does not take the printer offline"
+
+
+@pytest.mark.parametrize("pause_on_camera_loss", [False, True])
+async def test_losing_the_camera_pauses_the_print_only_when_the_monitor_is_set_to(monkeypatch, pause_on_camera_loss: bool) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 3600.0)
+    monkeypatch.setattr(watchdog, "WATCH_TICK_S", 0.02)
+    monkeypatch.setattr(watchdog, "GRACE_MIN_S", 0.0)
+    monkeypatch.setattr(watchdog, "RECOVER_HOLD_S", 0.2)
+    monkeypatch.setattr(watchdog, "RESTART_AFTER_S", 10.0)
+    platform = FakePlatform(infer_s=0.01)
+    answer = platform.http
+
+    async def pausing(method: str, url: str, **request) -> tuple[int, object]:
+        response = await answer(method, url, **request)
+        if method == "POST" and "/api/job" in url:
+            platform.device_status = "Paused"
+        return response
+
+    monkeypatch.setattr(platform, "http", pausing)
+    async with running_engine(platform, camera_fps=[20.0]) as (engine, events):
+        await engine.handle({"cmd": "settings.update", "patch": {"feedback": "off", "fault_grace_s": 0.2}})
+        printer_id = await _register_printer(engine)
+        await engine.watchdog.poll_devices()
+        patch = {"printer_id": printer_id, "pause_on_camera_loss": pause_on_camera_loss}
+        await engine.handle({"cmd": "monitor.update", "id": next(iter(engine.monitors)), "patch": patch})
+        source = next(iter(engine.cameras.values())).frame_source
+        source.online = False
+        await asyncio.sleep(0.15)
+        assert not [call for call in platform.http_calls if call[0] == "POST"], "a blip shorter than the grace period does not pause the print"
+        await asyncio.sleep(0.6)
+        monitor = engine.state_event()["monitors"][0]
+        assert not source.standby, "a print paused for its camera keeps the camera capturing, so its return is seen"
+        source.online = True
+        await asyncio.sleep(0.1)
+        assert not [event for event in _of(events, "warning") if "resume" in event["message"]], "the camera has to hold online before it is called back"
+        await asyncio.sleep(0.4)
+
+    commands = [request["json"] for request in platform.http_requests if request["method"] == "POST" and "/api/job" in request["url"]]
+    paused = [event for event in _of(events, "warning") if event["message"].startswith("Paused")]
+    resumable = [event for event in _of(events, "warning") if "resume" in event["message"]]
+    if pause_on_camera_loss:
+        assert commands == [{"command": "pause", "action": "pause"}], "the print is paused once and never resumed for you"
+        assert paused and not monitor["watching"], "the paused print is announced and stands its monitor down"
+        assert [event["recovered"] for event in resumable] == [True], "the camera coming back is announced once as a recovery"
+    else:
+        assert not commands and not paused and monitor["watching"], "a monitor left at the default only warns"
+        assert not resumable
+
+
+@pytest.mark.parametrize("then", ["Operational", "Printing"])
+async def test_a_print_ended_or_resumed_after_a_camera_loss_pause_is_not_offered_a_resume(monkeypatch, then: str) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 3600.0)
+    monkeypatch.setattr(watchdog, "WATCH_TICK_S", 0.02)
+    monkeypatch.setattr(watchdog, "GRACE_MIN_S", 0.0)
+    monkeypatch.setattr(watchdog, "RECOVER_HOLD_S", 0.1)
+    monkeypatch.setattr(watchdog, "RESTART_AFTER_S", 10.0)
+    platform = FakePlatform(infer_s=0.01)
+    answer = platform.http
+
+    async def pausing(method: str, url: str, **request) -> tuple[int, object]:
+        response = await answer(method, url, **request)
+        if method == "POST" and "/api/job" in url:
+            platform.device_status = "Paused"
+        return response
+
+    monkeypatch.setattr(platform, "http", pausing)
+    async with running_engine(platform, camera_fps=[20.0]) as (engine, events):
+        await engine.handle({"cmd": "settings.update", "patch": {"feedback": "off", "fault_grace_s": 0.1}})
+        printer_id = await _register_printer(engine)
+        await engine.watchdog.poll_devices()
+        patch = {"printer_id": printer_id, "pause_on_camera_loss": True}
+        await engine.handle({"cmd": "monitor.update", "id": next(iter(engine.monitors)), "patch": patch})
+        source = next(iter(engine.cameras.values())).frame_source
+        source.online = False
+        await asyncio.sleep(0.5)
+        assert [event for event in _of(events, "warning") if event["message"].startswith("Paused")]
+        platform.device_status = then
+        await engine.watchdog.poll_devices()
+        source.online = True
+        await asyncio.sleep(0.5)
+
+    assert not [event for event in _of(events, "warning") if "resume" in event["message"]]
 
 
 async def test_a_camera_dropout_ends_the_defect_streak() -> None:
@@ -2310,7 +2525,7 @@ async def test_a_model_there_is_not_is_refused_and_the_loaded_one_kept() -> None
     async with running_engine(platform, camera_fps=[]) as (engine, _):
         with pytest.raises(RuntimeError, match="model must be legacy, light or standard"):
             await engine.request({"cmd": "settings.update", "patch": {"model": "huge"}})
-        assert (engine.settings["model"], platform.model) == ("standard", "standard")
+        assert (engine.settings["model"], platform.model) == ("light", "light")
 
 
 UNRENDERABLE = {
@@ -3186,10 +3401,10 @@ async def test_a_model_switch_behind_a_wedged_inference_gives_up_and_says_so(mon
         await asyncio.wait_for(platform.inference_started.wait(), timeout=1.0)
         platform.inference_blocked = False
         with pytest.raises(RuntimeError, match="the model and runtime were not switched"):
-            await engine.request({"cmd": "settings.update", "patch": {"model": "light"}}, timeout=1.0)
-        assert (engine.settings["model"], platform.model) == ("standard", "standard")
-        await engine.request({"cmd": "settings.update", "patch": {"model": "light", "inference_runtime": "onnx"}}, timeout=1.0)
-        assert (platform.model, platform.inference_runtime) == ("light", "onnx"), "the next switch is not held up by the one that gave up"
+            await engine.request({"cmd": "settings.update", "patch": {"model": "standard"}}, timeout=1.0)
+        assert (engine.settings["model"], platform.model) == ("light", "light")
+        await engine.request({"cmd": "settings.update", "patch": {"model": "standard", "inference_runtime": "onnx"}}, timeout=1.0)
+        assert (platform.model, platform.inference_runtime) == ("standard", "onnx"), "the next switch is not held up by the one that gave up"
 
 
 async def test_removing_a_camera_frees_the_worker_its_wedged_inference_held() -> None:
@@ -3254,6 +3469,11 @@ async def _review(engine: Engine, review_id: str) -> dict:
     return next(e for e in await engine.request({"cmd": "review.get", "id": review_id}) if e["event"] == "review")
 
 
+def _scoring(streak: int = 0) -> reviews.Scoring:
+    """What a frame scored by a monitor with the default alert rule and no printer is kept with."""
+    return reviews.Scoring(model="standard", runtime="onnx", tiled=False, streak=streak, status=None, progress=None, threshold=0.75, consecutive=3, cooldown_s=60, on_defect="none")
+
+
 def _recording_files(platform: FakePlatform) -> list[str]:
     return sorted(key for key in platform.files.blobs if key.startswith("recording-"))
 
@@ -3281,7 +3501,7 @@ async def test_alert_snapshots_survive_a_restart() -> None:
 
 async def test_a_print_keeps_a_thinned_spread_of_frames_and_its_near_misses(monkeypatch) -> None:
     monkeypatch.setattr(reviews, "SPACED_START_S", 0.01)
-    monkeypatch.setattr(reviews, "NEAR_APART_S", 0.3)
+    monkeypatch.setattr(reviews, "HIGHEST_APART_S", 0.3)
     platform = FakePlatform(infer_s=0.01)
     async with running_engine(platform, camera_fps=[30.0]) as (engine, _):
         await asyncio.sleep(2.0)
@@ -3295,7 +3515,7 @@ async def test_a_print_keeps_a_thinned_spread_of_frames_and_its_near_misses(monk
     assert 3 <= len(spaced) < reviews.SPACED_MAX, "the spread is thinned once it reaches its cap"
     gaps = [later["ts"] - earlier["ts"] for earlier, later in zip(spaced[:-2], spaced[1:-1])]
     assert min(gaps) > 0.05, "thinning should have widened the gap between spaced frames"
-    assert 1 <= len(near) <= reviews.NEAR_MAX and all(frame["score"] < 0.5 for frame in near), "near misses score under the threshold"
+    assert 1 <= len(near) <= reviews.HIGHEST_MAX and all(frame["score"] < 0.5 for frame in near), "near misses score under the threshold"
     assert not [frame for frame in frames if frame["kind"] == "alert"], "a clean print has no alert frames"
     assert len(_kept_files(platform)) == len(frames), "every kept frame has its JPEG stored, and thinned ones are deleted"
 
@@ -3366,27 +3586,148 @@ async def test_prints_queued_to_send_do_not_push_out_the_print_that_just_ended(m
     monkeypatch.setattr(reviews, "REVIEW_MAX", 2)
     library = reviews.ReviewLibrary(FakePlatform())
     frame = Frame(rgb=np.zeros((48, 64, 3), dtype=np.uint8), seq=1.0, ts=0.0)
-    monitor = {"id": "m", "threshold": 0.75, "printer_id": "", "enabled": False}
+    monitor = {"id": "m", "threshold": 0.75, "printer_id": "", "enabled": False, "override": None}
     for started in (0.0, 100.0, 200.0):
-        await library.sample(monitor, frame, 0.1, started, recording=False, answered=True)
+        await library.sample(monitor, frame, 0.1, started, _scoring(), False, recording=False, answered=True)
         library.settle({"m": monitor}, {}, set(), True)
         if started < 200.0:
-            library.submit(library.public(0)[-1]["id"], set(), set(), "")
+            await library.submit(library.public(0)[-1]["id"], set(), set(), "")
 
-    await library.sample(monitor, frame, 0.1, 300.0, recording=False, answered=True)
+    await library.sample(monitor, frame, 0.1, 300.0, _scoring(), False, recording=False, answered=True)
 
     assert [review["status"] for review in library.public(0)] == ["queued", "queued", "ready", "running"], "the print waiting for its review was deleted"
+
+
+class _Printers(dict):
+    """A printer registry holding one printer, ``p``, whose status a test sets."""
+
+    def __init__(self, status: str) -> None:
+        super().__init__(p=SimpleNamespace(reported_status=status, device_state=None))
+
+
+async def _paused_print(platform: FakePlatform) -> tuple[reviews.ReviewLibrary, reviews.Review, float]:
+    """Records a print every 5 s with a spaced frame every minute, paused for a moment at 200 s in, then ended at 300 s.
+
+    Returns:
+        The library, the finished print and the wall-clock time its first frame was scored.
+    """
+    library = reviews.ReviewLibrary(platform)
+    frame = Frame(rgb=np.zeros((480, 640, 3), dtype=np.uint8), seq=1.0, ts=0.0)
+    monitor = {"id": "m", "threshold": 0.75, "consecutive": 3, "printer_id": "p", "enabled": True, "override": None}
+    scoring = reviews.Scoring(**{**vars(_scoring()), "status": "printing", "progress": 12.0})
+    base = time.time() - 200.0
+    for offset in range(0, 305, 5):
+        if offset == 200:
+            for status in ("paused", "paused", "printing"):
+                library.settle({"m": monitor}, _Printers(status), set(), True)
+        await library.sample(monitor, frame, 0.8 if offset == 60 else 0.1, base + offset, scoring, False, recording=True, answered=True)
+    library.settle({"m": monitor}, _Printers("idle"), set(), True)
+    return library, next(iter(library._reviews.values())), base
+
+
+async def test_a_kept_frame_is_sent_with_the_recorded_frames_nearest_15_and_60_seconds_before_it_never_across_a_pause() -> None:
+    platform = FakePlatform()
+    library, review, base = await _paused_print(platform)
+    spaced = {round(frame["ts"] - base): frame for frame in review.of_kind("spaced")}
+
+    picks = {at: [round(pick["ts"] - base) for pick in library.context(review, frame)] for at, frame in spaced.items()}
+
+    assert len(review.pauses) == 1 and base + 195 < review.pauses[0] < base + 205, "one pause seen on three reads was not noted once"
+    assert picks == {0: [], 60: [45, 0], 120: [105, 60], 180: [165, 120], 240: [225], 300: [285, 240]}, "a context frame came from across the pause"
+    assert library.context(review, {**spaced[60], "kind": "streak"}) == [], "a streak frame has context, though its alert does"
+    assert [pick["index"] for pick in library.context(review, spaced[60])] == [9, 0]
+
+
+async def test_pressing_send_snapshots_context_frames_small_leaving_out_any_near_a_removed_frame() -> None:
+    platform = FakePlatform()
+    encoded: list[tuple[int, int]] = []
+    encode = platform.encode_jpeg
+
+    async def recording_shape(rgb: np.ndarray) -> bytes | None:
+        encoded.append(rgb.shape[:2])
+        return await encode(rgb)
+
+    async def recorded_at_640_by_480(data: bytes) -> np.ndarray:
+        return np.zeros((480, 640, 3), dtype=np.uint8)
+
+    library, review, base = await _paused_print(platform)
+    platform.encode_jpeg, platform.decode_jpeg = recording_shape, recorded_at_640_by_480
+    spaced = {round(frame["ts"] - base): frame for frame in review.of_kind("spaced")}
+
+    await library.submit(review.id, set(), {spaced[120]["id"]}, "")
+    await library.tidy_recordings(time.time(), 7)
+
+    at = {frame["id"]: round(frame["ts"] - base) for frame in review.of_kind("spaced")}
+    context = {at[frame_id]: [round(pick["ts"] - base) for pick in picks] for frame_id, picks in review.submission["context"].items() if frame_id in at}
+    assert context == {60: [45, 0], 180: [165], 240: [225], 300: [285, 240]}, "a context frame within 15 s of the removed frame is sent"
+    assert encoded and set(encoded) == {(320, 427)}, "context frames are not snapshotted at 320 px"
+    assert not _recording_files(platform), "the recording outlived pressing Send"
+    snapshots = set(_context_keys_on_disk(platform))
+    assert snapshots == set(reviews._context_keys(review))
+    assert snapshots <= library.stored_keys()
+
+    await library.submit(review.id, set(), {spaced[120]["id"], spaced[240]["id"]}, "")
+
+    assert [round(pick["ts"] - base) for pick in review.submission["context"][spaced[300]["id"]]] == [285], "re-sending without the recording kept a context frame near a newly removed frame"
+    assert set(_context_keys_on_disk(platform)) == set(reviews._context_keys(review)), "a snapshot no longer sent was kept"
+
+    await library.dismiss(review.id)
+
+    assert not _context_keys_on_disk(platform), "dismissing a print kept its snapshots"
+
+
+async def test_the_score_trace_counts_every_scored_frame_in_5_second_buckets_and_widens_them_to_fit(monkeypatch) -> None:
+    platform = FakePlatform()
+    library, review, base = await _paused_print(platform)
+    await library.submit(review.id, set(), set(), "")
+
+    trace = json.loads(gzip.decompress(await library.trace(review)))
+
+    assert trace["v"] == 1 and trace["bucket_s"] == 5 and trace["started"] == round(base, 1)
+    assert trace["settings"] == {"threshold": 0.75, "consecutive": 3, "cooldown_s": 60, "on_defect": "none", "model": "standard"}
+    assert trace["alerts"] == []
+    assert len(trace["buckets"]) == 61 and trace["buckets"][12] == [60, 0.8, 1, 1, "printing", 12.0]
+    assert [bucket[0] for bucket in trace["buckets"]] == list(range(0, 305, 5)), "the last bucket, still open when the print ended, was left out"
+
+    library._buckets[review.id] = [7, 0.9, 3, 2, "paused", 50.0]
+    widened = json.loads(gzip.decompress(await library.trace(review)))
+    assert widened["buckets"][1] == [5, 0.9, 4, 2, "paused", 50.0], "two counts in one bucket were not merged"
+
+    monkeypatch.setattr(reviews, "TRACE_BYTES_MAX", 300)
+    narrow = await library.trace(review)
+    assert len(narrow) <= 300 and json.loads(gzip.decompress(narrow))["bucket_s"] > 5
+
+
+async def test_a_print_dropped_or_switched_off_takes_its_trace_and_snapshots_with_it() -> None:
+    platform = FakePlatform()
+    library, review, _ = await _paused_print(platform)
+    await library.submit(review.id, set(), set(), "")
+    assert reviews.trace_key(review.id) in platform.files.blobs and _context_keys_on_disk(platform)
+
+    await library.stop_asking()
+
+    assert reviews.trace_key(review.id) not in platform.files.blobs and not _context_keys_on_disk(platform)
+
+    library, review, _ = await _paused_print(platform)
+    await library.submit(review.id, set(), set(), "")
+    await library.forget("m")
+
+    assert not [key for key in platform.files.blobs if key.startswith("review-")]
+
+
+def _context_keys_on_disk(platform: FakePlatform) -> list[str]:
+    return [key for key in platform.files.blobs if "-ctx" in key]
 
 
 async def test_a_print_left_with_no_frames_is_dropped_before_one_with_alert_frames(monkeypatch) -> None:
     monkeypatch.setattr(reviews, "REVIEW_MAX", 3)
     library = reviews.ReviewLibrary(FakePlatform())
     frame = Frame(rgb=np.zeros((48, 64, 3), dtype=np.uint8), seq=1.0, ts=0.0)
-    monitor = {"id": "m", "threshold": 0.75, "printer_id": "", "enabled": False}
+    monitor = {"id": "m", "threshold": 0.75, "printer_id": "", "enabled": False, "override": None}
     await library.keep_alert("m", {"ts": 0.0, "score": 0.9, "action": "none"}, frame)
     library.settle({"m": monitor}, {}, set(), True)
     for started in (100.0, 200.0):
-        await library.sample(monitor, frame, 0.1, started, recording=False, answered=True)
+        await library.sample(monitor, frame, 0.1, started, _scoring(), False, recording=False, answered=True)
         library.settle({"m": monitor}, {}, set(), True)
     await library.stop_asking()
 
@@ -3400,9 +3741,9 @@ async def test_removing_a_monitor_forgets_every_print_even_when_a_frame_cannot_b
     platform = FakePlatform()
     library = reviews.ReviewLibrary(platform)
     frame = Frame(rgb=np.zeros((48, 64, 3), dtype=np.uint8), seq=1.0, ts=0.0)
-    monitor = {"id": "m", "threshold": 0.75, "printer_id": "", "enabled": False}
+    monitor = {"id": "m", "threshold": 0.75, "printer_id": "", "enabled": False, "override": None}
     for started in (0.0, 100.0, 200.0):
-        await library.sample(monitor, frame, 0.1, started, recording=False, answered=True)
+        await library.sample(monitor, frame, 0.1, started, _scoring(), False, recording=False, answered=True)
         library.settle({"m": monitor}, {}, set(), True)
     remove = platform.files.remove
     stuck = next(iter(platform.files.blobs))
@@ -3425,12 +3766,12 @@ async def test_two_prints_beginning_at_the_cap_do_not_evict_the_same_review(monk
     platform = FakePlatform()
     library = reviews.ReviewLibrary(platform)
     frame = Frame(rgb=np.zeros((48, 64, 3), dtype=np.uint8), seq=1.0, ts=0.0)
-    first, second = ({"id": name, "threshold": 0.75, "printer_id": "", "enabled": False} for name in ("first", "second"))
+    first, second = ({"id": name, "threshold": 0.75, "printer_id": "", "enabled": False, "override": None} for name in ("first", "second"))
     for monitor in (first, second):
-        await library.sample(monitor, frame, 0.1, 0.0, recording=False, answered=True)
+        await library.sample(monitor, frame, 0.1, 0.0, _scoring(), False, recording=False, answered=True)
     library.settle({"first": first, "second": second}, {}, set(), True)
 
-    kept = await asyncio.gather(library.sample(first, frame, 0.1, 10.0, recording=False, answered=True), library.sample(second, frame, 0.1, 10.0, recording=False, answered=True), return_exceptions=True)
+    kept = await asyncio.gather(library.sample(first, frame, 0.1, 10.0, _scoring(), False, recording=False, answered=True), library.sample(second, frame, 0.1, 10.0, _scoring(), False, recording=False, answered=True), return_exceptions=True)
 
     assert kept == [True, True], "one of the two prints lost its frame"
     running = [review["frames"] for review in library.public(0) if review["status"] == "running"]
@@ -3443,8 +3784,8 @@ async def test_a_print_beginning_while_the_review_is_switched_off_keeps_no_frame
     platform = FakePlatform()
     library = reviews.ReviewLibrary(platform)
     frame = Frame(rgb=np.zeros((48, 64, 3), dtype=np.uint8), seq=1.0, ts=0.0)
-    monitor = {"id": "m", "threshold": 0.75, "printer_id": "", "enabled": False}
-    await library.sample(monitor, frame, 0.1, 0.0, recording=False, answered=True)
+    monitor = {"id": "m", "threshold": 0.75, "printer_id": "", "enabled": False, "override": None}
+    await library.sample(monitor, frame, 0.1, 0.0, _scoring(), False, recording=False, answered=True)
     library.settle({"m": monitor}, {}, set(), True)
     remove = platform.files.remove
     evicting = asyncio.Event()
@@ -3455,7 +3796,7 @@ async def test_a_print_beginning_while_the_review_is_switched_off_keeps_no_frame
         await remove(key)
 
     monkeypatch.setattr(platform.files, "remove", slow_remove)
-    sampling = asyncio.create_task(library.sample(monitor, frame, 0.1, 100.0, recording=False, answered=True))
+    sampling = asyncio.create_task(library.sample(monitor, frame, 0.1, 100.0, _scoring(), False, recording=False, answered=True))
     await evicting.wait()
     await library.stop_asking()
     await sampling
@@ -3492,12 +3833,27 @@ def _inbox(platform: FakePlatform, monkeypatch, refuse=lambda uploads: None) -> 
             answer = refuse(uploads)
             if answer is not None:
                 return answer
-            uploads.append({"authorization": request["headers"]["Authorization"], "jpeg": request["data"], **json.loads(request["headers"]["X-Frame"])})
+            uploads.append({"authorization": request["headers"]["Authorization"], **_unbundled(request), **json.loads(request["headers"]["X-Frame"])})
             return 201, {}
         return await passthrough(method, url, **request)
 
     monkeypatch.setattr(platform, "http", http)
     return uploads
+
+
+def _unbundled(request: dict) -> dict:
+    """Reads an upload as the Worker does, into the frame, its context frames and the print's inflated trace."""
+    content_type = request["headers"]["Content-Type"]
+    if content_type == "image/jpeg":
+        return {"jpeg": request["data"], "context": [], "trace": None}
+    message = BytesParser(policy=email.policy.default).parsebytes(f"Content-Type: {content_type}\r\n\r\n".encode() + request["data"])
+    parts = [(part.get_param("name", header="content-disposition"), part.get_payload(decode=True)) for part in message.iter_parts()]
+    trace = next((data for name, data in parts if name == "trace"), None)
+    return {
+        "jpeg": next(data for name, data in parts if name == "frame"),
+        "context": [data for name, data in parts if name == "context"],
+        "trace": json.loads(gzip.decompress(trace)) if trace else None,
+    }
 
 
 def _slow_inbox(platform: FakePlatform, monkeypatch) -> list[dict]:
@@ -3558,6 +3914,229 @@ async def test_a_reviewed_print_is_sent_with_its_labels(monkeypatch) -> None:
     assert state["feedback_hub"] == "a" * 32 and TOKEN not in json.dumps(state), "the state names the hub and never carries its token"
     assert platform.state["feedback_token"] == TOKEN, "the token is kept so the hub registers once"
     assert platform.http_calls.count(("POST", f"{feedback.ENDPOINT}/register")) == 1
+
+
+async def test_each_frame_goes_with_its_context_and_the_first_one_the_inbox_takes_carries_the_prints_trace(monkeypatch) -> None:
+    monkeypatch.setattr(reviews, "RECORD_EVERY_S", 0.1)
+    monkeypatch.setattr(reviews, "SPACED_START_S", 0.3)
+    monkeypatch.setattr(reviews, "CONTEXT_TARGETS", ((0.3, 0.15), (0.8, 0.2)))
+    platform = FakePlatform(infer_s=0.02, failing=True)
+    refused: list[str] = []
+
+    def refuse_the_first(uploads: list[dict]) -> tuple[int, dict] | None:
+        if refused:
+            return None
+        refused.append("first")
+        return 415, {"code": "not_jpeg"}
+
+    uploads = _inbox(platform, monkeypatch, refuse=refuse_the_first)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine, wait_s=1.5)
+        await engine.handle({"cmd": "review.send", "id": review["id"], "failures": [], "removed": []})
+        outcome = await _sent(events)
+        left = [key for key in platform.files.blobs if "-ctx" in key or key.endswith(".trace")]
+
+    by_frame = {upload["frame"]: upload for upload in uploads}
+    traced = [upload for upload in uploads if upload["trace"]]
+    assert outcome["ok"] and len(uploads) == len(review["frames"]) - 1, "the frame the inbox turned away was sent anyway"
+    assert traced == uploads[:1], "the trace did not go once, with the first frame the inbox took"
+    assert traced[0]["trace"]["alerts"] == [frame["id"] for frame in _of_kind(review, "alert") if frame["id"] in by_frame]
+    assert any(frame["context"] for frame in review["frames"]) and not any(frame["context"] for frame in _of_kind(review, "streak"))
+    for frame in review["frames"]:
+        if frame["id"] in by_frame:
+            sent = by_frame[frame["id"]]
+            assert len(sent["context"]) == len(frame["context"]) and all(jpeg == b"\xff\xd8fake" for jpeg in sent["context"])
+            assert sent.get("context_offsets", []) == [round(frame["ts"] - pick["ts"], 1) for pick in frame["context"]]
+    assert not left, "a sent print kept its snapshots or its score trace"
+
+
+def _scripted(platform: FakePlatform, scores: list[float]) -> None:
+    """Has the platform score the frames it is given next in this order, and 0 from then on."""
+    upcoming = iter(scores)
+
+    async def infer(rgb: np.ndarray) -> dict:
+        await asyncio.sleep(platform.infer_s)
+        score = next(upcoming, 0.0)
+        return {"prediction": "failure" if score >= 0.5 else "success", "defect_score": score}
+
+    platform.infer = infer
+
+
+def _of_kind(review: dict, kind: str) -> list[dict]:
+    return [frame for frame in review["frames"] if frame["kind"] == kind]
+
+
+async def test_an_alert_keeps_the_streak_behind_it_and_a_streak_that_breaks_keeps_its_spikes(monkeypatch) -> None:
+    monkeypatch.setattr(reviews, "HIGHEST_APART_S", 0.0)
+    platform = FakePlatform(infer_s=0.01)
+    uploads = _inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[30.0]) as (engine, events):
+        monitor_id = next(iter(engine.monitors))
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"cooldown_s": 600}})
+        await asyncio.sleep(0.3)
+        _scripted(platform, [0.9, 0.95, 0.1, 0.8, 0.85, 0.9, 0.97, 0.99])
+        review = await _finished_review(engine, wait_s=1.0)
+        await engine.request({"cmd": "review.add", "id": review["id"], "index": 0, "label": "good"})
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"threshold": 0.9}})
+        review = await _review(engine, review["id"])
+        await engine.handle({"cmd": "review.send", "id": review["id"], "failures": [], "removed": []})
+        await _sent(events)
+
+    [alert] = _of_kind(review, "alert")
+    streak, spikes = _of_kind(review, "streak"), _of_kind(review, "spike")
+    assert [(frame["score"], frame["streak"]) for frame in spikes] == [(0.9, 1), (0.95, 2)], "a streak that breaks before it fires keeps its frames as spikes"
+    assert [(frame["score"], frame["streak"], frame["alert"]) for frame in streak] == [(0.8, 1, alert["id"]), (0.85, 2, alert["id"])], "the frames that built the alert name it"
+    assert (alert["score"], alert["streak"], alert["action"]) == (0.9, 3, "none")
+    assert not [frame for frame in review["frames"] if frame["score"] in (0.97, 0.99)], "a streak that already fired keeps nothing more of a lasting defect"
+    assert review["frames"] == sorted(review["frames"], key=lambda frame: frame["ts"]), "frames are kept in capture order"
+
+    by_frame = {upload["frame"]: upload for upload in uploads}
+    sent = by_frame[streak[0]["id"]]
+    assert (sent["kind"], sent["streak"], sent["alert"], sent["model"], sent["runtime"], sent["tiled"]) == ("streak", 1, alert["id"], "light", "onnx", False)
+    assert (sent["threshold"], sent["consecutive"], sent["cooldown_s"], sent["on_defect"]) == (0.75, 3, 600, "none"), "the rule is the one the frame was scored under"
+    assert not {"status", "progress", "outcome", "resumed"} & set(sent), "what a monitor with no printer cannot know is left out"
+    assert (by_frame[alert["id"]]["action"], "alert" in by_frame[alert["id"]]) == ("none", False)
+    added = next(upload for upload in uploads if upload["kind"] == "added")
+    assert added["threshold"] == 0.9 and "model" not in added and "streak" not in added, "a frame added from the recording has only the rule as it is now"
+
+
+async def test_a_streak_too_long_for_its_window_lets_its_oldest_go_as_spikes(monkeypatch) -> None:
+    monkeypatch.setattr(reviews, "HIGHEST_APART_S", 0.0)
+    platform = FakePlatform(infer_s=0.01)
+    async with running_engine(platform, camera_fps=[30.0]) as (engine, _):
+        monitor_id = next(iter(engine.monitors))
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"consecutive": 2, "cooldown_s": 600}})
+        await asyncio.sleep(0.3)
+        _scripted(platform, [0.81, 0.82, 0.1, 0.91, 0.92, 0.93])
+        review = await _finished_review(engine, wait_s=1.0)
+
+    assert [frame["score"] for frame in _of_kind(review, "streak")] == [0.81]
+    assert [frame["score"] for frame in _of_kind(review, "alert")] == [0.82]
+    assert [frame["score"] for frame in _of_kind(review, "spike")] == [0.91, 0.92, 0.93], "a streak held back by the cooldown never fires, so all of it is spikes"
+
+
+async def test_a_thirty_frame_streak_is_kept_whole_and_the_oldest_streak_goes_first(monkeypatch) -> None:
+    monkeypatch.setattr(reviews, "STREAK_MAX", 40)
+    platform = FakePlatform(infer_s=0.005)
+    async with running_engine(platform, camera_fps=[60.0]) as (engine, _):
+        monitor_id = next(iter(engine.monitors))
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"consecutive": 30, "cooldown_s": 0}})
+        await asyncio.sleep(0.3)
+        _scripted(platform, ([0.9] * 30 + [0.0]) * 2)
+        review = await _finished_review(engine, wait_s=2.5)
+
+    first, second = _of_kind(review, "alert")
+    streak = _of_kind(review, "streak")
+    assert (first["streak"], second["streak"]) == (30, 30)
+    assert [frame["streak"] for frame in streak] == list(range(1, 30)), "the whole streak behind an alert is kept"
+    assert {frame["alert"] for frame in streak} == {second["id"]}, "over the cap the oldest alert loses its whole streak, not part of each"
+
+
+async def test_spaced_frames_and_near_misses_wait_until_the_printer_is_past_0_percent(monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    monkeypatch.setattr(reviews, "SPACED_START_S", 0.15)
+    platform = FakePlatform(infer_s=0.02)
+    platform.device_status, platform.device_progress = "Operational", 0.0
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        monitor_id = next(iter(engine.monitors))
+        printer_id = await _register_printer(engine)
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"printer_id": printer_id}})
+        await asyncio.sleep(0.3)
+        platform.device_status = "Printing"
+        await asyncio.sleep(0.5)
+        heating = next(review for review in engine.state_event()["reviews"] if review["ended"] is None)
+        platform.device_progress = 1.0
+        await asyncio.sleep(0.5)
+        review = await _review(engine, heating["id"])
+
+    assert heating["frames"] == 0, "a printer heating and levelling at 0% shows an empty bed"
+    spaced = _of_kind(review, "spaced")
+    assert spaced and _of_kind(review, "near"), "the print is kept once the printer is past 0%"
+    assert {(frame["status"], frame["progress"]) for frame in spaced} == {("printing", 1.0)}
+
+
+async def test_a_streak_frame_thinned_out_of_spaced_is_still_kept_with_its_alert(monkeypatch) -> None:
+    monkeypatch.setattr(reviews, "SPACED_START_S", 0.0)
+    monkeypatch.setattr(reviews, "SPACED_MAX", 2)
+    platform = FakePlatform(infer_s=0.01)
+    async with running_engine(platform, camera_fps=[30.0]) as (engine, _):
+        monitor_id = next(iter(engine.monitors))
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"consecutive": 3, "cooldown_s": 600}})
+        await asyncio.sleep(0.1)
+        _scripted(platform, [0.1, 0.81, 0.85, 0.9])
+        review = await _finished_review(engine, wait_s=0.6)
+
+    [alert] = _of_kind(review, "alert")
+    assert [(frame["score"], frame["streak"], frame["alert"]) for frame in _of_kind(review, "streak")] == [
+        (0.81, 1, alert["id"]),
+        (0.85, 2, alert["id"]),
+    ], "a streak frame dropped by spaced thinning is still kept as part of the alert's streak"
+
+
+async def test_a_print_ending_mid_streak_keeps_its_held_frames_as_spikes(monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    monkeypatch.setattr(reviews, "HIGHEST_APART_S", 0.0)
+    platform = FakePlatform(infer_s=0.01)
+    platform.device_status, platform.device_progress = "Operational", 0.0
+    two_scored, block = asyncio.Event(), asyncio.Event()
+    scores = iter([0.91, 0.92])
+
+    async def infer(rgb: np.ndarray) -> dict:
+        await asyncio.sleep(platform.infer_s)
+        score = next(scores, None)
+        if score is None:
+            two_scored.set()
+            await block.wait()
+            return {"prediction": "success", "defect_score": 0.0}
+        return {"prediction": "failure", "defect_score": score}
+
+    async with running_engine(platform, camera_fps=[30.0]) as (engine, _):
+        monitor_id = next(iter(engine.monitors))
+        printer_id = await _register_printer(engine)
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"printer_id": printer_id}})
+        await asyncio.sleep(0.15)
+        platform.infer = infer
+        platform.device_status = "Printing"
+        await asyncio.wait_for(two_scored.wait(), timeout=2.0)
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"enabled": False}})
+        block.set()
+        await asyncio.sleep(0.1)
+        review = await _review(engine, engine.state_event()["reviews"][0]["id"])
+
+    assert review["status"] == "ready"
+    assert [(frame["score"], frame["streak"]) for frame in _of_kind(review, "spike")] == [(0.91, 1), (0.92, 2)]
+    assert len(review["frames"]) == 2
+
+
+async def test_a_pause_counts_as_resumed_only_once_the_printer_was_seen_paused_and_the_print_keeps_how_it_ended(monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        monitor_id = next(iter(engine.monitors))
+        printer_id = await _register_printer(engine)
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"printer_id": printer_id, "on_defect": "pause", "consecutive": 1, "cooldown_s": 600}})
+        await asyncio.sleep(0.3)
+        platform.failing = True
+        await asyncio.sleep(0.5)
+        platform.failing = False
+        review_id = next(review["id"] for review in engine.state_event()["reviews"] if review["ended"] is None)
+        pauses = []
+        for status in ("Printing", "Paused", "Printing"):
+            platform.device_status = status
+            await asyncio.sleep(0.3)
+            pauses.append(_of_kind(await _review(engine, review_id), "alert")[0]["pause"])
+        platform.device_status = "Error"
+        await asyncio.sleep(0.3)
+        review = await _review(engine, review_id)
+        await engine.handle({"cmd": "review.send", "id": review_id, "failures": [], "removed": []})
+        await _sent(events)
+
+    assert pauses == ["sent", "held", "resumed"], "a read from before the pause took effect still shows the print running, which is no resume"
+    [alert] = _of_kind(review, "alert")
+    sent = next(upload for upload in uploads if upload["frame"] == alert["id"])
+    assert (sent["action"], sent["resumed"], sent["status"], sent["progress"]) == ("pause", True, "printing", 40.0)
+    assert {upload["outcome"] for upload in uploads} == {"error"}, "every frame carries how the print ended"
 
 
 async def test_an_ignored_print_is_deleted_with_its_frames_and_recording(monkeypatch) -> None:
@@ -6265,6 +6844,7 @@ async def test_a_value_a_setting_does_not_take_is_refused_rather_than_rewritten(
             ({"cmd": "monitor.update", "id": monitor_id, "patch": {"alert": {"score": 0.99, "action": "pause", "ts": 1}}}, "a monitor has no alert setting"),
             ({"cmd": "monitor.update", "id": monitor_id, "patch": {"on_defect": "Pause"}}, "on_defect is one of none, pause, cancel"),
             ({"cmd": "monitor.update", "id": monitor_id, "patch": {"enabled": "false"}}, "enabled is true or false"),
+            ({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": "on"}}, "override is true, false or null"),
             ({"cmd": "monitor.update", "id": monitor_id, "patch": {"name": None}}, "name is text"),
             ({"cmd": "camera.update", "id": camera_id, "patch": {"crop": [0, 0, 1, 1]}}, "a crop holds x, y, w and h"),
             ({"cmd": "camera.update", "id": camera_id, "patch": {"name": None}}, "name is text"),
@@ -6274,6 +6854,7 @@ async def test_a_value_a_setting_does_not_take_is_refused_rather_than_rewritten(
             ({"cmd": "settings.update", "patch": {"mqtt": {"port": True}}}, "MQTT port"),
             ({"cmd": "settings.update", "patch": {"update_check": "banana"}}, "update_check is true or false"),
             ({"cmd": "settings.update", "patch": {"catalogue_url": 5}}, "catalogue_url is an address"),
+            ({"cmd": "settings.update", "patch": {"whats_new_seen": 3}}, "whats_new_seen is a version"),
             ({"cmd": "settings.update", "patch": {"mqtt": {"host": "broker", "port": 0}}}, "MQTT port"),
             ({"cmd": "settings.update", "patch": {"mqtt": {"enabled": True, "host": "  "}}}, "MQTT needs the broker's host"),
             ({"cmd": "settings.update", "patch": {"mqtt": {"enabled": True}}}, "MQTT needs the broker's host"),
@@ -6440,6 +7021,15 @@ _FAKE_TOKEN = {"id": "t1", "name": "t", "scope": "read", "hash": "0" * 64, "hint
         {"reviews": [{**_QUEUED_REVIEW, "frames": [{key: value for key, value in _FAKE_FRAME.items() if key != "action"}]}]},
         *({"reviews": [{**_QUEUED_REVIEW, "frames": [{**_FAKE_FRAME, "ts": junk}]}]} for junk in (None, "x", [], {}, True)),
         {"reviews": [{**_QUEUED_REVIEW, "frames": [{**_FAKE_FRAME, "kind": "other"}]}]},
+        {"reviews": [{**_QUEUED_REVIEW, "frames": [{**_FAKE_FRAME, "kind": "streak"}]}]},
+        {"reviews": [{**_QUEUED_REVIEW, "frames": [{**_FAKE_FRAME, "pause": "maybe"}]}]},
+        {"reviews": [{**_QUEUED_REVIEW, "outcome": "abandoned"}]},
+        {"reviews": [{**_QUEUED_REVIEW, "underway": "yes"}]},
+        *({"reviews": [{**_QUEUED_REVIEW, "pauses": junk}]} for junk in ("x", [None], [True])),
+        *(
+            {"reviews": [{**_QUEUED_REVIEW, "submission": {**_QUEUED_REVIEW["submission"], "context": junk}}]}
+            for junk in ([], {"f1": {}}, {"f1": [{"index": "../x", "ts": 1.0}]}, {"f1": [{"index": -1, "ts": 1.0}]}, {"f1": [{"index": True, "ts": 1.0}]}, {"f1": [{"index": 1}]})
+        ),
         *({"tokens": [{**_FAKE_TOKEN, "hash": junk}]} for junk in ([], {}, None, 5)),
         {"tokens": [{**_FAKE_TOKEN, "scope": "root"}]},
         {"tokens": [{**_FAKE_TOKEN, "created": "now"}]},
@@ -6474,6 +7064,23 @@ async def test_a_queued_review_and_a_token_as_saved_are_restored() -> None:
         assert engine.token_scopes() == {"0" * 64: "read"}
     finally:
         await engine.stop()
+
+
+async def test_only_a_hub_saved_before_this_version_is_shown_its_highlights() -> None:
+    fresh = Engine(FakePlatform())
+    await fresh.start()
+    saved_platform = FakePlatform()
+    saved_platform.state = {"settings": {"theme": "dark"}}
+    saved = Engine(saved_platform)
+    await saved.start()
+    try:
+        assert fresh.state_event()["settings"]["whats_new_seen"] == FakePlatform.version
+        assert saved.state_event()["settings"]["whats_new_seen"] == ""
+        await saved.request({"cmd": "settings.update", "patch": {"whats_new_seen": "2.1.0"}})
+        assert saved.state_event()["settings"]["whats_new_seen"] == "2.1.0"
+    finally:
+        await fresh.stop()
+        await saved.stop()
 
 
 async def test_a_stored_setting_of_the_wrong_kind_goes_back_to_its_default() -> None:
@@ -7099,11 +7706,11 @@ async def test_a_monitor_edited_while_another_keeps_its_frame_is_scored_as_it_no
         await asyncio.sleep(0.3)
         sample, keeping, edited = engine.reviews.sample, asyncio.Event(), asyncio.Event()
 
-        async def slow_sample(monitor, frame, score, ts, recording, answered):
+        async def slow_sample(monitor, frame, score, ts, scoring, fired, recording, answered):
             if monitor["id"] == first and platform.failing and not edited.is_set():
                 keeping.set()
                 await edited.wait()
-            return await sample(monitor, frame, score, ts, recording, answered)
+            return await sample(monitor, frame, score, ts, scoring, fired, recording, answered)
 
         engine.reviews.sample = slow_sample
         platform.failing = True

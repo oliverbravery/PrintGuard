@@ -131,7 +131,7 @@ test("release notes open their relative links on GitHub at that release", async 
   const engine = {
     event: "state", version: "2.5.1", update: null, cameras: [], printers: [], prints: [], reviews: [], monitors: [],
     tokens: [], notifiers: [], integrations: [],
-    settings: { notifiers: {}, update_check: true, theme: "dark", themes: [], layout: {}, preheat: [] },
+    settings: { notifiers: {}, update_check: true, whats_new_seen: "2.5.1", theme: "dark", themes: [], layout: {}, preheat: [] },
     stats: { inference_device: "CPU", infer_ms: 1, capacity_fps: 1 },
     plugins: [], plugin_permissions: [], plugin_events: {}, plugin_assets: {},
   };

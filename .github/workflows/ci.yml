@@ -237,6 +237,10 @@ jobs:
         if: matrix.name != 'container'
         with:
           version: "0.11.32"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: matrix.name != 'container'
+        with:
+          dotnet-version: 9.0.321
       - uses: apple-actions/import-codesign-certs@288b8ec97b82c66b6f2a6baaf7acc8dfbcbe331c # v7.2.0
         if: matrix.name == 'macOS'
         with:
@@ -247,7 +251,28 @@ jobs:
         shell: bash
         env:
           APPLE_SIGNING_IDENTITY: Developer ID Application
-        run: bash packaging/build.sh
+        run: bash packaging/build.sh app
+      - uses: ./.github/actions/signpath
+        if: matrix.name == 'Windows'
+        with:
+          directory: dist/PrintGuard
+          file: PrintGuard.exe
+          signing-policy: test-signing
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      - name: Package it
+        if: matrix.name != 'container'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: Developer ID Application
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash packaging/build.sh pack
+      - uses: ./.github/actions/signpath
+        if: matrix.name == 'Windows'
+        with:
+          directory: dist
+          file: PrintGuard-windows-x64-Setup.exe
+          signing-policy: test-signing
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
       - name: Notarise the disk image, the only step handed the notarisation key
         if: matrix.name == 'macOS'
         env:
@@ -262,15 +287,15 @@ jobs:
           cp -R "$RUNNER_TEMP/dmg/PrintGuard.app" /Applications/
           hdiutil detach "$RUNNER_TEMP/dmg"
           open --env LOG_FILE="$RUNNER_TEMP/printguard.log" /Applications/PrintGuard.app
-      - name: Unzip the app as Explorer would a download and open it with its window open to Playwright
+      - name: Unzip the portable app as Explorer would a download and open it with its window open to Playwright
         if: matrix.name == 'Windows'
         shell: pwsh
         env:
           LOG_FILE: ${{ runner.temp }}\printguard.log
           PRINTGUARD_DEBUG_PORT: "9222"
         run: |
-          Expand-Archive dist\PrintGuard-windows-x64.zip -DestinationPath $env:RUNNER_TEMP
-          Get-ChildItem "$env:RUNNER_TEMP\PrintGuard" -Recurse -File -Exclude PrintGuard.exe | ForEach-Object {
+          Expand-Archive dist\PrintGuard-windows-x64.zip -DestinationPath "$env:RUNNER_TEMP\PrintGuard"
+          Get-ChildItem "$env:RUNNER_TEMP\PrintGuard" -Recurse -File -Exclude *.exe | ForEach-Object {
             Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`nZoneId=3"
           }
           Start-Process "$env:RUNNER_TEMP\PrintGuard\PrintGuard.exe" -WorkingDirectory "$env:RUNNER_TEMP\PrintGuard"
@@ -293,9 +318,147 @@ jobs:
           PRINTGUARD_LOG: ${{ matrix.name != 'container' && format('{0}/printguard.log', runner.temp) || '' }}
           PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: ${{ matrix.webkit_platform }}
         run: npx playwright test --project=${{ matrix.project }}
+      - name: Pack this build again as the next version, into a local feed the installed app updates from
+        if: matrix.name != 'container'
+        shell: bash
+        env:
+          APPLE_SIGNING_IDENTITY: Developer ID Application
+        run: bash packaging/build.sh feed
+      - name: Find the release users update from
+        id: previous
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "version=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '.tagName | ltrimstr("v")')" >> "$GITHUB_OUTPUT"
+      - name: Run the last release on an empty data folder, in place of the launch hub
+        if: matrix.name == 'container'
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.version }}
+        run: |
+          docker compose stop
+          docker run -d --name previous -p 8000:8000 -v "$RUNNER_TEMP/upgrade-data:/data" \
+            --add-host host.docker.internal:host-gateway "ghcr.io/oliverbravery/printguard:$PREVIOUS"
+      - name: Quit the app and clear it and its data, as on a machine that never had this build
+        if: matrix.name == 'macOS'
+        run: |
+          pkill -TERM -x PrintGuard
+          while pgrep -x PrintGuard > /dev/null; do sleep 1; done
+          mv /Applications/PrintGuard.app "$RUNNER_TEMP/PrintGuard.app"
+          rm -rf "$HOME/Library/Application Support/PrintGuard"
+      - name: Install the last release from its disk image and open it
+        if: matrix.name == 'macOS'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.previous.outputs.version }}
+        run: |
+          gh release download "v$PREVIOUS" --repo "$GITHUB_REPOSITORY" --pattern PrintGuard-macos-arm64.dmg --dir "$RUNNER_TEMP/previous"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/previous-dmg" "$RUNNER_TEMP/previous/PrintGuard-macos-arm64.dmg"
+          cp -R "$RUNNER_TEMP/previous-dmg/PrintGuard.app" /Applications/
+          hdiutil detach "$RUNNER_TEMP/previous-dmg"
+          open --env LOG_FILE="$RUNNER_TEMP/previous.log" /Applications/PrintGuard.app
+      - name: Quit the app and clear its data, as on a machine that never had this build
+        if: matrix.name == 'Windows'
+        shell: pwsh
+        run: |
+          $app = Get-Process PrintGuard, mediamtx, msedgewebview2 -ErrorAction SilentlyContinue
+          $app | Stop-Process -Force -ErrorAction SilentlyContinue
+          $app.WaitForExit()
+          Remove-Item "$env:LOCALAPPDATA\PrintGuard" -Recurse -Force
+      - name: Unzip the last release where a download lands and open it
+        if: matrix.name == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.previous.outputs.version }}
+          LOG_FILE: ${{ runner.temp }}\previous.log
+        run: |
+          gh release download "v$env:PREVIOUS" --repo $env:GITHUB_REPOSITORY --pattern PrintGuard-windows-x64.zip --dir "$env:RUNNER_TEMP\previous"
+          $folder = "$env:USERPROFILE\Downloads\PrintGuard-$env:PREVIOUS"
+          Expand-Archive "$env:RUNNER_TEMP\previous\PrintGuard-windows-x64.zip" -DestinationPath $folder
+          $app = Get-ChildItem $folder -Recurse -Filter PrintGuard.exe | Sort-Object { $_.FullName.Length } | Select-Object -First 1
+          Start-Process $app.FullName -WorkingDirectory $app.DirectoryName
+      - name: Seed the last release with a user's data
+        working-directory: web
+        env: &upgrade
+          PRINTGUARD_URL: http://localhost:8000
+          PRINTGUARD_CAMERA_HOST: ${{ matrix.camera_host }}
+          PRINTGUARD_SEEDED: ${{ runner.temp }}/seeded.json
+        run: npx playwright test --project=upgrade --grep seeds
+      - name: Swap in this build's image over the same data folder
+        if: matrix.name == 'container'
+        run: |
+          docker stop previous
+          docker run -d --name current -p 8000:8000 -v "$RUNNER_TEMP/upgrade-data:/data" \
+            --add-host host.docker.internal:host-gateway ghcr.io/oliverbravery/printguard:latest
+      - name: Quit the last release and drag this build over it, then open it pointed at the local feed
+        if: matrix.name == 'macOS'
+        run: |
+          pkill -TERM -x PrintGuard
+          while pgrep -x PrintGuard > /dev/null; do sleep 1; done
+          rm -rf /Applications/PrintGuard.app
+          mv "$RUNNER_TEMP/PrintGuard.app" /Applications/
+          open --env LOG_FILE="$RUNNER_TEMP/upgraded.log" --env PRINTGUARD_UPDATE_FEED="$GITHUB_WORKSPACE/build/update-feed" /Applications/PrintGuard.app
+      - name: Quit the last release and install this build with Setup.exe, then open it pointed at the local feed
+        if: matrix.name == 'Windows'
+        shell: pwsh
+        env:
+          LOG_FILE: ${{ runner.temp }}\upgraded.log
+          PRINTGUARD_UPDATE_FEED: ${{ github.workspace }}\build\update-feed
+        run: |
+          $app = Get-Process PrintGuard, mediamtx, msedgewebview2 -ErrorAction SilentlyContinue
+          $app | Stop-Process -Force -ErrorAction SilentlyContinue
+          $app.WaitForExit()
+          $setup = Start-Process dist\PrintGuard-windows-x64-Setup.exe -ArgumentList --silent, --log, "$env:RUNNER_TEMP\setup.log" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Setup.exe exited with $($setup.ExitCode)" }
+          Start-Process "$env:LOCALAPPDATA\PrintGuardDesktop\PrintGuard.exe"
+      - name: Every seeded record must have survived the update
+        working-directory: web
+        env: *upgrade
+        run: npx playwright test --project=upgrade --grep keeps
+      - name: Run Setup.exe again over the running app, as a reinstall or repair does
+        if: matrix.name == 'Windows'
+        shell: pwsh
+        env:
+          LOG_FILE: ${{ runner.temp }}\reinstalled.log
+          PRINTGUARD_UPDATE_FEED: ${{ github.workspace }}\build\update-feed
+        run: |
+          $setup = Start-Process dist\PrintGuard-windows-x64-Setup.exe -ArgumentList --silent, --log, "$env:RUNNER_TEMP\reinstall-setup.log" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Setup.exe exited with $($setup.ExitCode)" }
+          Start-Process "$env:LOCALAPPDATA\PrintGuardDesktop\PrintGuard.exe"
+      - name: Every seeded record must have survived the reinstall
+        if: matrix.name == 'Windows'
+        working-directory: web
+        env: *upgrade
+        run: npx playwright test --project=upgrade --grep keeps
+      - name: Update the installed app from the local feed and wait for it to open again
+        if: matrix.name != 'container'
+        working-directory: web
+        env: *upgrade
+        run: npx playwright test --project=upgrade --grep installs
+      - name: Velopack must have swapped in the version the feed holds
+        if: matrix.name == 'macOS'
+        run: |
+          next=$(jq -r '.Assets[0].Version' build/update-feed/releases.osx.json)
+          grep -q "<version>${next}</version>" /Applications/PrintGuard.app/Contents/*/sq.version
+      - name: Velopack must have swapped in the version the feed holds
+        if: matrix.name == 'Windows'
+        shell: pwsh
+        run: |
+          $next = (Get-Content build\update-feed\releases.win.json | ConvertFrom-Json).Assets[0].Version
+          if (-not (Select-String -Quiet "<version>$next</version>" "$env:LOCALAPPDATA\PrintGuardDesktop\current\sq.version")) { throw "the app is not on $next" }
+      - name: Every seeded record must have survived the automatic update
+        if: matrix.name != 'container'
+        working-directory: web
+        env: *upgrade
+        run: npx playwright test --project=upgrade --grep keeps
       - name: Keep the container log
         if: always() && matrix.name == 'container'
         run: docker compose logs --no-color > "$RUNNER_TEMP/printguard.log"
+      - name: Keep the upgrade containers' logs
+        if: always() && matrix.name == 'container'
+        run: |
+          docker logs previous > "$RUNNER_TEMP/previous.log" 2>&1 || true
+          docker logs current > "$RUNNER_TEMP/upgraded.log" 2>&1 || true
       - name: Screenshot the desktop
         if: always() && matrix.name == 'macOS'
         run: screencapture -x "$RUNNER_TEMP/desktop.png"
@@ -315,7 +478,8 @@ jobs:
           if-no-files-found: ignore
           path: |
             web/test-results
-            ${{ runner.temp }}/printguard.log
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/seeded.json
             ${{ runner.temp }}/desktop.png
 
   launch-gate:

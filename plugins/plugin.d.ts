@@ -65,8 +65,13 @@ declare global {
     camera_id: string;
     /** Empty when no printer is bound. */
     printer_id: string;
+    /** Auto-detect, which follows the printer, or with no printer bound whether the monitor watches. */
     enabled: boolean;
-    /** Whether inference is actually running, which a printer that is not printing stands down. */
+    /** True or false while detection was started or stopped by hand, until the print moves on. Null otherwise. */
+    override: boolean | null;
+    /** Whether detection is on and the printer is printing, which `override` sets by hand. */
+    detecting: boolean;
+    /** Whether inference is actually running, meaning detecting with a camera. */
     watching: boolean;
     /** The score a frame must reach to count as a defect, 0 to 1. */
     threshold: number;
@@ -120,6 +125,12 @@ declare global {
     /** Null where the printer has no such heater, or is not reporting it. */
     nozzle: PluginHeater | null;
     bed: PluginHeater | null;
+    /**
+     * How the last print ended, while the service still says so: `finished`,
+     * `cancelled` or `error`. A printer in error always has `error`, and the
+     * value is null where the service does not say.
+     */
+    outcome: "finished" | "cancelled" | "error" | null;
   }
 
   /**

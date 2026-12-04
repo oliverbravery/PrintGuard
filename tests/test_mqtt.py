@@ -22,7 +22,9 @@ def _monitor(**overrides: Any) -> dict[str, Any]:
         "camera_id": "cam1",
         "printer_id": "",
         "enabled": True,
+        "override": None,
         "alert": None,
+        "detecting": True,
         "watching": True,
     }
     return {**base, **overrides}
@@ -64,15 +66,17 @@ def test_discovery_config_is_device_based_and_well_formed() -> None:
         assert component["p"]
         assert component["unique_id"].startswith("printguard_abc12345_")
     assert config["components"]["defect"]["device_class"] == "problem"
-    assert config["components"]["enabled"]["command_topic"] == "printguard/monitor/abc12345/enabled/set"
+    assert config["components"]["detection"]["command_topic"] == "printguard/monitor/abc12345/detection/set"
 
 
 def test_discovery_config_omits_printer_entities_without_a_printer() -> None:
     monitor_only = mqtt.discovery_config(_monitor(), None, "2.2.0", "printguard")
-    assert "pause" not in monitor_only["components"]
-    assert "progress" not in monitor_only["components"]
+    assert {"pause", "progress", "enabled"}.isdisjoint(monitor_only["components"]), "Auto-detect follows a printer, so it needs one"
     with_printer = mqtt.discovery_config(_monitor(printer_id="prn1"), _printer(), "2.2.0", "printguard")
-    assert {"pause", "resume", "cancel", "progress", "printer_status"} <= set(with_printer["components"])
+    assert {"pause", "resume", "cancel", "progress", "printer_status", "enabled"} <= set(with_printer["components"])
+    auto_detect = with_printer["components"]["enabled"]
+    assert (auto_detect["name"], auto_detect["unique_id"]) == ("Auto-detect", "printguard_abc12345_enabled"), "the entity keeps the id it had as Enabled"
+    assert auto_detect["command_topic"] == "printguard/monitor/abc12345/enabled/set"
     action_topic = "printguard/monitor/abc12345/printer_action/set"
     assert with_printer["components"]["pause"]["command_topic"] == action_topic
     assert with_printer["components"]["pause"]["payload_press"] == "pause"
@@ -101,7 +105,11 @@ def test_monitor_state_phase_and_score() -> None:
     assert mqtt.monitor_state(_monitor(result={"score": 0.5, "ts": 1.0}), None)["score"] == 50.0
     assert mqtt.monitor_state(_monitor(result={"score": 0.42, "ts": 1.0}), None)["score"] == 42.0
     assert mqtt.monitor_state(_monitor(enabled=False), None)["state"] == "disabled"
+    assert mqtt.monitor_state(_monitor(override=False), None)["state"] == "disabled", "a monitor stopped by hand is off"
+    assert mqtt.monitor_state(_monitor(enabled=False, override=True), None)["state"] == "watching", "one started by hand is on"
     assert mqtt.monitor_state(_monitor(watching=False), None)["state"] == "idle"
+    assert mqtt.monitor_state(_monitor(), None)["detection"] == "on"
+    assert mqtt.monitor_state(_monitor(detecting=False), None)["detection"] == "off"
     triggered = mqtt.monitor_state(
         _monitor(alert={"score": 0.9, "action": "pause", "ts": 1.0}, result={"score": 0.9, "ts": 1.0}),
         None,
@@ -137,12 +145,15 @@ def test_state_changed_damps_score_drift_but_not_transitions() -> None:
     assert mqtt.state_changed(printing, paused)
 
 
-def test_route_command_maps_enabled_switch() -> None:
+def test_route_command_maps_the_detection_and_auto_detect_switches() -> None:
     monitors = [_monitor()]
     on = mqtt.route_command("printguard/monitor/abc12345/enabled/set", "ON", monitors)
     assert on == {"cmd": "monitor.update", "id": "abc12345", "patch": {"enabled": True}}
     off = mqtt.route_command("printguard/monitor/abc12345/enabled/set", "off", monitors)
     assert off["patch"] == {"enabled": False}
+    start = mqtt.route_command("printguard/monitor/abc12345/detection/set", "ON", monitors)
+    assert start == {"cmd": "monitor.update", "id": "abc12345", "patch": {"override": True}}
+    assert mqtt.route_command("printguard/monitor/abc12345/detection/set", "off", monitors)["patch"] == {"override": False}
 
 
 def test_route_command_maps_printer_actions_only_with_a_printer() -> None:
@@ -382,14 +393,14 @@ async def test_unlinking_a_printer_tells_home_assistant_to_drop_its_entities(mon
         monitor_id = next(iter(engine.monitors))
         await _until(lambda: configs() and "pause" in configs()[-1])
         linked = configs()[-1]
-        printer_parts = {key: {"p": part["p"]} for key, part in linked.items() if key not in ("defect", "score", "phase", "enabled", "snapshot")}
-        assert {"printer_status", "progress", "pause", "resume", "cancel"} <= set(printer_parts)
+        printer_parts = {key: {"p": part["p"]} for key, part in linked.items() if key not in ("defect", "score", "phase", "detection", "snapshot")}
+        assert {"printer_status", "progress", "pause", "resume", "cancel", "enabled"} <= set(printer_parts)
 
         await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"printer_id": ""}})
         await _until(lambda: "pause" not in configs()[-1])
         removal, settled = configs()[-2:]
         assert {key: part for key, part in removal.items() if key in printer_parts} == printer_parts
-        assert set(settled) == {"defect", "score", "phase", "enabled", "snapshot"} == set(removal) - set(printer_parts)
+        assert set(settled) == {"defect", "score", "phase", "detection", "snapshot"} == set(removal) - set(printer_parts)
 
         published = len(configs())
         await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"name": "Renamed"}})

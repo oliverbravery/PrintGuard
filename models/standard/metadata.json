@@ -2,6 +2,7 @@
   "name": "Standard",
   "architecture": "ConvNeXt-Atto (convnext_atto.d2_in1k), distilled weight soup",
   "source": "https://github.com/oliverbravery/Edge-FDM-Fault-Detection",
+  "license": "AGPL-3.0-only OR LicenseRef-PrintGuard-Commercial",
   "run_id": "S1b_convnext_atto_kd_soup_d1d3",
   "calibration": {
     "temperature": 1.074974

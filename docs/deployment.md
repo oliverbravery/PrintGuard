@@ -199,6 +199,7 @@ PrintGuard doesn't phone home. Here is every outbound connection it will ever ma
 | Host | When |
 |---|---|
 | `api.github.com` | Startup and once daily for update checks (retrying after 15 minutes on failure, or on demand via **Check now**), plus resolving commits when installing/updating GitHub plugins |
+| `github.com` and GitHub's release download servers | Only the desktop app, downloading an update |
 | `raw.githubusercontent.com` | Fetching the plugin catalogue and plugin source files when browsing or installing plugins |
 | `*.ingest.de.sentry.io` | Only when you manually submit a bug report |
 | `printguard-feedback.oliverbravery.uk` | Only when you manually [send training frames](feedback.md) |
@@ -257,6 +258,8 @@ Where the data directory lives:
 | macOS desktop app | `~/Library/Application Support/PrintGuard` |
 | Windows desktop app | `%LOCALAPPDATA%\PrintGuard\PrintGuard` |
 
+The Windows app itself installs to `%LOCALAPPDATA%\PrintGuardDesktop`, so reinstalling or uninstalling it leaves the data directory in place.
+
 The desktop app also stores `printguard.log` (plus `.1`/`.2`) there, and Windows stores WebView2 profile data in `webview/` (on macOS, WebKit stores its data under `~/Library/WebKit`). **Start at login** lives in `~/Library/LaunchAgents` on macOS and the `Run` registry key on Windows; installed builds update that path automatically on launch, while copies launched from a DMG or from source leave it untouched.
 
 To back up your hub, stop PrintGuard and copy the data directory (note: in Docker, unless you run as a [non-root user](#running-the-container-as-your-own-user), a bind-mounted `state.json` is owned by root so copying needs `sudo`). To migrate to a new machine, drop the backup in place before first boot. Risk history charts and the live alert log are in-memory only and aren't backed up.
@@ -301,4 +304,4 @@ The container's healthcheck polls `/api/health` every 30 seconds, so `--wait` ex
 
 PrintGuard deliberately doesn't self-update its own container or ask for the Docker socket. Handing a camera-monitoring app the Docker socket effectively gives it root over the whole host, which isn't a trade-off I'm willing to make. If you want automatic container updates, use an external updater or your NAS's built-in container update flow.
 
-The desktop app checks the exact same GitHub releases and gives you a direct download button for your platform.
+The desktop app installs its own updates. With **Install updates automatically** on, under **Settings**, in **Updates** (the default for a new install), it downloads each release in the background, only the files that changed, and asks before restarting to install it. If you don't answer within an hour it installs by itself the next time no monitor is watching a print or holding one paused. A monitor with no printer linked watches until you stop detection, so on a setup like that it waits for you. You can skip a release from the same prompt, and with automatic installs off the update button downloads and installs it when you press it. A copy opened from the disk image or run from source can't update itself, so it offers the download instead.

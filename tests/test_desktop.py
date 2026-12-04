@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import errno
+import re
 import sys
 import threading
+from pathlib import PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from platformdirs.macos import MacOS
+from platformdirs.windows import Windows
 
 from printguard.server import desktop
 
@@ -131,6 +135,65 @@ def test_only_the_installed_app_takes_over_the_login_entry(
     assert writes == ([True] if rewritten else [])
 
 
+@pytest.mark.parametrize(
+    ("executable", "packed", "updates"),
+    [
+        ("/Applications/PrintGuard.app/Contents/MacOS/PrintGuard", True, True),
+        ("/Users/me/printguard/dist/PrintGuard.app/Contents/MacOS/PrintGuard", False, False),
+        ("/Volumes/PrintGuard/PrintGuard.app/Contents/MacOS/PrintGuard", True, False),
+    ],
+)
+def test_only_a_copy_vpk_packed_and_run_from_where_it_stays_installs_updates(
+    monkeypatch: pytest.MonkeyPatch, executable: str, packed: bool, updates: bool
+) -> None:
+    def manager(source: object) -> object:
+        if not packed:
+            raise RuntimeError("This application is not properly installed: UpdateMac does not exist in the expected path")
+        return source
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", executable)
+    monkeypatch.setitem(sys.modules, "velopack", SimpleNamespace(UpdateManager=manager))
+
+    assert (desktop._updater(lambda: None) is not None) == updates
+
+
+@pytest.mark.parametrize(
+    ("feed", "source"),
+    [(None, desktop.RELEASES_REPO), ("", desktop.RELEASES_REPO), ("/tmp/feed", "/tmp/feed")],
+)
+def test_an_installed_app_updates_from_github_unless_pointed_at_a_feed(
+    monkeypatch: pytest.MonkeyPatch, feed: str | None, source: str
+) -> None:
+    """CI installs a release it packed itself from a local folder, which Velopack reads as a feed."""
+    sources: list[str] = []
+    if feed is None:
+        monkeypatch.delenv("PRINTGUARD_UPDATE_FEED", raising=False)
+    else:
+        monkeypatch.setenv("PRINTGUARD_UPDATE_FEED", feed)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", "/Applications/PrintGuard.app/Contents/MacOS/PrintGuard")
+    monkeypatch.setitem(sys.modules, "velopack", SimpleNamespace(UpdateManager=sources.append))
+
+    desktop._updater(lambda: None)
+
+    assert sources == [source]
+
+
+def test_reinstalling_or_updating_the_app_never_deletes_the_hubs_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Setup.exe deletes its whole install folder on a reinstall or uninstall, and an update swaps the macOS app bundle."""
+    pack_id = re.search(r"^PACK_ID=(\S+)$", (desktop.REPO_ROOT / "packaging" / "build.sh").read_text(), re.M)[1]
+    local_app_data = r"C:\Users\maker\AppData\Local"
+    monkeypatch.setenv("WIN_PD_OVERRIDE_LOCAL_APPDATA", local_app_data)
+    windows_data = PureWindowsPath(Windows(desktop.APP_NAME, desktop.APP_NAME).user_data_dir)
+    install_root = PureWindowsPath(local_app_data, pack_id)
+    macos_data = PurePosixPath(MacOS(desktop.APP_NAME, desktop.APP_NAME).user_data_dir)
+
+    assert not windows_data.is_relative_to(install_root) and not install_root.is_relative_to(windows_data)
+    assert not any(part.endswith(".app") for part in macos_data.parts)
+    assert "Caches" not in macos_data.parts
+
+
 def test_reopening_the_running_app_opens_its_window(monkeypatch: pytest.MonkeyPatch) -> None:
     """macOS sends a reopen request to a running app instead of starting a second copy."""
 
@@ -197,11 +260,11 @@ def test_stopping_runs_the_hubs_shutdown_while_a_client_holds_a_stream_open(monk
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    monkeypatch.setattr(app_module, "create_app", lambda: hub)
+    monkeypatch.setattr(app_module, "create_app", lambda updater: hub)
     monkeypatch.setattr(app_module, "SHUTDOWN_GRACE_S", 0.3)
     monkeypatch.setattr(desktop, "STOP_TIMEOUT_S", 3.0)
     monkeypatch.setattr(desktop, "_health", lambda port: httpx.get(f"http://127.0.0.1:{port}/api/health").json())
-    server = desktop._Server(port)
+    server = desktop._Server(port, None)
     assert server.start()
 
     with httpx.stream("GET", f"http://127.0.0.1:{port}/stream") as held:

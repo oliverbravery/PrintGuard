@@ -4,7 +4,7 @@ A thin layer over the engine's event sink and ``request()``
 surface that owns no monitoring logic of its own. It reconciles one Home
 Assistant device per monitor through MQTT *device-based* discovery, publishes
 each monitor's state and failure snapshot, and routes inbound Home Assistant
-commands (the Enabled switch and the printer Pause/Resume/Cancel buttons) back
+commands (the Detection and Auto-detect switches and the printer Pause/Resume/Cancel buttons) back
 through ``engine.request()`` - so PrintGuard appears as a first-class,
 controllable device in Home Assistant without the engine knowing MQTT exists.
 
@@ -35,6 +35,7 @@ import aiomqtt
 from ..engine import logs
 from ..engine.credentials import port_in_effect
 from ..engine.integrations import HEATERS
+from ..engine.monitors import monitor_on
 from .events import ConflatedEventQueue
 
 logger = logging.getLogger(__name__)
@@ -54,7 +55,9 @@ CONTINUOUS_FIELDS = ("score", "progress", "nozzle_temp", "bed_temp")
 MANUFACTURER = "PrintGuard"
 MODEL = "Print monitor"
 SUPPORT_URL = "https://github.com/oliverbravery/PrintGuard"
-ENABLED_PAYLOADS = {"on": True, "true": True, "1": True, "off": False, "false": False, "0": False}
+SWITCH_PAYLOADS = {"on": True, "true": True, "1": True, "off": False, "false": False, "0": False}
+SWITCH_FIELDS = {"enabled": "enabled", "detection": "override"}
+"""The monitor field each switch's command topic sets."""
 
 
 def bridge_enabled(config: dict[str, Any]) -> bool:
@@ -87,14 +90,9 @@ def snapshot_topic(base: str, monitor_id: str) -> str:
     return f"{base}/monitor/{monitor_id}/snapshot"
 
 
-def enabled_command_topic(base: str, monitor_id: str) -> str:
-    """Topic Home Assistant publishes the Enabled switch state to."""
-    return f"{base}/monitor/{monitor_id}/enabled/set"
-
-
-def action_command_topic(base: str, monitor_id: str) -> str:
-    """Topic Home Assistant publishes a printer action to (pause/resume/cancel)."""
-    return f"{base}/monitor/{monitor_id}/printer_action/set"
+def command_topic(base: str, monitor_id: str, field: str) -> str:
+    """Topic Home Assistant publishes a monitor's switch state or printer action (pause/resume/cancel) to."""
+    return f"{base}/monitor/{monitor_id}/{field}/set"
 
 
 def device_config_topic(prefix: str, monitor_id: str) -> str:
@@ -105,11 +103,12 @@ def device_config_topic(prefix: str, monitor_id: str) -> str:
 def monitor_state(monitor: dict[str, Any], printer: dict[str, Any] | None) -> dict[str, Any]:
     """Builds the state blob a monitor's Home Assistant entities read.
 
-    Defect and watching follow the monitor's own ``alert`` and ``watching``
-    fields from the engine snapshot, which the watchdog already maintains and
-    clears, so the bridge derives no monitoring state of its own.
+    Defect, detection and watching follow the monitor's own ``alert``,
+    ``detecting`` and ``watching`` fields from the engine snapshot, which the
+    engine already maintains and clears, so the bridge derives no monitoring
+    state of its own.
     """
-    if not monitor.get("enabled"):
+    if not monitor_on(monitor):
         phase = "disabled"
     elif monitor.get("alert"):
         phase = "triggered"
@@ -120,6 +119,7 @@ def monitor_state(monitor: dict[str, Any], printer: dict[str, Any] | None) -> di
     score = monitor["result"]["score"] if monitor.get("result") else None
     payload: dict[str, Any] = {
         "enabled": "on" if monitor.get("enabled") else "off",
+        "detection": "on" if monitor.get("detecting") else "off",
         "watching": "on" if monitor.get("watching") else "off",
         "defect": "on" if monitor.get("alert") else "off",
         "state": phase,
@@ -161,7 +161,9 @@ def discovery_config(monitor: dict[str, Any], printer: dict[str, Any] | None, ve
     One device per monitor, its components sharing a single state topic and
     templating their own field out of it. Printer controls and sensors appear
     only when the monitor is bound to a printer, and a heater's temperature
-    sensor only once the printer has reported that heater.
+    sensor only once the printer has reported that heater. The Detection
+    switch starts and stops a monitor by hand, while Auto-detect, which
+    follows the printer, appears only with one.
     """
     monitor_id = monitor["id"]
 
@@ -194,15 +196,15 @@ def discovery_config(monitor: dict[str, Any], printer: dict[str, Any] | None, ve
             "value_template": "{{ value_json.state }}",
             "icon": "mdi:cctv",
         },
-        "enabled": {
+        "detection": {
             "p": "switch",
-            "unique_id": unique("enabled"),
-            "name": "Enabled",
-            "value_template": "{{ value_json.enabled }}",
+            "unique_id": unique("detection"),
+            "name": "Detection",
+            "value_template": "{{ value_json.detection }}",
             "payload_on": "on",
             "payload_off": "off",
-            "command_topic": enabled_command_topic(base, monitor_id),
-            "icon": "mdi:motion-sensor",
+            "command_topic": command_topic(base, monitor_id, "detection"),
+            "icon": "mdi:eye",
         },
         "snapshot": {
             "p": "camera",
@@ -212,8 +214,18 @@ def discovery_config(monitor: dict[str, Any], printer: dict[str, Any] | None, ve
         },
     }
     if printer:
-        action_topic = action_command_topic(base, monitor_id)
+        action_topic = command_topic(base, monitor_id, "printer_action")
         components |= {
+            "enabled": {
+                "p": "switch",
+                "unique_id": unique("enabled"),
+                "name": "Auto-detect",
+                "value_template": "{{ value_json.enabled }}",
+                "payload_on": "on",
+                "payload_off": "off",
+                "command_topic": command_topic(base, monitor_id, "enabled"),
+                "icon": "mdi:motion-sensor",
+            },
             "printer_status": {
                 "p": "sensor",
                 "unique_id": unique("printer_status"),
@@ -270,8 +282,8 @@ def route_command(topic: str, payload: str, monitors: list[dict[str, Any]]) -> d
     if monitor is None:
         return None
     value = payload.strip().lower()
-    if field == "enabled" and value in ENABLED_PAYLOADS:
-        return {"cmd": "monitor.update", "id": monitor_id, "patch": {"enabled": ENABLED_PAYLOADS[value]}}
+    if field in SWITCH_FIELDS and value in SWITCH_PAYLOADS:
+        return {"cmd": "monitor.update", "id": monitor_id, "patch": {SWITCH_FIELDS[field]: SWITCH_PAYLOADS[value]}}
     if field == "printer_action" and value in ("pause", "resume", "cancel") and monitor.get("printer_id"):
         return {"cmd": "printer.action", "id": monitor["printer_id"], "action": value}
     return None

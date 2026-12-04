@@ -24,8 +24,8 @@ from printguard.engine import vision
 from printguard.server.inference import load_assets
 from fakes import model_assets
 from printguard.engine.cameras import webrtc_endpoint, whep_endpoint
-from printguard.engine.integrations import INTEGRATIONS, DeviceAction, DeviceState, DeviceStatus, IntegrationAdapter
-from printguard.engine.integrations import bambu, creality, klipper, octoprint
+from printguard.engine.integrations import INTEGRATIONS, DeviceAction, DeviceState, DeviceStatus, IntegrationAdapter, PrintOutcome
+from printguard.engine.integrations import bambu, creality, flashforge, klipper, octoprint
 from printguard.engine.integrations.bambu import BambuAdapter
 from printguard.engine.integrations.creality import CrealityAdapter
 from printguard.engine.integrations.base import webcam_url
@@ -580,18 +580,18 @@ async def test_ultimaker_camera_is_mjpeg_on_port_8080() -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "expected"),
+    ("text", "expected", "outcome"),
     [
-        ("printing", DeviceStatus.PRINTING),
-        ("paused", DeviceStatus.PAUSED),
-        ("standby", DeviceStatus.IDLE),
-        ("complete", DeviceStatus.IDLE),
-        ("cancelled", DeviceStatus.IDLE),
-        ("error", DeviceStatus.ERROR),
-        ("", DeviceStatus.UNKNOWN),
+        ("printing", DeviceStatus.PRINTING, None),
+        ("paused", DeviceStatus.PAUSED, None),
+        ("standby", DeviceStatus.IDLE, None),
+        ("complete", DeviceStatus.IDLE, PrintOutcome.FINISHED),
+        ("cancelled", DeviceStatus.IDLE, PrintOutcome.CANCELLED),
+        ("error", DeviceStatus.ERROR, PrintOutcome.ERROR),
+        ("", DeviceStatus.UNKNOWN, None),
     ],
 )
-async def test_klipper_normalises_states(text: str, expected: DeviceStatus) -> None:
+async def test_klipper_normalises_states(text: str, expected: DeviceStatus, outcome: PrintOutcome | None) -> None:
     body = {
         "result": {
             "status": {
@@ -605,7 +605,7 @@ async def test_klipper_normalises_states(text: str, expected: DeviceStatus) -> N
     http = RecordingHttp(body=body)
     state = await INTEGRATIONS["klipper"].fetch_state(http, {"base_url": "http://kl"})
     assert http.last["url"] == "http://kl/printer/objects/query?print_stats&virtual_sdcard&extruder&heater_bed"
-    assert state.status is expected
+    assert state.status is expected and state.outcome is outcome
     assert state.progress == 37.5
     assert state.job == "y.gcode"
     assert state.remaining_s == 1000, "the time left is projected from the run time against the file position"
@@ -617,6 +617,12 @@ async def test_klipper_without_progress_has_no_time_left() -> None:
     body = {"result": {"status": {"print_stats": {"state": "standby", "print_duration": 0.0}, "virtual_sdcard": {"progress": 0.0}}}}
     state = await INTEGRATIONS["klipper"].fetch_state(RecordingHttp(body=body), {"base_url": "http://kl"})
     assert state.remaining_s is None and state.nozzle is None
+
+
+async def test_klipper_reads_no_progress_until_the_first_extrusion() -> None:
+    body = {"result": {"status": {"print_stats": {"state": "printing", "print_duration": 0.0}, "virtual_sdcard": {"progress": 0.018}}}}
+    state = await INTEGRATIONS["klipper"].fetch_state(RecordingHttp(body=body), {"base_url": "http://kl"})
+    assert state.progress == 0.0, "the start code and thumbnails a printer reads while it heats and levels are not the print"
 
 
 async def test_klipper_heater_targets_go_through_gcode_script() -> None:
@@ -833,20 +839,22 @@ BAMBU_CONFIG = {"host": "192.168.1.70", "serial": "01S00A", "access_code": "1234
 
 
 @pytest.mark.parametrize(
-    ("gcode_state", "expected"),
+    ("gcode_state", "print_error", "expected", "outcome"),
     [
-        ("RUNNING", DeviceStatus.PRINTING),
-        ("PREPARE", DeviceStatus.PRINTING),
-        ("PAUSE", DeviceStatus.PAUSED),
-        ("IDLE", DeviceStatus.IDLE),
-        ("FINISH", DeviceStatus.IDLE),
-        ("FAILED", DeviceStatus.IDLE),
-        ("", DeviceStatus.UNKNOWN),
+        ("RUNNING", 0, DeviceStatus.PRINTING, None),
+        ("PREPARE", 0, DeviceStatus.PRINTING, None),
+        ("PAUSE", 0, DeviceStatus.PAUSED, None),
+        ("IDLE", 0, DeviceStatus.IDLE, None),
+        ("FINISH", 0, DeviceStatus.IDLE, PrintOutcome.FINISHED),
+        ("FAILED", 0x0300400C, DeviceStatus.IDLE, PrintOutcome.CANCELLED),
+        ("FAILED", 0x07008011, DeviceStatus.IDLE, None),
+        ("", 0, DeviceStatus.UNKNOWN, None),
     ],
 )
-async def test_bambu_normalises_states(monkeypatch, gcode_state: str, expected: DeviceStatus) -> None:
+async def test_bambu_normalises_states(monkeypatch, gcode_state: str, print_error: int, expected: DeviceStatus, outcome: PrintOutcome | None) -> None:
     report = {
         "gcode_state": gcode_state,
+        "print_error": print_error,
         "mc_percent": 42,
         "subtask_name": "z.3mf",
         "mc_remaining_time": 75,
@@ -857,7 +865,7 @@ async def test_bambu_normalises_states(monkeypatch, gcode_state: str, expected: 
     }
     monkeypatch.setattr(INTEGRATIONS["bambu"], "_pull_report", lambda config: report)
     state = await INTEGRATIONS["bambu"].fetch_state(None, BAMBU_CONFIG)
-    assert state.status is expected
+    assert state.status is expected and state.outcome is outcome
     assert state.progress == 42.0
     assert state.job == "z.3mf"
     assert state.remaining_s == 75 * 60, "the report counts minutes"
@@ -1407,6 +1415,7 @@ async def test_creality_holds_one_connection_and_merges_what_changed(creality_pr
         "remaining_s": 1800,
         "nozzle": {"actual": 219.6, "target": 220.0},
         "bed": {"actual": 60.1, "target": 60.0},
+        "outcome": None,
     }
     await creality_printer.push({"printProgress": 50})
     await creality_heard(creality_adapter, lambda report: report["printProgress"] == 50)
@@ -1419,23 +1428,24 @@ async def test_creality_holds_one_connection_and_merges_what_changed(creality_pr
 
 
 @pytest.mark.parametrize(
-    ("code", "expected"),
+    ("code", "expected", "outcome"),
     [
-        (0, DeviceStatus.IDLE),
-        (1, DeviceStatus.PRINTING),
-        (2, DeviceStatus.IDLE),
-        (3, DeviceStatus.IDLE),
-        (4, DeviceStatus.IDLE),
-        (5, DeviceStatus.PAUSED),
-        (6, DeviceStatus.UNKNOWN),
-        (7, DeviceStatus.UNKNOWN),
-        (8, DeviceStatus.UNKNOWN),
-        (9, DeviceStatus.UNKNOWN),
+        (0, DeviceStatus.IDLE, None),
+        (1, DeviceStatus.PRINTING, None),
+        (2, DeviceStatus.IDLE, PrintOutcome.FINISHED),
+        (3, DeviceStatus.IDLE, PrintOutcome.ERROR),
+        (4, DeviceStatus.IDLE, PrintOutcome.CANCELLED),
+        (5, DeviceStatus.PAUSED, None),
+        (6, DeviceStatus.UNKNOWN, None),
+        (7, DeviceStatus.UNKNOWN, None),
+        (8, DeviceStatus.UNKNOWN, None),
+        (9, DeviceStatus.UNKNOWN, None),
     ],
 )
-async def test_creality_normalises_creality_prints_state_codes(creality_printer, creality_adapter, code: int, expected: DeviceStatus) -> None:
+async def test_creality_normalises_creality_prints_state_codes(creality_printer, creality_adapter, code: int, expected: DeviceStatus, outcome: PrintOutcome | None) -> None:
     creality_printer.report["state"] = code
-    assert (await creality_adapter.fetch_state(None, CREALITY_CONFIG)).status is expected
+    state = await creality_adapter.fetch_state(None, CREALITY_CONFIG)
+    assert state.status is expected and state.outcome is outcome
 
 
 async def test_creality_skips_what_is_not_state_and_answers_the_heartbeat(creality_printer, creality_adapter) -> None:
@@ -1574,6 +1584,223 @@ async def test_creality_exposes_the_mjpeg_camera_only_where_its_snapshot_answers
     assert asked == [("http://10.0.0.7:8080/?action=snapshot", {"binary": True, "timeout": creality._CONNECT_TIMEOUT_S})]
 
 
+FLASHFORGE_CONFIG = {"host": "10.0.0.8", "serial_number": "SNADVA5M00001", "check_code": "3f9a0c1e"}
+FLASHFORGE_CREDENTIALS = {"serialNumber": "SNADVA5M00001", "checkCode": "3f9a0c1e"}
+FLASHFORGE_DETAIL = {
+    "status": "printing",
+    "printProgress": 0.45,
+    "estimatedTime": 1799.6,
+    "printFileName": "Benchy.gcode",
+    "rightTemp": 209.6,
+    "rightTargetTemp": 210,
+    "platTemp": 58.2,
+    "platTargetTemp": 60,
+    "cameraStreamUrl": "",
+}
+
+
+class FakeFlashForgePrinter(RecordingHttp):
+    """A stock-firmware printer's HTTP API, which answers /detail with its state and steps through what a command leads to, one state per read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.detail = dict(FLASHFORGE_DETAIL)
+        self.ahead: list[dict[str, Any]] = []
+        self.takes_commands = True
+
+    async def __call__(self, method, url, *, headers=None, json=None, data=None, timeout=10.0):
+        await super().__call__(method, url, headers=headers, json=json, data=data, timeout=timeout)
+        if url.endswith("/control"):
+            if self.takes_commands:
+                self.ahead = self._changes(json["payload"])
+            return 200, {"code": 0, "message": "Success"}
+        if self.ahead:
+            self.detail.update(self.ahead.pop(0))
+        return 200, {"code": 0, "message": "Success", "detail": dict(self.detail)}
+
+    @property
+    def sent(self) -> list[dict[str, Any]]:
+        controls = [call for call in self.calls if call["url"] == "http://10.0.0.8:8898/control"]
+        assert all((call["method"], call["json"]) == ("POST", {**FLASHFORGE_CREDENTIALS, "payload": call["json"]["payload"]}) for call in controls)
+        return [call["json"]["payload"] for call in controls]
+
+    def _changes(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        args = payload["args"]
+        if payload["cmd"] == "jobCtl_cmd":
+            steps = {"pause": ("pausing", "pause"), "continue": ("heating", "printing"), "cancel": ("canceling", "ready")}[args["action"]]
+            return [{"status": status} for status in steps]
+        return [{key: 0 if args[arg] == -100 else args[arg] for arg, key in (("rightNozzle", "rightTargetTemp"), ("platform", "platTargetTemp")) if arg in args}]
+
+
+@pytest.fixture
+def flashforge_printer(monkeypatch) -> FakeFlashForgePrinter:
+    monkeypatch.setattr(flashforge, "_POLL_S", 0.0)
+    return FakeFlashForgePrinter()
+
+
+@pytest.mark.parametrize(
+    ("status", "expected", "outcome"),
+    [
+        ("ready", DeviceStatus.IDLE, None),
+        ("completed", DeviceStatus.IDLE, PrintOutcome.FINISHED),
+        ("cancel", DeviceStatus.IDLE, PrintOutcome.CANCELLED),
+        ("printing", DeviceStatus.PRINTING, None),
+        ("pause", DeviceStatus.PAUSED, None),
+        ("error", DeviceStatus.ERROR, PrintOutcome.ERROR),
+        ("heating", DeviceStatus.UNKNOWN, None),
+        ("pausing", DeviceStatus.UNKNOWN, None),
+        ("canceling", DeviceStatus.UNKNOWN, None),
+        ("busy", DeviceStatus.UNKNOWN, None),
+    ],
+)
+async def test_flashforge_normalises_the_printers_status(status: str, expected: DeviceStatus, outcome: PrintOutcome | None) -> None:
+    http = RecordingHttp(body={"code": 0, "message": "Success", "detail": {**FLASHFORGE_DETAIL, "status": status}})
+    state = await INTEGRATIONS["flashforge"].fetch_state(http, FLASHFORGE_CONFIG)
+    assert (state.status, state.outcome) == (expected, outcome)
+    assert state.remaining_s == (1800 if expected in (DeviceStatus.PRINTING, DeviceStatus.PAUSED) else None), "the printer leaves its last estimate standing"
+    public = state.public()
+    assert (public["progress"], public["job"], public["nozzle"], public["bed"]) == (45.0, "Benchy.gcode", {"actual": 209.6, "target": 210.0}, {"actual": 58.2, "target": 60.0})
+    assert (http.last["method"], http.last["url"], http.last["json"]) == ("POST", "http://10.0.0.8:8898/detail", FLASHFORGE_CREDENTIALS)
+
+
+async def test_flashforge_without_a_job_or_heaters_reports_none() -> None:
+    blank = {"status": "printing", "printProgress": None, "estimatedTime": None, "printFileName": "", "rightTemp": None, "platTemp": None}
+    state = await INTEGRATIONS["flashforge"].fetch_state(RecordingHttp(body={"code": 0, "detail": blank}), FLASHFORGE_CONFIG)
+    assert state.public() == {"status": "printing", "progress": 0.0, "job": None, "remaining_s": None, "nozzle": None, "bed": None, "outcome": None}
+    overdue = await INTEGRATIONS["flashforge"].fetch_state(RecordingHttp(body={"code": 0, "detail": {**FLASHFORGE_DETAIL, "estimatedTime": -2.4}}), FLASHFORGE_CONFIG)
+    assert overdue.remaining_s == 0
+
+
+@pytest.mark.parametrize(
+    ("answer", "error", "said"),
+    [
+        ((200, {"code": -2, "message": "Lan mode error"}), RuntimeError, "Turn on LAN-only mode on the FlashForge printer"),
+        ((200, {"code": 1, "message": "SN is different"}), PermissionError, "refused the serial number or check code: SN is different"),
+        ((200, {"code": 1, "message": "Access code is different"}), PermissionError, "refused the serial number or check code: Access code is different"),
+        ((200, {"code": -1, "message": "Parameters is error"}), RuntimeError, "refused its state: Parameters is error"),
+        ((200, {"code": "0", "detail": FLASHFORGE_DETAIL}), RuntimeError, "did not answer its state like its API: HTTP 200"),
+        ((200, {"code": False, "detail": FLASHFORGE_DETAIL}), RuntimeError, "did not answer its state like its API: HTTP 200"),
+        ((200, {"code": 0, "message": "Success"}), RuntimeError, "did not answer its state like its API: HTTP 200"),
+        ((503, "unavailable"), RuntimeError, "rejected its state: HTTP 503"),
+        (SIGN_IN_PAGE, RuntimeError, "did not answer its state like its API: HTTP 200"),
+    ],
+)
+async def test_flashforge_that_refuses_or_answers_badly_says_why(answer: tuple[int, Any], error: type[Exception], said: str) -> None:
+    with pytest.raises(error, match=said):
+        await INTEGRATIONS["flashforge"].fetch_state(RecordingHttp(*answer), FLASHFORGE_CONFIG)
+
+
+@pytest.mark.parametrize(
+    ("action", "before", "sent", "shown"),
+    [
+        (DeviceAction.PAUSE, "printing", "pause", "pausing"),
+        (DeviceAction.RESUME, "pause", "continue", "heating"),
+        (DeviceAction.CANCEL, "printing", "cancel", "canceling"),
+        (DeviceAction.CANCEL, "canceling", "cancel", "ready"),
+    ],
+)
+async def test_flashforge_action_waits_for_the_printer_to_take_it(flashforge_printer, action: DeviceAction, before: str, sent: str, shown: str) -> None:
+    flashforge_printer.detail["status"] = before
+    await INTEGRATIONS["flashforge"].send(flashforge_printer, FLASHFORGE_CONFIG, action)
+    assert flashforge_printer.sent == [{"cmd": "jobCtl_cmd", "args": {"jobID": "", "action": sent}}]
+    assert flashforge_printer.detail["status"] == shown, "a cancel sent while a pause shows canceling waits for the print to end"
+    assert all(call["json"].items() >= FLASHFORGE_CREDENTIALS.items() for call in flashforge_printer.calls)
+
+
+async def test_flashforge_action_already_taken_or_with_no_print_sends_nothing(flashforge_printer) -> None:
+    for status, action in (("pause", DeviceAction.PAUSE), ("printing", DeviceAction.RESUME), ("completed", DeviceAction.CANCEL)):
+        flashforge_printer.detail["status"] = status
+        await INTEGRATIONS["flashforge"].send(flashforge_printer, FLASHFORGE_CONFIG, action)
+    flashforge_printer.detail["status"] = "ready"
+    for action in (DeviceAction.PAUSE, DeviceAction.RESUME):
+        with pytest.raises(RuntimeError, match=f"no print to {action.value}"):
+            await INTEGRATIONS["flashforge"].send(flashforge_printer, FLASHFORGE_CONFIG, action)
+    assert flashforge_printer.sent == []
+
+
+async def test_flashforge_heater_targets_are_sent_in_whole_degrees(flashforge_printer) -> None:
+    await INTEGRATIONS["flashforge"].heat(flashforge_printer, FLASHFORGE_CONFIG, "nozzle", 215.4)
+    await INTEGRATIONS["flashforge"].heat(flashforge_printer, FLASHFORGE_CONFIG, "bed", 0.0)
+    await INTEGRATIONS["flashforge"].heat(flashforge_printer, FLASHFORGE_CONFIG, "nozzle", 215.0)
+    assert flashforge_printer.sent == [
+        {"cmd": "temperatureCtl_cmd", "args": {"rightNozzle": 215}},
+        {"cmd": "temperatureCtl_cmd", "args": {"platform": -100}},
+    ]
+    state = await INTEGRATIONS["flashforge"].fetch_state(flashforge_printer, FLASHFORGE_CONFIG)
+    assert (state.nozzle.target, state.bed.target) == (215.0, 0.0)
+
+
+async def test_flashforge_command_the_printer_does_not_take_raises(flashforge_printer, monkeypatch) -> None:
+    flashforge_printer.takes_commands = False
+    monkeypatch.setattr(flashforge, "_COMMAND_TIMEOUT_S", 0.05)
+    with pytest.raises(RuntimeError, match="did not take the pause within 0.05 s"):
+        await INTEGRATIONS["flashforge"].send(flashforge_printer, FLASHFORGE_CONFIG, DeviceAction.PAUSE)
+    with pytest.raises(RuntimeError, match="did not take the nozzle target of 215 °C within 0.05 s"):
+        await INTEGRATIONS["flashforge"].heat(flashforge_printer, FLASHFORGE_CONFIG, "nozzle", 215.0)
+
+
+async def test_flashforge_canceling_on_the_way_to_a_pause_is_not_a_cancel(flashforge_printer, monkeypatch) -> None:
+    flashforge_printer.takes_commands = False
+    flashforge_printer.ahead = [{"status": "pausing"}, {"status": "canceling"}, {"status": "pause"}]
+    monkeypatch.setattr(flashforge, "_COMMAND_TIMEOUT_S", 0.05)
+    with pytest.raises(RuntimeError, match="did not take the cancel within 0.05 s"):
+        await INTEGRATIONS["flashforge"].send(flashforge_printer, FLASHFORGE_CONFIG, DeviceAction.CANCEL)
+    assert flashforge_printer.sent == [{"cmd": "jobCtl_cmd", "args": {"jobID": "", "action": "cancel"}}]
+
+
+@pytest.mark.parametrize(
+    ("stream", "cameras"),
+    [
+        ("", []),
+        ("http://10.0.0.8:8080/?action=stream", [{"key": "camera", "name": "FlashForge camera", "source": {"kind": "url", "url": "http://10.0.0.8:8080/?action=stream"}}]),
+        ("http://127.0.0.1:8080/?action=stream", [{"key": "camera", "name": "FlashForge camera", "source": {"kind": "url", "url": "http://10.0.0.8:8080/?action=stream"}}]),
+    ],
+)
+async def test_flashforge_exposes_the_camera_the_printer_reports(stream: str, cameras: list[dict[str, Any]]) -> None:
+    http = RecordingHttp(body={"code": 0, "detail": {**FLASHFORGE_DETAIL, "cameraStreamUrl": stream}})
+    assert await INTEGRATIONS["flashforge"].cameras(http, FLASHFORGE_CONFIG) == cameras
+
+
+async def test_flashforge_uploads_with_its_credentials_and_print_options_as_headers() -> None:
+    http = RecordingHttp(body={"code": 0, "message": "Success"})
+    await INTEGRATIONS["flashforge"].print_file(http, FLASHFORGE_CONFIG, "benchy.gcode", b"G28\nG1 X10\n")
+    call = http.last
+    assert (call["method"], call["url"], call["json"]) == ("POST", "http://10.0.0.8:8898/uploadGcode", None)
+    assert call["headers"]["Content-Type"].startswith("multipart/form-data")
+    assert {key: value for key, value in call["headers"].items() if not key.startswith("Content-")} == {
+        **FLASHFORGE_CREDENTIALS,
+        "fileSize": "11",
+        "printNow": "true",
+        "levelingBeforePrint": "false",
+        "flowCalibration": "false",
+        "firstLayerInspection": "false",
+        "timeLapseVideo": "false",
+        "useMatlStation": "false",
+        "gcodeToolCnt": "0",
+        "materialMappings": "W10=",
+    }
+    assert b'name="gcodeFile"; filename="benchy.gcode"\r\nContent-Type: application/octet-stream\r\n\r\nG28\nG1 X10\n' in call["data"]
+
+
+@pytest.mark.parametrize(
+    ("reply", "error", "said"),
+    [
+        ({"code": 2, "message": "Printer is Busy."}, RuntimeError, "refused benchy.gcode: Printer is Busy."),
+        ({"code": 1, "message": "Access code is different"}, PermissionError, "refused the serial number or check code"),
+    ],
+)
+async def test_flashforge_refused_upload_says_why(reply: dict[str, Any], error: type[Exception], said: str) -> None:
+    with pytest.raises(error, match=said):
+        await INTEGRATIONS["flashforge"].print_file(RecordingHttp(body=reply), FLASHFORGE_CONFIG, "benchy.gcode", b"G28\n")
+
+
+async def test_flashforge_credentials_pasted_with_whitespace_are_sent_without_it() -> None:
+    http = RecordingHttp(body={"code": 0, "detail": FLASHFORGE_DETAIL})
+    adapter = INTEGRATIONS["flashforge"]
+    await adapter.fetch_state(http, adapter.declared({"host": " 10.0.0.8\n", "serial_number": "SNADVA5M00001 ", "check_code": "3f9a0c1e\n"}))
+    assert (http.last["url"], http.last["json"]) == ("http://10.0.0.8:8898/detail", FLASHFORGE_CREDENTIALS)
+
+
 ELEGOO_CENTAURI_CONFIG = {"family": "centauri", "host": "192.168.1.90", "access_code": "Ab3dEf"}
 ELEGOO_MOONRAKER_CONFIG = {"family": "moonraker", "host": "192.168.1.91", "api_key": "secret"}
 
@@ -1644,22 +1871,23 @@ async def test_elegoo_centauri_past_its_estimate_has_no_negative_time_left(monke
 
 
 @pytest.mark.parametrize(
-    ("print_status", "expected"),
+    ("print_status", "expected", "outcome"),
     [
-        (13, DeviceStatus.PRINTING),
-        (27, DeviceStatus.PRINTING),
-        (6, DeviceStatus.PAUSED),
-        (0, DeviceStatus.IDLE),
-        (9, DeviceStatus.IDLE),
-        (14, DeviceStatus.ERROR),
-        (99, DeviceStatus.UNKNOWN),
+        (13, DeviceStatus.PRINTING, None),
+        (27, DeviceStatus.PRINTING, None),
+        (6, DeviceStatus.PAUSED, None),
+        (0, DeviceStatus.IDLE, None),
+        (8, DeviceStatus.IDLE, PrintOutcome.CANCELLED),
+        (9, DeviceStatus.IDLE, PrintOutcome.FINISHED),
+        (14, DeviceStatus.ERROR, PrintOutcome.ERROR),
+        (99, DeviceStatus.UNKNOWN, None),
     ],
 )
-async def test_elegoo_centauri_normalises_states(monkeypatch, print_status: int, expected: DeviceStatus) -> None:
+async def test_elegoo_centauri_normalises_states(monkeypatch, print_status: int, expected: DeviceStatus, outcome: PrintOutcome | None) -> None:
     client = FakeCentauri(print_status)
     monkeypatch.setattr(INTEGRATIONS["elegoo"], "_connect_centauri", _fake_centauri(client))
     state = await INTEGRATIONS["elegoo"].fetch_state(None, ELEGOO_CENTAURI_CONFIG)
-    assert state.status is expected
+    assert state.status is expected and state.outcome is outcome
     assert state.progress == 42.0
     assert state.job == "boat.gcode"
     assert state.remaining_s == 900
@@ -1951,7 +2179,7 @@ async def test_elegoo_moonraker_reuses_klipper_protocol() -> None:
     body = {
         "result": {
             "status": {
-                "print_stats": {"state": "printing", "filename": "part.gcode"},
+                "print_stats": {"state": "printing", "filename": "part.gcode", "print_duration": 60.0},
                 "virtual_sdcard": {"progress": 0.5},
             }
         }
@@ -1995,21 +2223,21 @@ def _prusa_read(job: Any, status: Any = PRUSA_STATUS):
 
 
 @pytest.mark.parametrize(
-    ("job_state", "expected"),
+    ("job_state", "expected", "outcome"),
     [
-        ("PRINTING", DeviceStatus.PRINTING),
-        ("PAUSED", DeviceStatus.PAUSED),
-        ("FINISHED", DeviceStatus.IDLE),
-        ("STOPPED", DeviceStatus.IDLE),
-        ("ERROR", DeviceStatus.ERROR),
-        ("", DeviceStatus.UNKNOWN),
+        ("PRINTING", DeviceStatus.PRINTING, None),
+        ("PAUSED", DeviceStatus.PAUSED, None),
+        ("FINISHED", DeviceStatus.IDLE, PrintOutcome.FINISHED),
+        ("STOPPED", DeviceStatus.IDLE, PrintOutcome.CANCELLED),
+        ("ERROR", DeviceStatus.ERROR, PrintOutcome.ERROR),
+        ("", DeviceStatus.UNKNOWN, None),
     ],
 )
-async def test_prusa_normalises_job_states(monkeypatch, job_state: str, expected: DeviceStatus) -> None:
+async def test_prusa_normalises_job_states(monkeypatch, job_state: str, expected: DeviceStatus, outcome: PrintOutcome | None) -> None:
     job = {"id": 3, "state": job_state, "progress": 42, "time_remaining": 1800, "file": {"display_name": "boat.gcode", "name": "BOAT~1.GCO"}}
     monkeypatch.setattr(INTEGRATIONS["prusa"], "_read", _prusa_read(job))
     state = await INTEGRATIONS["prusa"].fetch_state(None, PRUSA_CONFIG)
-    assert state.status is expected
+    assert state.status is expected and state.outcome is outcome
     assert state.progress == 42.0
     assert state.job == "boat.gcode"
     assert state.remaining_s == 1800
@@ -2251,6 +2479,7 @@ def test_print_formats_and_heater_control_travel_with_adapter_meta() -> None:
         "elegoo": (["gcode"], True),
         "ultimaker": (["gcode"], False),
         "creality": (["gcode"], True),
+        "flashforge": (["gcode"], True),
     }
 
 
@@ -2269,7 +2498,7 @@ async def test_an_adapter_without_uploads_says_so() -> None:
         await Bare().print_file(None, {}, "x.gcode", b"")
     with pytest.raises(RuntimeError, match="cannot set heater targets"):
         await Bare().heat(None, {}, "nozzle", 200.0)
-    assert DeviceState(DeviceStatus.IDLE).public() == {"status": "idle", "progress": 0.0, "job": None, "remaining_s": None, "nozzle": None, "bed": None}
+    assert DeviceState(DeviceStatus.IDLE).public() == {"status": "idle", "progress": 0.0, "job": None, "remaining_s": None, "nozzle": None, "bed": None, "outcome": None}
 
 
 async def test_octoprint_uploads_selected_and_printing() -> None:

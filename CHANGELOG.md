@@ -7,6 +7,35 @@ release notes.
 The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-04
+
+### Added
+
+- The desktop app installs its own updates, downloading each release in the background and asking before it restarts. If you don't answer it installs once no monitor is watching a print. It's on for new installs, and you can turn it on under Settings, in Updates. This is the last release you need to download by hand.
+- Each monitor's Control tab can start and stop detection by hand, in place of Watch this monitor in the Configure tab. With a printer linked, an Auto-detect switch beside it starts detection when the printer starts printing and stops it when the print ends, and a stop by hand lasts until the print ends. API and MCP tokens with the control scope can start and stop it too.
+- Monitors can pause their printer when the camera has been offline or frozen for longer than the fault grace period, switched on in the monitor's Tune tab.
+- Prints kept for review keep every frame of the streak that set off an alert, and up to five spikes that scored over the alert threshold without setting one off. Flagging an alert on the review page flags the frames that built up to it too.
+- Frames sent for training note what was true when they were scored, such as the model, the alert settings and the printer's progress, along with how the print ended and whether a print PrintGuard paused was resumed. [docs/feedback.md](docs/feedback.md#whats-sent) lists all of it.
+- FlashForge's Adventurer 5M, 5M Pro and AD5X connect on stock firmware over their local HTTP API, so a defect pauses the print and you can preheat them and send them G-code. The integration is experimental.
+- The dashboard shows each release's highlights once after you update, and you can open them again under Settings, in Updates.
+- Picking a detection model shows how much of each kind of failure it flags, such as spaghetti and first-layer failures.
+- The printer state in the API and plugins has an `outcome` saying how the last print ended (finished, cancelled or error) where the printer says.
+- Frames sent for training go with up to two smaller frames from the recording about 15 and 60 seconds earlier, shown beside each frame on the review page, and the first frame carries the print's risk score every five seconds.
+
+### Changed
+
+- The Windows download is an installer that needs no admin rights, `PrintGuard-windows-x64-Setup.exe`. The portable zip is still on every release.
+- The Standard and Light detection model weights are now dual-licensed under `AGPL-3.0-only` and a commercial licence (see [models/LICENSE.md](models/LICENSE.md)), with an exception so self-hosted PrintGuard continues to bundle and run them under `GPL-2.0-only`. PrintGuard itself and the Legacy model remain under `GPL-2.0-only`.
+- Light has been retrained on the frames you've sent from your prints. It catches as many failed prints as Standard in my tests, 10 of 20 where it used to catch 5, with no false alarms on the 70 good prints. It's the same size and speed as before.
+- Light is the default model for new installs. If you're already set up your choice is kept, and you can switch any time under Settings, in Detection.
+- Regular frames and near misses wait until a linked printer reports it's past 0%, so the empty bed while it heats and levels isn't kept.
+- Klipper reads as 0% through a print until the first extrusion, where it used to count the start code and thumbnails.
+- In Home Assistant the Enabled switch is called Auto-detect and only shows on monitors with a printer, and every monitor has a Detection switch that starts and stops detection. An automation that flips Enabled on a monitor without a printer needs to use Detection.
+
+### Fixed
+
+- The Windows app no longer crashes at launch on ARM PCs, such as Snapdragon laptops and Windows VMs on Apple silicon Macs.
+
 ## [3.0.1] - 2026-11-23
 
 ### Changed

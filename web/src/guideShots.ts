@@ -8,5 +8,5 @@ export const SHOT_SIZES = {
   printers: [2000, 880],
   prints: [2000, 1904],
   standby: [510, 146],
-  tuning: [1488, 790],
+  tuning: [1488, 906],
 } as const;

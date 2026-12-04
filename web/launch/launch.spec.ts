@@ -1,9 +1,7 @@
 import { readFileSync } from "node:fs";
-import { chromium, expect, test as base, type Page } from "@playwright/test";
+import { chromium, expect, type Page } from "@playwright/test";
+import { hubAnswers, launch, VERSION } from "./hub.ts";
 
-export type LaunchOptions = { cameraUrl: string };
-
-const VERSION = readFileSync(new URL("../../pyproject.toml", import.meta.url), "utf8").match(/^version = "(.+)"$/m)![1];
 const APP_WINDOW = process.env.PRINTGUARD_CDP;
 const APP_LOG = process.env.PRINTGUARD_LOG;
 const HEALTHY_WATCH_MS = 5_000;
@@ -12,7 +10,6 @@ const FEEDS = [
   { camera: "Failing feed", monitor: "Failing print", path: "defect.mjpg" },
 ];
 
-const launch = base.extend<LaunchOptions>({ cameraUrl: ["", { option: true }] });
 const test = APP_WINDOW
   ? launch.extend({
       page: async ({}, use) => {
@@ -35,10 +32,7 @@ async function risk(page: Page, monitor: string) {
 test.describe.configure({ mode: "serial" });
 
 test("the hub starts and reports this version", async ({ request }) => {
-  await expect(async () => {
-    const health = await request.get("/api/health");
-    expect(await health.json()).toEqual({ ok: true, version: VERSION });
-  }).toPass({ timeout: 120_000 });
+  await hubAnswers(request, VERSION);
 });
 
 test("the app window loads the dashboard", async () => {

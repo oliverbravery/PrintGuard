@@ -22,12 +22,12 @@ The detection models are my own. PrintGuard 3.0 ships with three options, and Se
 
 | | Standard | Light | Legacy | Spaghetti Detective |
 |---|---|---|---|---|
-| Failed prints caught | 10 of 20 | 5 of 20 | 1 of 20 | 3 of 20 |
-| Good prints alarmed | 1 of 70 | 1 of 70 | 1 of 70 | 0 of 70 |
+| Failed prints caught | 10 of 20 | 10 of 20 | 1 of 20 | 3 of 20 |
+| Good prints alarmed | 1 of 70 | 0 of 70 | 1 of 70 | 0 of 70 |
 | Size | 12.9 MB | 9.5 MB | 4.8 MB | 193 MB |
-| One CPU thread, M1 Max | 28.7 ms | 11.2 ms | 5.3 ms | 360 ms |
+| One CPU thread, M1 Max | 28.7 ms | 10.8 ms | 5.3 ms | 360 ms |
 
-**Standard** is the default and the best all-rounder, **Light** is there if you are running on a slower machine or watching several cameras at once, and **Legacy** keeps the original ShuffleNetV2 model from my [university dissertation](https://github.com/oliverbravery/Edge-FDM-Fault-Detection/blob/main/dissertation.pdf) ([Edge-FDM-Fault-Detection](https://github.com/oliverbravery/Edge-FDM-Fault-Detection)) available if you want it. Full details on how Standard and Light were trained and evaluated are in [this blog post](https://oliverbravery.uk/blog/rebuilding-printguards-brain).
+**Light** is the default and catches as many failed prints as Standard at 2.5x the speed, **Standard** is the most accurate frame by frame if your hardware has room for it, and **Legacy** keeps the original ShuffleNetV2 model from my [university dissertation](https://github.com/oliverbravery/Edge-FDM-Fault-Detection/blob/main/dissertation.pdf) ([Edge-FDM-Fault-Detection](https://github.com/oliverbravery/Edge-FDM-Fault-Detection)) available if you want it. Full details on how Standard and Light were trained and evaluated are in [this blog post](https://oliverbravery.uk/blog/rebuilding-printguards-brain).
 
 ![PrintGuard dashboard: three cameras at a glance, one print mid-failure and auto-paused](docs/assets/dashboard.png)
 
@@ -36,7 +36,7 @@ The detection models are my own. PrintGuard 3.0 ships with three options, and Se
 | | |
 |---|---|
 | Detect | Runs locally on your CPU, GPU or NPU and shares one model fairly across as many cameras as your hardware can keep up with. Automatically goes on standby when a linked printer is idle |
-| Act | Pauses or cancels failing prints through OctoPrint, Klipper, Creality, Elegoo, Prusa, Bambu Lab or Ultimaker |
+| Act | Pauses or cancels failing prints through OctoPrint, Klipper, Creality, Elegoo, FlashForge, Prusa, Bambu Lab or Ultimaker |
 | Alert | Sends snapshot alerts over ntfy, Pushover, Telegram, Discord or desktop notifications, and warns you if a camera drops out, a feed freezes or a printer stops responding |
 | Control | Shows live temperatures and print progress, lets you preheat with a single click, and gives you a print library with a 3D toolpath viewer to start jobs on idle printers |
 | Tune | Gives every monitor its own alert threshold, consecutive frame count and cooldown, backed by risk score history and alert snapshots so you can dial it in properly |
@@ -56,14 +56,14 @@ If you want to run PrintGuard on the computer next to your printer without touch
 
 [![Download for macOS](https://img.shields.io/badge/Download-macOS-000000?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/oliverbravery/PrintGuard/releases/latest/download/PrintGuard-macos-arm64.dmg)
 &nbsp;
-[![Download for Windows](https://img.shields.io/badge/Download-Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/oliverbravery/PrintGuard/releases/latest/download/PrintGuard-windows-x64.zip)
+[![Download for Windows](https://img.shields.io/badge/Download-Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/oliverbravery/PrintGuard/releases/latest/download/PrintGuard-windows-x64-Setup.exe)
 
 </div>
 
-Turn on **Start at login** from the tray menu and you can leave it running in the background.
+Turn on **Start at login** from the tray menu and you can leave it running in the background. The app keeps itself up to date. It asks before restarting to install a release, and if you don't answer it waits until no monitor is watching a print.
 
 > [!NOTE]
-> The macOS app is signed and notarised. The Windows build is unsigned for now, so Windows SmartScreen will warn you on first launch: click **More info** and then **Run anyway**. On Linux, use the [Docker hub](#docker-for-an-always-on-server-or-nas) instead.
+> The macOS app is signed and notarised. The Windows installer and app are unsigned for now, so Windows SmartScreen will warn you on first launch: click **More info** and then **Run anyway**. A portable `PrintGuard-windows-x64.zip` is on every [release](https://github.com/oliverbravery/PrintGuard/releases/latest) if you'd rather not install it. On Linux, use the [Docker hub](#docker-for-an-always-on-server-or-nas) instead.
 
 ### Docker for an always-on server or NAS
 
@@ -105,11 +105,11 @@ Add your printer once and link it to a monitor. If your printer server exposes a
 
 | | Supported |
 |---|---|
-| Print services | OctoPrint, Klipper (Moonraker), Creality, Elegoo, Prusa (PrusaLink), Bambu Lab, Ultimaker |
+| Print services | OctoPrint, Klipper (Moonraker), Creality, Elegoo, FlashForge, Prusa (PrusaLink), Bambu Lab, Ultimaker |
 | Cameras | Printer webcams, USB webcams plugged into the hub, RTSP, RTMP, HTTP/MJPEG, WHEP and your phone or laptop camera |
 | Alerts | ntfy, Pushover, Telegram, Discord and native desktop notifications (in the desktop app) |
 
-Creality, Bambu Lab, Elegoo, Prusa and Ultimaker printers all talk to PrintGuard over their local network APIs, never through vendor clouds. See [docs/printers.md](docs/printers.md) for printer setup, [docs/cameras.md](docs/cameras.md) for camera sources and [docs/notifications.md](docs/notifications.md) for alert channels.
+Creality, Bambu Lab, Elegoo, FlashForge, Prusa and Ultimaker printers all talk to PrintGuard over their local network APIs, never through vendor clouds. See [docs/printers.md](docs/printers.md) for printer setup, [docs/cameras.md](docs/cameras.md) for camera sources and [docs/notifications.md](docs/notifications.md) for alert channels.
 
 ## Tune every monitor
 
@@ -127,11 +127,11 @@ Drop sliced files onto the **Prints** page and PrintGuard draws the toolpath rig
 
 ![A sliced vase in the 3D viewer with a layer slider, its print time, filament and temperatures](docs/assets/print-viewer.png)
 
-Tag a file with the printers it was sliced for so you can't accidentally send it to the wrong machine, and PrintGuard will only let you start a print when the printer is idle (showing you the bed camera first so you can check the plate is clear). OctoPrint, Klipper, Creality, Elegoo and Ultimaker accept `.gcode`, PrusaLink also accepts `.bgcode` and Bambu Lab accepts sliced `.3mf` files. See [docs/printers.md](docs/printers.md#sending-prints) for the details.
+Tag a file with the printers it was sliced for so you can't accidentally send it to the wrong machine, and PrintGuard will only let you start a print when the printer is idle (showing you the bed camera first so you can check the plate is clear). OctoPrint, Klipper, Creality, Elegoo, FlashForge and Ultimaker accept `.gcode`, PrusaLink also accepts `.bgcode` and Bambu Lab accepts sliced `.3mf` files. See [docs/printers.md](docs/printers.md#sending-prints) for the details.
 
 ## Home Assistant
 
-Point PrintGuard at your MQTT broker under **Settings** -> **Home Assistant** and every monitor shows up automatically via MQTT discovery, complete with a defect binary sensor, live risk score, latest snapshot and an **Enabled** toggle. If a printer is linked, you also get its status, print progress, temperatures and **Pause**, **Resume** and **Cancel** buttons. Control goes both ways, so your Home Assistant automations can drive PrintGuard directly. [docs/api.md](docs/api.md#home-assistant) lists every entity.
+Point PrintGuard at your MQTT broker under **Settings** -> **Home Assistant** and every monitor shows up automatically via MQTT discovery, complete with a defect binary sensor, live risk score, latest snapshot and a **Detection** switch. If a printer is linked, you also get an **Auto-detect** switch, its status, print progress, temperatures and **Pause**, **Resume** and **Cancel** buttons. Control goes both ways, so your Home Assistant automations can drive PrintGuard directly. [docs/api.md](docs/api.md#home-assistant) lists every entity.
 
 ## MCP and the REST API
 
@@ -220,10 +220,21 @@ If you hit a bug, click the bug icon in the top bar to send me an anonymous repo
 
 If you want to run PrintGuard from source, run the test suite or add a new printer integration or notification channel, check out [CONTRIBUTING.md](CONTRIBUTING.md). Issues, bug reports and pull requests are always welcome.
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). The Windows installer and app are built from this repository by the [release workflow](.github/workflows/release.yml), and I approve every signing request by hand.
+
+- Committers and reviewers: [Oliver Bravery](https://github.com/oliverbravery)
+- Approvers: [Oliver Bravery](https://github.com/oliverbravery)
+
+PrintGuard checks GitHub for a new release once a day, and the desktop app downloads it, which you can turn off under Settings, in Updates. Nothing else leaves your network unless you set up alerts or MQTT, send a bug report or share frames for training.
+
 ## Sponsor
 
 PrintGuard is free, open source under GPL-2.0 and will never lock features behind a paywall. If it has saved a few of your prints and you'd like to support it, [GitHub Sponsors](https://github.com/sponsors/oliverbravery) helps cover the hosting costs and the hardware I buy to test integrations on. One-off and monthly contributions are both hugely appreciated.
 
 ## Licence
 
-[GPL-2.0-only](LICENSE.md).
+PrintGuard and the Legacy model are licensed under [GPL-2.0-only](LICENSE.md).
+
+The **Standard** and **Light** detection model weights under `models/` are separately dual-licensed under `AGPL-3.0-only` and a commercial licence: see [models/LICENSE.md](models/LICENSE.md). Self-hosted PrintGuard is explicitly permitted to bundle and run them under `GPL-2.0-only`, and open-source `AGPL-3.0-only` projects may use them directly with attribution. Closed-source products, proprietary firmware and hosted third-party services require a commercial licence.

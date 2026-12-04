@@ -62,16 +62,29 @@ PrintGuard 3.0 bundles three detection models. You pick one during the first-run
 
 | Model | Architecture | Size | Latency | Failed prints caught | Good prints alarmed |
 |---|---|---|---|---|---|
-| **Standard** | ConvNeXt-Atto, distilled (default) | 12.9 MB | 28.7 ms | 10 of 20 | 1 of 70 |
-| **Light** | MobileNetV4-Conv-Small, distilled | 9.5 MB | 11.2 ms | 5 of 20 | 1 of 70 |
+| **Standard** | ConvNeXt-Atto, distilled | 12.9 MB | 28.7 ms | 10 of 20 | 1 of 70 |
+| **Light** | MobileNetV4-Conv-Small, distilled (default) | 9.5 MB | 10.8 ms | 10 of 20 | 0 of 70 |
 | **Legacy** | ShuffleNetV2 prototype network (used before 3.0.0) | 4.8 MB | 5.3 ms | 1 of 20 | 1 of 70 |
 | Obico, Dec 2025 | Obico's YOLOv2 Spaghetti Detective (for comparison) | 193 MB | 360 ms | 3 of 20 | 0 of 70 |
 
 These numbers come from 1,534 curated frames across 30 PrintGuard hubs that none of the models had seen during training, using PrintGuard's default alert rule (0.75 for 3 frames in a row). Because Obico's outputs aren't calibrated probabilities, its threshold was tuned on a separate validation set to match precision. Latency was measured on a single M1 Max CPU thread using ONNX Runtime 1.32, so expect higher milliseconds on a Pi and lower numbers with a GPU or NPU. For the full breakdown of how Standard and Light were curated, trained, distilled and benchmarked, see [this blog post](https://oliverbravery.uk/blog/rebuilding-printguards-brain).
 
+Each model is better at some failures than others. This is the share of each kind of failure's frames it flags at 0.75:
+
+| Model | Spaghetti (84 frames) | First layer (18 frames) | Detachment (8 frames) |
+|---|---|---|---|
+| **Standard** | 73% | 50% | 38% |
+| **Light** | 74% | 17% | 62% |
+| **Legacy** | 12% | 0% | 0% |
+| Obico, Dec 2025 | 23% | 0% | 0% |
+
+First-layer and detachment frames each come from 5 prints, so treat those columns as a rough guide. None of the models flag blobs yet.
+
 ![Detection in Settings, with the three models charted against Obico's](assets/settings-detection.png)
 
-All three models output a calibrated probability from 0 to 1 with 0.5 as the boundary, so your existing monitor thresholds behave consistently whichever one you pick. Switching models finishes any frames already in flight, loads the new weights and re-runs the startup benchmark. If your **Capacity** readout with Standard drops below what your cameras need, switch to **Light**.
+All three models output a calibrated probability from 0 to 1 with 0.5 as the boundary, so your existing monitor thresholds behave consistently whichever one you pick. Switching models finishes any frames already in flight, loads the new weights and re-runs the startup benchmark. **Standard** scores each frame more accurately at about 2.5x the cost, so switch to it if your **Capacity** readout has room to spare.
+
+The **Standard** and **Light** weights are dual-licensed under `AGPL-3.0-only` and a commercial licence (see [models/LICENSE.md](../models/LICENSE.md)), with an exception allowing self-hosted PrintGuard to bundle and run them under `GPL-2.0-only`. **Legacy** remains under PrintGuard's root `GPL-2.0-only` licence ([LICENSE.md](../LICENSE.md)).
 
 ## Model runtimes
 

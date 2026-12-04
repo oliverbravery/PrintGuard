@@ -131,6 +131,7 @@ class MonitorFields(_FiniteNumbers):
     notify: bool | None = None
     on_defect: Literal["none", "pause", "cancel"] | None = None
     cooldown_s: int | None = None
+    pause_on_camera_loss: bool | None = None
 
 
 class CameraSource(BaseModel):
@@ -173,6 +174,12 @@ class SettingsPatch(_FiniteNumbers):
 
 class ActionBody(BaseModel):
     action: Literal["pause", "resume", "cancel"]
+
+
+class DetectionBody(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    detecting: bool
 
 
 class HeatBody(_FiniteNumbers):
@@ -261,11 +268,14 @@ class MonitorOut(_ReadModel):
     camera_id: str | None = None
     printer_id: str | None = None
     enabled: bool | None = None
+    override: bool | None = None
     threshold: float | None = None
     consecutive: int | None = None
     notify: bool | None = None
     on_defect: Literal["none", "pause", "cancel"] | None = None
     cooldown_s: int | None = None
+    pause_on_camera_loss: bool | None = None
+    detecting: bool | None = None
     watching: bool | None = None
     result: MonitorResult | None = None
     alert: MonitorAlert | None = None
@@ -390,6 +400,13 @@ def build_api_app(auth: ApiAuth) -> FastAPI:
     async def update_monitor(monitor_id: str, body: MonitorFields, engine: Engine = Depends(get_engine)) -> dict[str, Any]:
         """Updates a monitor's bindings, thresholds or defect response."""
         await engine.request({"cmd": "monitor.update", "id": monitor_id, "patch": body.model_dump(exclude_none=True)})
+        return _find(public_state(engine)["monitors"], monitor_id, "monitor")
+
+    @api.post("/monitors/{monitor_id}/detection", operation_id="set_detection", tags=["control"], response_model=MonitorOut)
+    async def set_detection(monitor_id: str, body: DetectionBody, engine: Engine = Depends(get_engine)) -> dict[str, Any]:
+        """Starts or stops a monitor's detection by hand, held until its printer next starts or finishes a print."""
+        _find(public_state(engine)["monitors"], monitor_id, "monitor")
+        await engine.request({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": body.detecting}})
         return _find(public_state(engine)["monitors"], monitor_id, "monitor")
 
     @api.delete("/monitors/{monitor_id}", operation_id="remove_monitor", tags=["manage"], response_model=list[MonitorOut])

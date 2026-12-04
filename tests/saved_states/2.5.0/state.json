@@ -1,0 +1,202 @@
+{
+  "cameras": [
+    {
+      "id": "b618491a",
+      "name": "Nozzle",
+      "source": {
+        "kind": "url",
+        "url": "http://host.docker.internal:8090/healthy.mjpg"
+      },
+      "printer_id": null,
+      "declared": false,
+      "max_fps": 4.97872304433068,
+      "brightness": 1.1,
+      "contrast": 1.0,
+      "sharpness": 0.0,
+      "crop": null,
+      "rotation": 90
+    },
+    {
+      "id": "5e4ccb4b",
+      "name": "Bed",
+      "source": {
+        "kind": "url",
+        "url": "http://host.docker.internal:8090/defect.mjpg"
+      },
+      "printer_id": null,
+      "declared": false,
+      "max_fps": 4.970924490995831,
+      "brightness": 1.0,
+      "contrast": 1.0,
+      "sharpness": 0.0,
+      "crop": null,
+      "rotation": 0
+    }
+  ],
+  "printers": [
+    {
+      "id": "53bf07ea",
+      "name": "Workshop",
+      "provider": "octoprint",
+      "config": {
+        "base_url": "http://octoprint.invalid",
+        "api_key": "k"
+      }
+    }
+  ],
+  "prints": [
+    {
+      "id": "149f75fb",
+      "name": "upgrade",
+      "filename": "upgrade.gcode",
+      "ext": "gcode",
+      "size": 150,
+      "printer_ids": [],
+      "uploaded": 1796333705.527483,
+      "meta": {
+        "slicer": "PrusaSlicer 2.8.1",
+        "time_s": 60,
+        "filament_g": null,
+        "filament_mm": null,
+        "printer_model": null,
+        "nozzle": 215.0,
+        "bed": 60.0
+      },
+      "thumbnail": null
+    }
+  ],
+  "monitors": [
+    {
+      "id": "40371a8c",
+      "name": "Bed print",
+      "camera_id": "5e4ccb4b",
+      "printer_id": "",
+      "enabled": true,
+      "threshold": 0.05,
+      "consecutive": 3,
+      "notify": false,
+      "on_defect": "none",
+      "cooldown_s": 60
+    },
+    {
+      "id": "de965c3c",
+      "name": "Workshop print",
+      "camera_id": "b618491a",
+      "printer_id": "53bf07ea",
+      "enabled": true,
+      "threshold": 0.05,
+      "consecutive": 3,
+      "notify": false,
+      "on_defect": "none",
+      "cooldown_s": 60
+    }
+  ],
+  "settings": {
+    "notifiers": {
+      "ntfy": {
+        "url": "https://ntfy.invalid/printguard",
+        "token": "t"
+      }
+    },
+    "update_check": false,
+    "mqtt": {
+      "host": "broker.invalid",
+      "password": "p"
+    },
+    "theme": "dark",
+    "themes": [],
+    "glass": {
+      "opacity": 0.0,
+      "tone": 0.0
+    },
+    "layout": {},
+    "inference_runtime": "auto",
+    "catalogue_url": "https://raw.githubusercontent.com/oliverbravery/PrintGuard/main/plugins/catalogue.json",
+    "fault_grace_s": 300.0,
+    "preheat": [
+      {
+        "name": "PLA",
+        "nozzle": 210.0,
+        "bed": 60.0
+      },
+      {
+        "name": "PETG",
+        "nozzle": 240.0,
+        "bed": 85.0
+      },
+      {
+        "name": "ABS",
+        "nozzle": 250.0,
+        "bed": 100.0
+      }
+    ]
+  },
+  "tokens": [
+    {
+      "id": "55161723",
+      "name": "Home Assistant",
+      "scope": "manage",
+      "hash": "2a9636c646f76611139269a5bf457c126ed609dfa98598eb863e64f59968765b",
+      "hint": "pg_P-dxoAT\u2026",
+      "created": 1796333705.453717
+    }
+  ],
+  "plugins": [
+    {
+      "id": "upgrade-probe",
+      "manifest": {
+        "id": "upgrade-probe",
+        "name": "Upgrade probe",
+        "version": "1.0.0",
+        "description": "",
+        "author": "",
+        "homepage": "",
+        "icon": "",
+        "media": [],
+        "permissions": [
+          "state:read"
+        ],
+        "reasons": {
+          "state:read": "Shows which monitors are watching"
+        },
+        "surfaces": [
+          "monitor"
+        ],
+        "platforms": [],
+        "assets": [],
+        "urls": [],
+        "secrets": {
+          "api_key": "A key the probe never uses"
+        },
+        "provides": {},
+        "consumes": [],
+        "oauth": {},
+        "events": [],
+        "tick_s": 0.0
+      },
+      "sources": {
+        "plugin.js": "export default () => null;\n"
+      },
+      "assets": {},
+      "page": {},
+      "digests": {
+        "plugin.json": "b6bf80f4203a618aaaf84bb48ed263e3895670cfcaeeae691d3aacadaa4fa903",
+        "plugin.js": "0f4cb4d839bac55f41d2555b3166b085a217277cf3e8854182440077fa2f0fd0"
+      },
+      "source": {
+        "kind": "file",
+        "filename": "upgrade-probe.zip"
+      },
+      "granted": [
+        "state:read"
+      ],
+      "config": {},
+      "secrets": {
+        "api_key": "secret"
+      },
+      "verified": false,
+      "enabled": true,
+      "installed": 1796333705.5165474
+    }
+  ]
+}

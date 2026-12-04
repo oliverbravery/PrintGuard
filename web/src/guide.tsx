@@ -1,10 +1,13 @@
 import { Bug } from "lucide-react";
 import type { ReactNode } from "react";
+import { AutoUpdateToggle } from "./components/AutoUpdateToggle";
 import { ModelPicker } from "./components/ModelPicker";
 import { NewTab } from "./components/NewTab";
 import type { Target } from "./components/Page";
 import { ReviewOptIn } from "./components/ReviewOptIn";
+import { SaveStatus } from "./components/SaveStatus";
 import type { SHOT_SIZES } from "./guideShots";
+import type { EngineState } from "./types";
 
 const REPO = "https://github.com/oliverbravery/PrintGuard";
 const docs = (page: string) => `${REPO}/blob/main/docs/${page}`;
@@ -18,12 +21,22 @@ export interface GuideSection {
   shot?: keyof typeof SHOT_SIZES;
   visual?: ReactNode;
   action?: Target & { label: string };
+  shownWhen?: (engine: EngineState) => boolean;
 }
 
 const WATCH_STATES: { led: string; when: string; then: string }[] = [
   { led: "led-on", when: "Printing, or no printer linked", then: "Watching and scoring every frame" },
   { led: "led-off", when: "Printer reports idle, paused or errored", then: "On standby, saving CPU" },
 ];
+
+const AUTO_UPDATE = (
+  <div className="space-y-2 border border-line-0 px-3.5 py-3">
+    <AutoUpdateToggle />
+    <div className="flex justify-end empty:hidden">
+      <SaveStatus scope="settings:updates" />
+    </div>
+  </div>
+);
 
 export const INTRO: GuideSection[] = [
   {
@@ -96,8 +109,8 @@ export const INTRO: GuideSection[] = [
     title: "Pick a detection model",
     body: (
       <>
-        Standard catches the most failures and is the best default. Light trades some accuracy for around 2.5x the speed
-        if you're on slower hardware or watching several cameras. You can switch models any time under Settings, in
+        Light is the default and catches as many failed prints as Standard at around 2.5x the speed. Standard is the
+        most accurate frame by frame if your hardware has room for it. You can switch models any time under Settings, in
         Detection.
       </>
     ),
@@ -118,6 +131,19 @@ export const INTRO: GuideSection[] = [
     visual: <ReviewOptIn />,
   },
   {
+    id: "updates",
+    led: "led-on",
+    title: "Stay up to date",
+    shownWhen: (engine) => engine.installs_updates,
+    body: (
+      <>
+        New releases bring fixes and better detection, and PrintGuard can install them for you. You can change this any
+        time under Settings, in Updates.
+      </>
+    ),
+    visual: AUTO_UPDATE,
+  },
+  {
     id: "start",
     led: "led-on",
     title: "Ready to start",
@@ -132,6 +158,89 @@ export const INTRO: GuideSection[] = [
     action: { label: "Register a camera", dialog: "camera" },
   },
 ];
+
+export interface Release {
+  version: string;
+  pages: GuideSection[];
+}
+
+export interface GuidePage {
+  section: GuideSection;
+  version?: string;
+}
+
+export const WHATS_NEW: Release[] = [
+  {
+    version: "3.1.0",
+    pages: [
+      {
+        id: "light",
+        led: "led-infer",
+        title: "Light has been retrained",
+        body: (
+          <>
+            Light was retrained on the frames you've sent from your prints. It catches as many failed prints as Standard
+            in my tests, 10 of 20 where it used to catch 5, at the same size and speed. New installs start on it, and
+            you can switch to it here.
+          </>
+        ),
+        visual: <ModelPicker />,
+      },
+      {
+        id: "control",
+        led: "led-on",
+        title: "Start and stop detection",
+        body: (
+          <>
+            Each monitor's Control tab can start and stop detection by hand. With a printer linked, Auto-detect starts it
+            when the printer starts printing and stops it when the print ends. A monitor can also pause its printer when
+            the camera has been offline or frozen for longer than the fault grace period, which you can switch on in its
+            Tune tab.
+          </>
+        ),
+        action: { label: "Open monitors", to: "/" },
+      },
+      {
+        id: "updates",
+        led: "led-on",
+        title: "Updates install themselves",
+        shownWhen: (engine) => engine.installs_updates,
+        body: (
+          <>
+            The desktop app can download new releases and install them for you. It's off on hubs set up before this
+            release, so switch it on here and this is the last release you need to download by hand.
+          </>
+        ),
+        visual: AUTO_UPDATE,
+      },
+    ],
+  },
+];
+
+const RELEASE_VERSION = /^\d+\.\d+\.\d+$/;
+
+function isNewer(version: string, than: string): boolean {
+  const thanParts = than.split(".").map(Number);
+  const difference = version
+    .split(".")
+    .map((part, i) => Number(part) - thanParts[i])
+    .find((part) => part !== 0);
+  return (difference ?? 0) > 0;
+}
+
+export function shownPages(engine: EngineState, sections: GuideSection[], version?: string): GuidePage[] {
+  return sections.filter((section) => !section.shownWhen || section.shownWhen(engine)).map((section) => ({ section, version }));
+}
+
+export function releasePages(engine: EngineState, releases: Release[]): GuidePage[] {
+  return releases.flatMap((release) => shownPages(engine, release.pages, release.version));
+}
+
+export function unseenReleases(engine: EngineState): Release[] {
+  const seen = engine.settings.whats_new_seen;
+  if (seen === engine.version || !RELEASE_VERSION.test(engine.version)) return [];
+  return WHATS_NEW.filter((release) => isNewer(release.version, seen) && !isNewer(release.version, engine.version));
+}
 
 export const GUIDE: GuideSection[] = [
   {
@@ -169,7 +278,7 @@ export const GUIDE: GuideSection[] = [
     body: (
       <>
         Connect <strong>OctoPrint</strong>, <strong>Klipper (Moonraker)</strong>, <strong>Creality</strong>,{" "}
-        <strong>Elegoo</strong>, <strong>Prusa (PrusaLink)</strong>, <strong>Bambu Lab</strong> or{" "}
+        <strong>Elegoo</strong>, <strong>FlashForge</strong>, <strong>Prusa (PrusaLink)</strong>, <strong>Bambu Lab</strong> or{" "}
         <strong>Ultimaker</strong> so PrintGuard can read print status, progress and temperatures, preheat the heaters
         and pause or cancel a failing print. Linking a printer is optional; without one, a monitor still watches and
         alerts.{" "}

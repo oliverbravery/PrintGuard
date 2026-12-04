@@ -1,0 +1,100 @@
+{
+  "cameras": [
+    {
+      "id": "f8daf488",
+      "name": "Nozzle",
+      "source": {
+        "kind": "url",
+        "url": "http://host.docker.internal:8090/healthy.mjpg"
+      },
+      "printer_id": null,
+      "max_fps": 4.971954892913744,
+      "brightness": 1.1,
+      "contrast": 1.0,
+      "sharpness": 0.0,
+      "crop": null,
+      "rotation": 90
+    },
+    {
+      "id": "9abe6698",
+      "name": "Bed",
+      "source": {
+        "kind": "url",
+        "url": "http://host.docker.internal:8090/defect.mjpg"
+      },
+      "printer_id": null,
+      "max_fps": 4.96696061204416,
+      "brightness": 1.0,
+      "contrast": 1.0,
+      "sharpness": 0.0,
+      "crop": null,
+      "rotation": 0
+    }
+  ],
+  "printers": [
+    {
+      "id": "54536198",
+      "name": "Workshop",
+      "provider": "octoprint",
+      "config": {
+        "base_url": "http://octoprint.invalid",
+        "api_key": "k"
+      }
+    }
+  ],
+  "monitors": [
+    {
+      "name": "Bed print",
+      "camera_id": "9abe6698",
+      "printer_id": "",
+      "enabled": true,
+      "threshold": 0.05,
+      "sensitivity": 1.0,
+      "consecutive": 3,
+      "notify": false,
+      "on_defect": "none",
+      "cooldown_s": 60,
+      "id": "69611666"
+    },
+    {
+      "name": "Workshop print",
+      "camera_id": "f8daf488",
+      "printer_id": "54536198",
+      "enabled": true,
+      "threshold": 0.05,
+      "sensitivity": 1.0,
+      "consecutive": 3,
+      "notify": false,
+      "on_defect": "none",
+      "cooldown_s": 60,
+      "id": "d3aeb0f1"
+    }
+  ],
+  "settings": {
+    "notifiers": {
+      "ntfy": {
+        "url": "https://ntfy.invalid/printguard",
+        "token": "t"
+      }
+    },
+    "update_check": false,
+    "mqtt": {
+      "host": "broker.invalid",
+      "password": "p"
+    },
+    "theme": "dark",
+    "themes": [],
+    "layout": {},
+    "inference_runtime": "auto"
+  },
+  "tokens": [
+    {
+      "id": "c9055954",
+      "name": "Home Assistant",
+      "scope": "manage",
+      "hash": "37619a09db5ac8fd5f622497e82ac920e3569bd1e4a7dc790a4ece0136c5dc17",
+      "hint": "pg_M2xRYjs\u2026",
+      "created": 1796333541.6257985
+    }
+  ]
+}

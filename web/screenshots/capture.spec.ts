@@ -22,10 +22,10 @@ const camera = (id: string, name: string, source: Camera["source"], inferring = 
   crop: null, rotation: 0, target_fps: 30, achieved_fps: 29.8, inferring, in_use: true, standby: false, online: true, last_result: null,
 });
 
-const idle: DeviceState = { status: "idle", progress: 0, job: null, remaining_s: null, nozzle: { actual: 24.3, target: 0 }, bed: { actual: 23.1, target: 0 } };
+const idle: DeviceState = { status: "idle", progress: 0, job: null, remaining_s: null, nozzle: { actual: 24.3, target: 0 }, bed: { actual: 23.1, target: 0 }, outcome: null };
 const printer = (id: string, name: string, provider: string, status: string, progress: number, job: string, remaining_s: number, nozzle: number, bed: number): Printer => ({
   id, name, provider, model: "", config: {}, online: true,
-  device_state: { status, progress, job, remaining_s, nozzle: { actual: nozzle - 0.4, target: nozzle }, bed: { actual: bed + 0.2, target: bed } },
+  device_state: { status, progress, job, remaining_s, nozzle: { actual: nozzle - 0.4, target: nozzle }, bed: { actual: bed + 0.2, target: bed }, outcome: null },
 });
 
 const print = (id: string, name: string, ext: string, size: number, printer_ids: string[], meta: PrintFile["meta"]): PrintFile => ({
@@ -46,8 +46,8 @@ const PREHEAT = [
 ];
 
 const monitor = (id: string, name: string, camera_id: string, printer_id: string, alerting = false): Monitor => ({
-  id, name, camera_id, printer_id, enabled: true, threshold: 0.6, consecutive: 3,
-  notify: true, on_defect: "pause", cooldown_s: 90, watching: true,
+  id, name, camera_id, printer_id, enabled: true, override: null, threshold: 0.6, consecutive: 3,
+  notify: true, on_defect: "pause", cooldown_s: 90, pause_on_camera_loss: false, detecting: !alerting, watching: true,
   alert: alerting ? { score: 0.86, action: "pause", ts: NOW } : null,
 });
 
@@ -59,7 +59,7 @@ const history: Record<string, ScorePoint[]> = {
 
 function engine(): EngineState {
   return {
-    host: "docker", version: VERSION, update: null,
+    host: "docker", version: VERSION, update: null, installs_updates: false,
     cameras: [
       camera("c1", "Workshop · Prusa", { kind: "rtsp", url: "rtsp://10.0.0.21:8554/prusa" }, true),
       camera("c2", "Garage · Ender", { kind: "rtsp", url: "rtsp://10.0.0.22:8554/ender" }),
@@ -80,7 +80,7 @@ function engine(): EngineState {
       monitor("m2", "Ender 3 V3", "c2", "p2", true),
       monitor("m3", "Bambu X1C", "c3", ""),
     ],
-    settings: { notifiers: {}, update_check: true, theme: "dark", themes: [], glass: { opacity: 0, tone: 0 }, model: "standard", inference_runtime: "auto", catalogue_url: "", fault_grace_s: 120, preheat: PREHEAT, feedback: "ask", recording_days: 7 },
+    settings: { notifiers: {}, update_check: true, auto_update: false, skipped_version: "", whats_new_seen: VERSION, theme: "dark", themes: [], glass: { opacity: 0, tone: 0 }, model: "light", inference_runtime: "auto", catalogue_url: "", fault_grace_s: 120, preheat: PREHEAT, feedback: "ask", recording_days: 7 },
     tokens: [], stats: { inference_device: "CPU", infer_ms: 18, capacity_fps: 1783 }, integrations: INTEGRATIONS, notifiers: [],
     plugins: [], plugin_permissions: PERMISSIONS, plugin_events: {}, plugin_platforms: PLATFORMS,
     plugin_event_permissions: { state: "state:read", frame: "camera:frames", history: "history:read" },
@@ -98,7 +98,7 @@ const PERMISSIONS = [
     id: "state:read", label: "Read the dashboard",
     description: "Monitor names, scores and alerts, camera and printer status.",
     fields: {
-      monitors: ["id", "name", "camera_id", "printer_id", "enabled", "watching", "threshold", "result", "alert"],
+      monitors: ["id", "name", "camera_id", "printer_id", "enabled", "override", "detecting", "watching", "threshold", "result", "alert"],
       cameras: ["id", "name", "online", "standby", "in_use", "max_fps", "achieved_fps"],
       printers: ["id", "name", "provider", "online", "device_state"],
     },
@@ -225,12 +225,14 @@ const idlePrinters = (e: EngineState) => {
   e.printers[1] = { ...e.printers[1], device_state: idle };
 };
 
+const RECORDED = 1020;
+const contextOf = (ts: number) =>
+  [15, 60].filter((before) => ts - before >= NOW / 1000 - 5400).map((before) => ({ index: (ts - before - (NOW / 1000 - 5400)) / 5, ts: ts - before }));
 const REVIEW_FRAMES = [
   ...[0.04, 0.06, 0.05, 0.07, 0.08, 0.11].map((score, index) => ({ id: `s${index}`, kind: "spaced" as const, score, ts: NOW / 1000 - 5400 + index * 600, action: "none", size: 41_000 })),
   ...[0.58, 0.66].map((score, index) => ({ id: `n${index}`, kind: "near" as const, score, ts: NOW / 1000 - 1500 + index * 300, action: "none", size: 43_000 })),
   { id: "a0", kind: "alert" as const, score: 0.91, ts: NOW / 1000 - 600, action: "pause", size: 44_000 },
-];
-const RECORDED = 1020;
+].map((frame) => ({ ...frame, context: contextOf(frame.ts) }));
 const REVIEW_TIMELINE = Array.from({ length: RECORDED }, (_, index) => [NOW / 1000 - 5400 + index * 5, index > RECORDED - 140 ? 0.62 + (index % 7) / 30 : 0.05 + (index % 11) / 100]);
 const REVIEW = {
   id: "r1", monitor_id: "m2", started: NOW / 1000 - 5400, ended: NOW / 1000 - 300, status: "ready" as const,
@@ -245,6 +247,7 @@ async function openReview(page: Page): Promise<void> {
         reviewData: { [review.id]: { ...review, frames, timeline } },
         snapshotCache: {
           ...Object.fromEntries(frames.map((frame) => [frame.id, frame.score > 0.5 ? pictures.defect : pictures.healthy])),
+          ...Object.fromEntries(frames.flatMap((frame) => frame.context.map((context) => [`${review.id}:${context.index}`, frame.score > 0.5 ? pictures.defect : pictures.healthy]))),
           [`${review.id}:${timeline.length - 1}`]: pictures.defect,
         },
       });
@@ -330,7 +333,7 @@ const surfaces = (e: EngineState) => {
 const stoodDown = (e: EngineState) => {
   e.monitors = [
     { ...e.monitors[1], alert: null, watching: true },
-    { ...e.monitors[2], name: "Ender 3 V3", printer_id: "p2", watching: false },
+    { ...e.monitors[2], name: "Ender 3 V3", printer_id: "p2", detecting: false, watching: false },
   ];
   e.printers[1] = { ...e.printers[1], device_state: idle };
   e.cameras[2] = { ...e.cameras[2], name: "Garage - Ender", inferring: false, target_fps: 0, achieved_fps: 0, in_use: false };

@@ -21,6 +21,7 @@ cd web && npm run typecheck               # strict TypeScript over the UI
 cd web && npm run test:sandbox            # the browser plugin sandbox in Playwright, chromium and webkit
 cd web && npm run build                   # production UI build
 cd feedback-worker && npm ci && npm test  # the training inbox Worker
+bash tests/saved_states/capture.sh 3.0.1  # what a release saves, from its image (Docker, port 8010)
 ```
 
 There is no Python lint step. The **tests** check in CI runs `uv run pytest`, on Python 3.12 and
@@ -136,8 +137,12 @@ essentials a change must respect:
   decisions and `tests/test_feedback_pull.py` the training inbox's pull script. The REST API, MCP
   server, MQTT bridge, tokens, update check, gcode reader, MediaMTX client, plugin linter, plugin
   install, state file and feedback each have a `tests/test_<name>.py`.
+  `tests/test_saved_states.py` starts the engine on the state each earlier release saved, kept in
+  `tests/saved_states/`, and fails if a record, stored value or file is lost.
   `web/launch/launch.spec.ts` drives a running build from camera to alert, and CI runs it on
-  the container and both desktop apps before a release merges. New
+  the container and both desktop apps before a release merges. The same job installs the last
+  release, seeds it through `web/launch/upgrade.spec.ts` and checks every record survives each
+  way users update. New
   scheduler/monitor/watchdog/protocol behaviour extends the former, and a new adapter is tested
   in the latter. Tests reach the engine through `engine.handle()`/`engine.request()`, not by
   poking internals.
@@ -191,6 +196,13 @@ heading in [CHANGELOG.md](CHANGELOG.md). The release branch owns the bump and th
 ([Keep a Changelog](https://keepachangelog.com) form), and its PR into `main` is the release.
 The changelog section is published **verbatim** as the GitHub release notes - write it for
 someone deciding whether to pull the new image, not about the implementation.
+
+The release branch also owns `WHATS_NEW` in [`web/src/guide.tsx`](web/src/guide.tsx), the What's
+new dialog an updated hub shows once. Add the release's highlights if users should see or act on
+something, delete pages it supersedes, drop entries older than three releases and check each
+remaining page's `shownWhen` still holds. A dashboard test fails if the list isn't kept that way.
+It also captures the previous release's saved state with `tests/saved_states/capture.sh`, which
+`tests/test_saved_states.py` fails without.
 
 Five checks are required: **tests** (`uv run pytest`, the UI's `typecheck` and
 `test:sandbox`, and the feedback Worker's `typecheck` and tests), **audit** (`uv audit` and `npm audit`

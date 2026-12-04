@@ -234,7 +234,7 @@ Neither browser iframe has `fetch`, `WebSocket` or `RTCPeerConnection`, and nest
 
 ```js
 plugin.action((name, arg, ctx) => {
-  if (name === "watch") ctx.command({ cmd: "monitor.update", id: arg, patch: { enabled: true } });
+  if (name === "watch") ctx.command({ cmd: "monitor.update", id: arg, patch: { override: true } });
 });
 
 plugin.render((ctx) => ({
@@ -243,7 +243,7 @@ plugin.render((ctx) => ({
     type: "row",
     children: [
       { type: "text", value: monitor.name },
-      { type: "chip", value: monitor.enabled ? "watching" : "idle", tone: monitor.enabled ? "ok" : undefined },
+      { type: "chip", value: monitor.detecting ? "detecting" : "idle", tone: monitor.detecting ? "ok" : undefined },
       { type: "button", label: "Watch", action: "watch", arg: monitor.id },
     ],
   })),
@@ -393,7 +393,7 @@ Register listeners with `plugin.on(name, handler)` (or `pg.on(name, handler)` in
 | `result` | Inference result (up to 5 Hz per monitor) | `monitor_id`, `camera_id`, `score`, `prediction`, `ms`, `ts` | `state:read` |
 | `alert` | Sustained defect triggered | `monitor_id`, `score`, `action`, `ts` | `state:read` |
 | `warning` | Watchdog fault or recovery | `monitor_id`, `message`, `recovered` | `state:read` |
-| `device` | Printer status/temp/progress changed | `printer_id`, `status`, `progress`, `job`, `remaining_s`, `nozzle`, `bed` | `state:read` |
+| `device` | Printer status/temp/progress changed | `printer_id`, `status`, `progress`, `job`, `remaining_s`, `nozzle`, `bed`, `outcome` | `state:read` |
 | `error` | Hub-level error (command errors go only to their caller) | `message` | `state:read` |
 | `state` | Periodic state snapshot (1 Hz; UI halves also receive post-command snapshots) | Permission-filtered state | `state:read` |
 | `tick` | Worker timer fired | None | `tick_s` set |
