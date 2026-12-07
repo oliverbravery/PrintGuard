@@ -22,8 +22,6 @@ _UPLOAD_TIMEOUT_S = 180.0
 _API_PORTS = range(7125, 7200)
 """Moonraker's own ports: 7125, one more for each further instance on the host, and 7130 for TLS."""
 _OK = {"result": "ok"}
-_HEATER_GCODE = {"nozzle": "M104", "bed": "M140"}
-"""The commands that set each heater's target, which Klipper applies to the toolhead in use."""
 _NOTHING_EXTRUDED_MM = 1e-7
 """The filament print_stats still counts as none extruded, as Klipper itself does."""
 _FIRST_LAYER_LOOKBACK_BYTES = 8 * 1024
@@ -232,16 +230,21 @@ class KlipperAdapter(IntegrationAdapter):
         require_reply("Moonraker", action.value, status, body == _OK)
 
     async def heat(self, http: HttpFn, config: dict[str, Any], heater: str, target: float) -> None:
-        """Sets a heater target with M104 or M140 through /printer/gcode/script, the nozzle's on the toolhead in use.
+        """Sets a heater target with SET_HEATER_TEMPERATURE through /printer/gcode/script.
+
+        The nozzle is the toolhead in use, asked for first, since a macro that
+        overrides M104 may heat another, as RatOS does on an IDEX printer.
 
         Raises:
+            PermissionError: If Moonraker rejects the API key, or wants one.
             RuntimeError: If Moonraker rejects the target or answers with anything but ``{"result": "ok"}``.
         """
+        name = _active_extruder(await self._objects(http, config, "toolhead=extruder")) if heater == "nozzle" else "heater_bed"
         status, body = await http(
             "POST",
             f"{config['base_url'].rstrip('/')}/printer/gcode/script",
             headers=self._headers(config),
-            json={"script": f"{_HEATER_GCODE[heater]} S{target:g}"},
+            json={"script": f"SET_HEATER_TEMPERATURE HEATER={name} TARGET={target:g}"},
         )
         require_reply("Moonraker", f"the {heater} target", status, body == _OK)
 

@@ -809,13 +809,15 @@ async def test_klipper_reads_the_nozzle_of_the_toolhead_in_use(toolhead: dict[st
 
 
 async def test_klipper_heater_targets_go_through_gcode_script() -> None:
-    http = RecordingHttp(body=MOONRAKER_OK)
+    http = RoutedHttp({"objects/query": (200, {"result": {"status": {"toolhead": {"extruder": "extruder1"}}}}), "gcode/script": (200, MOONRAKER_OK)})
     await INTEGRATIONS["klipper"].heat(http, {"base_url": "http://kl/", "api_key": "kk"}, "nozzle", 215.0)
-    assert (http.last["method"], http.last["url"]) == ("POST", "http://kl/printer/gcode/script")
-    assert http.last["json"] == {"script": "M104 S215"}, "M104 heats the toolhead in use, whichever it is"
+    assert [call["url"] for call in http.calls] == ["http://kl/printer/objects/query?toolhead=extruder", "http://kl/printer/gcode/script"]
+    assert http.last["method"] == "POST"
+    assert http.last["json"] == {"script": "SET_HEATER_TEMPERATURE HEATER=extruder1 TARGET=215"}, "the toolhead in use, which RatOS's M104 is not"
     assert http.last["headers"] == {"X-Api-Key": "kk"}
+    http.calls.clear()
     await INTEGRATIONS["klipper"].heat(http, {"base_url": "http://kl"}, "bed", 0.0)
-    assert http.last["json"] == {"script": "M140 S0"}
+    assert [call["json"] for call in http.calls] == [{"script": "SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=0"}]
     with pytest.raises(RuntimeError, match="bed"):
         await INTEGRATIONS["klipper"].heat(RecordingHttp(status=400), {"base_url": "http://kl"}, "bed", 60.0)
 
@@ -2423,7 +2425,7 @@ async def test_elegoo_moonraker_reuses_klipper_protocol() -> None:
     assert http.last["url"] == "http://192.168.1.91:7125/printer/print/pause"
     await INTEGRATIONS["elegoo"].heat(http, ELEGOO_MOONRAKER_CONFIG, "bed", 60.0)
     assert http.last["url"] == "http://192.168.1.91:7125/printer/gcode/script"
-    assert http.last["json"] == {"script": "M140 S60"}
+    assert http.last["json"] == {"script": "SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=60"}
 
 
 def test_elegoo_offers_both_families_and_hides_their_credentials() -> None:
@@ -2784,7 +2786,7 @@ MOONRAKER_UPLOADED = {"item": {"path": "benchy.gcode", "root": "gcodes"}, "print
 async def test_klipper_that_answers_a_command_with_a_page_has_not_taken_it(command: str) -> None:
     http = RecordingHttp(*SIGN_IN_PAGE)
     adapter = INTEGRATIONS["klipper"]
-    with pytest.raises(RuntimeError, match="did not answer .* like its API: HTTP 200"):
+    with pytest.raises(RuntimeError, match="did not answer.* like its API: HTTP 200"):
         if command in ("nozzle", "bed"):
             await adapter.heat(http, {"base_url": "http://kl"}, command, 200.0)
         else:

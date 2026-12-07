@@ -208,7 +208,7 @@ Linked printers show their progress in the fleet list, and live nozzle and bed t
 | Service | Reads temperatures | Sets targets |
 |---|---|---|
 | OctoPrint | Yes | Yes (tool0 and bed endpoints) |
-| Klipper (Moonraker) | Yes (the toolhead in use) | Yes (`M104` / `M140` commands, on the toolhead in use) |
+| Klipper (Moonraker) | Yes (the toolhead in use) | Yes (`SET_HEATER_TEMPERATURE`, on the toolhead in use) |
 | Creality | Yes | Yes (whole degrees) |
 | Elegoo | Yes | Yes (both families) |
 | FlashForge | Yes | Yes (whole degrees) |
