@@ -394,6 +394,88 @@ async def test_a_start_by_hand_on_a_paused_print_is_left_to_auto_detect(monkeypa
         assert snapshot()["override"] is True and not snapshot()["detecting"], "with Auto-detect off the start holds for the print to resume"
 
 
+def _reporting(monkeypatch, platform: FakePlatform) -> None:
+    """Has OctoPrint printers report ``platform.device_status`` as a canonical status, for one OctoPrint has no text for."""
+
+    async def fetch_state(http, config):
+        return DeviceState(DeviceStatus(platform.device_status), platform.device_progress)
+
+    monkeypatch.setattr(INTEGRATIONS["octoprint"], "fetch_state", fetch_state)
+
+
+async def test_auto_detect_waits_out_a_printer_preparing_its_print(monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    platform = FakePlatform(infer_s=0.02)
+    _reporting(monkeypatch, platform)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        _, snapshot = await _linked_monitor(engine, platform, "preparing")
+        await asyncio.sleep(0.3)
+        assert not snapshot()["detecting"] and not engine.cameras.schedulable(), "the start code is not watched"
+        assert not engine.state_event()["reviews"]
+
+        platform.device_status = "printing"
+        await asyncio.sleep(0.3)
+        assert snapshot()["detecting"] and snapshot()["watching"], "Auto-detect watches from the first layer"
+
+
+async def test_a_start_by_hand_watches_a_preparing_print_until_auto_detect_takes_over(monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    platform = FakePlatform(infer_s=0.02)
+    _reporting(monkeypatch, platform)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        monitor_id, snapshot = await _linked_monitor(engine, platform, "idle")
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": True}})
+        platform.device_status = "preparing"
+        await asyncio.sleep(0.3)
+        assert snapshot()["override"] is True and snapshot()["watching"], "a start by hand holds while the printer prepares"
+
+        platform.device_status = "printing"
+        await asyncio.sleep(0.3)
+        assert snapshot()["override"] is None and snapshot()["watching"], "the first layer hands the monitor back to Auto-detect"
+        assert [review["ended"] for review in engine.state_event()["reviews"]] == [None], "the start code and the print are one review"
+
+
+async def test_preparing_ends_no_print(monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    platform = FakePlatform(infer_s=0.02)
+    _reporting(monkeypatch, platform)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        monitor_id, snapshot = await _linked_monitor(engine, platform, "preparing")
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": False}})
+        for status in ("preparing", "printing"):
+            platform.device_status = status
+            await asyncio.sleep(0.2)
+            assert snapshot()["override"] is False and not snapshot()["detecting"], f"a stop by hand lasts while the printer is {status}"
+        platform.device_status = "idle"
+        await asyncio.sleep(0.2)
+        assert snapshot()["override"] is None, "the print ending hands the monitor back to Auto-detect"
+
+        platform.device_status = "preparing"
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"enabled": False}})
+        await asyncio.sleep(0.2)
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": False}})
+        assert snapshot()["override"] is None, "with Auto-detect off a stop by hand has nothing to wait for"
+
+
+async def test_a_pause_sent_to_a_preparing_printer_is_tried_again_while_it_keeps_preparing(monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    monkeypatch.setattr(watchdog, "ACT_RETRY_S", 0.01)
+    platform = FakePlatform(infer_s=0.02)
+    platform.reject_actions = True
+    _reporting(monkeypatch, platform)
+    async with running_engine(platform, camera_fps=[15.0]) as (engine, events):
+        await engine.handle({"cmd": "settings.update", "patch": {"feedback": "off"}})
+        monitor_id, snapshot = await _linked_monitor(engine, platform, "preparing")
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": True, "on_defect": "pause", "cooldown_s": 600}})
+        platform.failing = True
+        await asyncio.sleep(0.8)
+        platform.device_status = "printing"
+        await asyncio.sleep(0.3)
+
+    assert [alert["action"] for alert in _of(events, "alert")] == ["failed"], "a printer still preparing has not paused"
+    assert snapshot()["watching"], "the cooldown outlasts the start code, so the first layer is not paused at once"
+
+
 async def test_a_stop_by_hand_lasts_the_print_pause_and_all(monkeypatch) -> None:
     monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
     platform = FakePlatform(infer_s=0.02, failing=True)
@@ -4106,6 +4188,27 @@ async def test_a_print_ending_mid_streak_keeps_its_held_frames_as_spikes(monkeyp
     assert review["status"] == "ready"
     assert [(frame["score"], frame["streak"]) for frame in _of_kind(review, "spike")] == [(0.91, 1), (0.92, 2)]
     assert len(review["frames"]) == 2
+
+
+async def test_a_pause_is_resumed_when_the_printer_goes_back_to_preparing(monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    platform = FakePlatform(infer_s=0.02)
+    _reporting(monkeypatch, platform)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        monitor_id, _ = await _linked_monitor(engine, platform, "preparing")
+        await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"override": True, "on_defect": "pause", "consecutive": 1, "cooldown_s": 600}})
+        await asyncio.sleep(0.3)
+        platform.failing = True
+        await asyncio.sleep(0.5)
+        platform.failing = False
+        review_id = next(review["id"] for review in engine.state_event()["reviews"] if review["ended"] is None)
+        pauses = []
+        for status in ("paused", "preparing"):
+            platform.device_status = status
+            await asyncio.sleep(0.3)
+            pauses.append(_of_kind(await _review(engine, review_id), "alert")[0]["pause"])
+
+    assert pauses == ["held", "resumed"]
 
 
 async def test_a_pause_counts_as_resumed_only_once_the_printer_was_seen_paused_and_the_print_keeps_how_it_ended(monkeypatch) -> None:

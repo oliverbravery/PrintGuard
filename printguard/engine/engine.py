@@ -988,9 +988,9 @@ class Engine:
         return monitor_watching(monitor, self.printers) and self.cameras.get(monitor["camera_id"]) is not None
 
     def _holds_a_print(self, monitor: dict[str, Any]) -> bool:
-        """Whether a monitor is watching a print, or its printer holds one paused, perhaps by this hub after a defect."""
+        """Whether a monitor is watching a print, or its printer holds one paused, perhaps by this hub after a defect, or still preparing."""
         printer = self.printers.get(monitor["printer_id"] or "")
-        return self._watching(monitor) or (monitor_on(monitor) and printer is not None and printer.reported_status == "paused")
+        return self._watching(monitor) or (monitor_on(monitor) and printer is not None and printer.reported_status in ("paused", "preparing"))
 
     async def _install_update_when_idle(self) -> None:
         """Restarts into a downloaded update while the hub installs its own, once no monitor holds a print.

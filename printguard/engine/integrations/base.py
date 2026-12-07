@@ -25,9 +25,18 @@ HEATERS = ("nozzle", "bed")
 
 
 class DeviceStatus(str, Enum):
-    """Canonical printer states every adapter normalises to."""
+    """Canonical printer states every adapter normalises to.
+
+    ``PREPARING`` is a job the printer says is running whose part it has not
+    started printing, such as heating, homing and levelling in the start code.
+    An adapter reports it only from a signal that says so, and that implies
+    nothing of the part is on the bed yet, and never again once the part has
+    started within the same job. A service that cannot tell reports
+    ``PRINTING``, since failing towards watching is the safe direction.
+    """
 
     PRINTING = "printing"
+    PREPARING = "preparing"
     PAUSED = "paused"
     IDLE = "idle"
     ERROR = "error"
@@ -97,7 +106,8 @@ class DeviceState:
 
     Attributes:
         status: Canonical printer state.
-        progress: Job completion percentage in [0, 100].
+        progress: Job completion percentage in [0, 100], and 0 while the
+            printer prepares, since a service may still report the last job's.
         job: Name of the active job file, if any.
         remaining_s: Seconds the service expects the job to take from now,
             or None where it does not say.
@@ -116,7 +126,7 @@ class DeviceState:
     outcome: PrintOutcome | None = None
 
     def __post_init__(self) -> None:
-        self.progress = clamp("progress", self.progress, 0.0, 100.0)
+        self.progress = 0.0 if self.status is DeviceStatus.PREPARING else clamp("progress", self.progress, 0.0, 100.0)
         if self.status is DeviceStatus.ERROR:
             self.outcome = PrintOutcome.ERROR
 
