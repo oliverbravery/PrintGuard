@@ -47,9 +47,9 @@ Most printers spend a few minutes heating, homing and levelling before the first
 | Service | Preparing until |
 |---|---|
 | Klipper (Moonraker), and Elegoo on Moonraker | The file reaches its first layer, or the first extrusion if the slicer didn't mark one |
-| Bambu Lab | The file has downloaded and the start code has finished |
+| Bambu Lab | The file has downloaded and the start code has finished, or a minute in if the start code doesn't report its steps |
 | Ultimaker | The printer leaves `pre_print` |
-| Creality | The self-test before the print has finished |
+| Creality | Its self-test or calibration has finished. Prints sent from PrintGuard skip the self-test, so they read as printing from the start |
 | FlashForge | Heating reads as unknown, so a monitor stays on standby until printing starts |
 | Prusa (PrusaLink), OctoPrint, Elegoo Centauri Carbon | Can't tell, so the start code is watched |
 

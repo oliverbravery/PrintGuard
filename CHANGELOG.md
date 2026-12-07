@@ -11,7 +11,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Fixed
 
-- Auto-detect waits for the first layer on Klipper, Bambu Lab, Creality and Ultimaker printers, so the empty bed isn't watched while they heat, home and level. The API, Home Assistant and plugins show those printers as `preparing`.
+- Auto-detect waits for the first layer on Klipper, Bambu Lab and Ultimaker printers, and for a Creality's self-test to finish, so the empty bed isn't watched while they heat, home and level. The API, Home Assistant and plugins show those printers as `preparing`.
 - Klipper toolchangers such as the Snapmaker U1 show and preheat the nozzle of the toolhead in use.
 
 ## [3.1.0] - 2026-12-04
