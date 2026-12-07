@@ -4,7 +4,9 @@ multipart encoding, printer sanitisation and the vision score maths."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import json as jsonlib
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -47,10 +49,12 @@ class RecordingHttp:
         self.body = body
         self.calls: list[dict[str, Any]] = []
 
-    async def __call__(self, method, url, *, headers=None, json=None, data=None, timeout=10.0):
+    async def __call__(self, method, url, *, headers=None, json=None, data=None, timeout=10.0, binary=False, max_bytes=None):
         if hasattr(data, "__aiter__"):
             data = b"".join([chunk async for chunk in data])
-        self.calls.append({"method": method, "url": url, "headers": headers or {}, "json": json, "data": data})
+        self.calls.append(
+            {"method": method, "url": url, "headers": headers or {}, "json": json, "data": data, "binary": binary, "max_bytes": max_bytes}
+        )
         return self.status, self.body
 
     @property
@@ -65,8 +69,8 @@ class RoutedHttp(RecordingHttp):
         super().__init__()
         self.routes = routes
 
-    async def __call__(self, method, url, *, headers=None, json=None, data=None, timeout=10.0):
-        await super().__call__(method, url, headers=headers, json=json, data=data, timeout=timeout)
+    async def __call__(self, method, url, **request):
+        await super().__call__(method, url, **request)
         return next((answer for key, answer in self.routes.items() if key in url), (404, {}))
 
 
@@ -595,8 +599,9 @@ async def test_klipper_normalises_states(text: str, expected: DeviceStatus, outc
     body = {
         "result": {
             "status": {
-                "print_stats": {"state": text, "filename": "y.gcode", "print_duration": 600.0},
+                "print_stats": {"state": text, "filename": "y.gcode", "print_duration": 600.0, "filament_used": 12.3},
                 "virtual_sdcard": {"progress": 0.375},
+                "toolhead": {"extruder": "extruder"},
                 "extruder": {"temperature": 209.8, "target": 210.0, "power": 0.4},
                 "heater_bed": {"temperature": 59.9, "target": 60.0, "power": 0.2},
             }
@@ -604,7 +609,7 @@ async def test_klipper_normalises_states(text: str, expected: DeviceStatus, outc
     }
     http = RecordingHttp(body=body)
     state = await INTEGRATIONS["klipper"].fetch_state(http, {"base_url": "http://kl"})
-    assert http.last["url"] == "http://kl/printer/objects/query?print_stats&virtual_sdcard&extruder&heater_bed"
+    assert [call["url"] for call in http.calls] == ["http://kl/printer/objects/query?print_stats&virtual_sdcard&toolhead=extruder&extruder&heater_bed"]
     assert state.status is expected and state.outcome is outcome
     assert state.progress == 37.5
     assert state.job == "y.gcode"
@@ -619,20 +624,162 @@ async def test_klipper_without_progress_has_no_time_left() -> None:
     assert state.remaining_s is None and state.nozzle is None
 
 
-async def test_klipper_reads_no_progress_until_the_first_extrusion() -> None:
-    body = {"result": {"status": {"print_stats": {"state": "printing", "print_duration": 0.0}, "virtual_sdcard": {"progress": 0.018}}}}
-    state = await INTEGRATIONS["klipper"].fetch_state(RecordingHttp(body=body), {"base_url": "http://kl"})
+@pytest.mark.parametrize(
+    ("text", "used", "expected"),
+    [
+        ("printing", 0.0, DeviceStatus.PREPARING),
+        ("printing", -0.8, DeviceStatus.PREPARING),
+        ("paused", 0.0, DeviceStatus.PAUSED),
+        ("printing", None, DeviceStatus.PRINTING),
+    ],
+)
+async def test_klipper_is_preparing_until_the_first_extrusion(text: str, used: float | None, expected: DeviceStatus) -> None:
+    stats = {"state": text, "filename": "part.gcode", "print_duration": 0.0, **({} if used is None else {"filament_used": used})}
+    body = {"result": {"status": {"print_stats": stats, "virtual_sdcard": {"progress": 0.018, "file_position": 9000, "file_size": 500000}}}}
+    http = RecordingHttp(body=body)
+    state = await klipper.KlipperAdapter().fetch_state(http, {"base_url": "http://kl"})
+    assert state.status is expected, "a Klipper that leaves filament_used out is watched"
     assert state.progress == 0.0, "the start code and thumbnails a printer reads while it heats and levels are not the print"
+    if expected is not DeviceStatus.PRINTING:
+        assert len(http.calls) == 1, "nothing extruded yet needs no look at the file"
+
+
+class MoonrakerPrinting(RecordingHttp):
+    """Moonraker printing one file, giving its metadata with Moonraker's own gcode_start_byte and its bytes by Range as Tornado does."""
+
+    def __init__(self, gcode: bytes) -> None:
+        super().__init__()
+        self.gcode = gcode
+        self.objects: dict[str, Any] = {}
+
+    def poll(self, state: str = "printing", position: int = 0, used: float = 20.0) -> None:
+        stats = {"state": state, "filename": "plate 1.gcode", "print_duration": 60.0, "filament_used": used}
+        self.objects = {"print_stats": stats, "virtual_sdcard": {"progress": 0.25, "file_position": position, "file_size": len(self.gcode)}}
+
+    def files_read(self) -> list[dict[str, Any]]:
+        return [call for call in self.calls if "/server/files/" in call["url"]]
+
+    async def __call__(self, method, url, **request):
+        await super().__call__(method, url, **request)
+        if "/printer/objects/query" in url:
+            return 200, {"result": {"status": self.objects}}
+        if url == "http://kl/server/files/metadata?filename=plate%201.gcode":
+            start = re.search(rb"\n[MG]\d+\s.*\n", self.gcode)
+            return 200, {"result": {"gcode_start_byte": start.start() if start else None}}
+        assert url == "http://kl/server/files/gcodes/plate%201.gcode"
+        first, last = map(int, re.fullmatch(r"bytes=(\d+)-(\d+)", request["headers"]["Range"]).groups())
+        if first == 0 and last + 1 >= len(self.gcode):
+            return 200, base64.b64encode(self.gcode).decode()
+        return 206, base64.b64encode(self.gcode[first : last + 1]).decode()
+
+
+PRIMES_BEFORE_LEVELLING = (
+    "; generated by OrcaSlicer 2.3.1\n; thumbnail begin 300x300 48600\n"
+    + "".join("; " + "A" * 78 + "\n" for _ in range(600))
+    + "; thumbnail end\n"
+    + "M140 S60\nM104 S220\n; 预挤出耗材\nSM_PRINT_PREEXTRUDE_FILAMENT INDEX=0\nG1 E20 F300\nBED_MESH_CALIBRATE\nG1 X5 Y5 E8 F1200\n"
+    + ";LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\nG1 Z.2 F720\nG1 X10 Y10 E.5\n"
+).encode()
+MACRO_ONLY_START = (
+    "; generated by PrusaSlicer 2.8.1\n" + "".join(f"; setting_{n} = {n}\n" for n in range(3000))
+    + "PRINT_START BED=60 EXTRUDER=215\n"
+    + ";LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\n;BEFORE_LAYER_CHANGE\n;0.2\n\n\n" + "".join(f"EXCLUDE_OBJECT_START NAME=part_{n}\n" for n in range(40))
+    + "G1 Z.2 F720\nG1 X10 Y10 E.5\n" + "".join(f"G1 X{n} Y10 E.1\n" for n in range(20000))
+    + ";LAYER_CHANGE\n;Z:0.4\n"
+).encode()
+
+
+@pytest.mark.parametrize("gcode", [PRIMES_BEFORE_LEVELLING, MACRO_ONLY_START], ids=["primes before levelling", "start code only a macro"])
+async def test_klipper_stays_preparing_until_the_file_reaches_its_first_layer(gcode: bytes) -> None:
+    first_layer = gcode.index(b";LAYER_CHANGE")
+    http = MoonrakerPrinting(gcode)
+    adapter = klipper.KlipperAdapter()
+    config = {"base_url": "http://kl/", "api_key": "kk"}
+
+    http.poll(position=first_layer - 1)
+    state = await adapter.fetch_state(http, config)
+    assert (state.status, state.progress) == (DeviceStatus.PREPARING, 0.0), "the nozzle was primed but the part has not started"
+    metadata, read = http.files_read()
+    assert metadata["headers"] == {"X-Api-Key": "kk"}
+    assert read["headers"]["X-Api-Key"] == "kk" and read["headers"]["Range"].startswith("bytes=")
+    assert (read["binary"], read["max_bytes"]) == (True, klipper._FIRST_LAYER_SCAN_BYTES)
+
+    http.poll(state="paused", position=first_layer - 1)
+    assert (await adapter.fetch_state(http, config)).status is DeviceStatus.PAUSED
+    http.poll(position=first_layer - 1)
+    assert (await adapter.fetch_state(http, config)).status is DeviceStatus.PREPARING, "a resume goes back to preparing"
+    http.poll(position=first_layer)
+    state = await adapter.fetch_state(http, config)
+    assert (state.status, state.progress) == (DeviceStatus.PRINTING, 25.0)
+    assert len(http.files_read()) == 2, "the file is read once a print"
+
+    http.poll(state="complete", position=len(gcode))
+    await adapter.fetch_state(http, config)
+    http.poll(position=first_layer - 1)
+    assert (await adapter.fetch_state(http, config)).status is DeviceStatus.PREPARING
+    assert len(http.files_read()) == 4, "the next print reads its file again, as it may have been replaced"
+
+
+class _Unreadable(MoonrakerPrinting):
+    def __init__(self, gcode: bytes, failure: str) -> None:
+        super().__init__(gcode)
+        self.failure = failure
+
+    async def __call__(self, method, url, **request):
+        answer = await super().__call__(method, url, **request)
+        if "/server/files/gcodes/" in url and self.failure == "missing":
+            return 404, base64.b64encode(b"Not Found").decode()
+        if "/server/files/gcodes/" in url and self.failure == "too large":
+            raise RuntimeError("the reply passed 262144 bytes")
+        if "/server/files/metadata" in url and self.failure == "no metadata":
+            return 404, {"error": {"code": 404}}
+        return answer
+
+
+@pytest.mark.parametrize("failure", ["missing", "too large", "no metadata", "no marker"])
+async def test_klipper_watches_from_the_first_extrusion_when_the_first_layer_cannot_be_found(failure: str) -> None:
+    gcode = MACRO_ONLY_START.replace(b";LAYER_CHANGE", b";NEW_LAYER") if failure == "no marker" else PRIMES_BEFORE_LEVELLING
+    if failure == "no metadata":
+        gcode = b";" + b"A" * (klipper._FIRST_LAYER_SCAN_BYTES) + b"\n" + gcode
+    http = _Unreadable(gcode, failure)
+    adapter = klipper.KlipperAdapter()
+    http.poll(position=10)
+    assert (await adapter.fetch_state(http, {"base_url": "http://kl"})).status is DeviceStatus.PRINTING
+    await adapter.fetch_state(http, {"base_url": "http://kl"})
+    assert len(http.files_read()) == 2, "a file that could not be read is not asked for again every poll"
+
+
+@pytest.mark.parametrize(
+    ("toolhead", "queries"),
+    [
+        ({"extruder": "extruder2"}, ["print_stats&virtual_sdcard&toolhead=extruder&extruder&heater_bed", "extruder2=temperature,target"]),
+        ({"extruder": "extruder"}, ["print_stats&virtual_sdcard&toolhead=extruder&extruder&heater_bed"]),
+        ({"extruder": ""}, ["print_stats&virtual_sdcard&toolhead=extruder&extruder&heater_bed"]),
+        ({}, ["print_stats&virtual_sdcard&toolhead=extruder&extruder&heater_bed"]),
+    ],
+    ids=["toolchanger on its third tool", "first tool", "no extruder", "no toolhead"],
+)
+async def test_klipper_reads_the_nozzle_of_the_toolhead_in_use(toolhead: dict[str, str], queries: list[str]) -> None:
+    extruders = {"extruder": {"temperature": 25.4, "target": 0.0}, "extruder2": {"temperature": 219.6, "target": 220.0}}
+    http = RoutedHttp(
+        {
+            "extruder2=": (200, {"result": {"status": {"extruder2": extruders["extruder2"]}}}),
+            "objects/query": (200, {"result": {"status": {"print_stats": {"state": "standby"}, "toolhead": toolhead, "extruder": extruders["extruder"]}}}),
+        }
+    )
+    state = await INTEGRATIONS["klipper"].fetch_state(http, {"base_url": "http://kl"})
+    assert [call["url"].split("?", 1)[1] for call in http.calls] == queries
+    assert state.public()["nozzle"]["actual"] == extruders[toolhead.get("extruder") or "extruder"]["temperature"]
 
 
 async def test_klipper_heater_targets_go_through_gcode_script() -> None:
     http = RecordingHttp(body=MOONRAKER_OK)
     await INTEGRATIONS["klipper"].heat(http, {"base_url": "http://kl/", "api_key": "kk"}, "nozzle", 215.0)
     assert (http.last["method"], http.last["url"]) == ("POST", "http://kl/printer/gcode/script")
-    assert http.last["json"] == {"script": "SET_HEATER_TEMPERATURE HEATER=extruder TARGET=215"}
+    assert http.last["json"] == {"script": "M104 S215"}, "M104 heats the toolhead in use, whichever it is"
     assert http.last["headers"] == {"X-Api-Key": "kk"}
     await INTEGRATIONS["klipper"].heat(http, {"base_url": "http://kl"}, "bed", 0.0)
-    assert http.last["json"] == {"script": "SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=0"}
+    assert http.last["json"] == {"script": "M140 S0"}
     with pytest.raises(RuntimeError, match="bed"):
         await INTEGRATIONS["klipper"].heat(RecordingHttp(status=400), {"base_url": "http://kl"}, "bed", 60.0)
 
@@ -2179,23 +2326,26 @@ async def test_elegoo_moonraker_reuses_klipper_protocol() -> None:
     body = {
         "result": {
             "status": {
-                "print_stats": {"state": "printing", "filename": "part.gcode", "print_duration": 60.0},
+                "print_stats": {"state": "printing", "filename": "part.gcode", "print_duration": 60.0, "filament_used": 0.0},
                 "virtual_sdcard": {"progress": 0.5},
             }
         }
     }
     http = RecordingHttp(body=body)
     state = await INTEGRATIONS["elegoo"].fetch_state(http, ELEGOO_MOONRAKER_CONFIG)
+    assert state.status is DeviceStatus.PREPARING
+    body["result"]["status"]["print_stats"]["filament_used"] = 4.2
+    state = await INTEGRATIONS["elegoo"].fetch_state(http, ELEGOO_MOONRAKER_CONFIG)
     assert state.status is DeviceStatus.PRINTING
     assert state.progress == 50.0
-    assert http.last["url"] == "http://192.168.1.91:7125/printer/objects/query?print_stats&virtual_sdcard&extruder&heater_bed"
+    assert http.last["url"] == "http://192.168.1.91:7125/printer/objects/query?print_stats&virtual_sdcard&toolhead=extruder&extruder&heater_bed"
     assert http.last["headers"] == {"X-Api-Key": "secret"}
     http = RecordingHttp(body=MOONRAKER_OK)
     await INTEGRATIONS["elegoo"].send(http, ELEGOO_MOONRAKER_CONFIG, DeviceAction.PAUSE)
     assert http.last["url"] == "http://192.168.1.91:7125/printer/print/pause"
     await INTEGRATIONS["elegoo"].heat(http, ELEGOO_MOONRAKER_CONFIG, "bed", 60.0)
     assert http.last["url"] == "http://192.168.1.91:7125/printer/gcode/script"
-    assert http.last["json"] == {"script": "SET_HEATER_TEMPERATURE HEATER=heater_bed TARGET=60"}
+    assert http.last["json"] == {"script": "M140 S60"}
 
 
 def test_elegoo_offers_both_families_and_hides_their_credentials() -> None:

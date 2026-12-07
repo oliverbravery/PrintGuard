@@ -6,10 +6,13 @@ Authorization (trusted_clients, API keys): https://moonraker.readthedocs.io/en/l
 
 from __future__ import annotations
 
+import base64
+import logging
 import re
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
+from .. import gcode
 from ..adapters import multipart_form
 from ..cameras import webrtc_endpoint, whep_endpoint
 from .base import DeviceAction, DeviceState, DeviceStatus, Heater, HttpFn, IntegrationAdapter, PrintOutcome, require_reply, webcam_url
@@ -18,7 +21,14 @@ _UPLOAD_TIMEOUT_S = 180.0
 _API_PORTS = range(7125, 7200)
 """Moonraker's own ports: 7125, one more for each further instance on the host, and 7130 for TLS."""
 _OK = {"result": "ok"}
-_HEATERS = {"nozzle": "extruder", "bed": "heater_bed"}
+_HEATER_GCODE = {"nozzle": "M104", "bed": "M140"}
+"""The commands that set each heater's target, which Klipper applies to the toolhead in use."""
+_NOTHING_EXTRUDED_MM = 1e-7
+"""The filament print_stats still counts as none extruded, as Klipper itself does."""
+_FIRST_LAYER_LOOKBACK_BYTES = 8 * 1024
+"""How far before Moonraker's gcode_start_byte the first layer is looked for, since a start code that is only a macro call puts that byte inside the first layer."""
+_FIRST_LAYER_SCAN_BYTES = 256 * 1024
+"""How much of a file is read looking for its first layer, once a print."""
 _STATUS_MAP = {
     "printing": DeviceStatus.PRINTING,
     "paused": DeviceStatus.PAUSED,
@@ -28,6 +38,8 @@ _STATUS_MAP = {
     "error": DeviceStatus.ERROR,
 }
 _OUTCOMES = {"complete": PrintOutcome.FINISHED, "cancelled": PrintOutcome.CANCELLED}
+
+logger = logging.getLogger(__name__)
 
 
 class KlipperAdapter(IntegrationAdapter):
@@ -57,37 +69,48 @@ class KlipperAdapter(IntegrationAdapter):
         "required": ["base_url"],
     }
 
+    def __init__(self) -> None:
+        self._first_layers: dict[str, tuple[tuple[str, int], int | None]] = {}
+
     def _headers(self, config: dict[str, Any]) -> dict[str, str]:
         key = str(config.get("api_key") or "")
         return {"X-Api-Key": key} if key else {}
 
     async def fetch_state(self, http: HttpFn, config: dict[str, Any]) -> DeviceState:
-        """Queries print_stats, virtual_sdcard and the two heaters in one call.
+        """Queries print_stats, virtual_sdcard, the toolhead in use and the two heaters.
 
-        Klipper keeps no estimate of its own, so the time left is projected
-        from how long the print has run against how far through the file it is.
-        Its print duration only starts at the first extrusion, so the print
-        reads as 0% through while the printer heats and levels, where the file
-        position alone would already count the start code and thumbnails.
+        A print reads as preparing, at 0% through, until it has extruded and
+        read past the file's first-layer marker, so a start code that primes
+        the nozzle before it levels the bed is not taken for the print. A file
+        with no marker it can find starts at the first extrusion. Klipper keeps
+        no estimate of its own, so the time left is projected from how long the
+        print has run against how far through the file it is. The nozzle is
+        the active toolhead's, which costs a second query on a toolchanger
+        using any but its first.
 
         Raises:
             PermissionError: If Moonraker rejects the API key, or wants one.
             RuntimeError: If it answers with anything but the objects.
         """
-        url = f"{config['base_url'].rstrip('/')}/printer/objects/query?print_stats&virtual_sdcard&extruder&heater_bed"
-        status, body = await http("GET", url, headers=self._headers(config))
-        if status in (401, 403):
-            raise PermissionError(f"Moonraker rejected the API key: HTTP {status}")
-        if status != 200 or not isinstance(body, dict):
-            raise RuntimeError(f"Moonraker did not answer like its API: HTTP {status}")
-        objects = (body.get("result") or {}).get("status") or {}
-        stats = objects.get("print_stats") or {}
+        objects = await self._objects(http, config, "print_stats&virtual_sdcard&toolhead=extruder&extruder&heater_bed")
+        active = (objects.get("toolhead") or {}).get("extruder") or "extruder"
+        if active != "extruder":
+            objects |= await self._objects(http, config, f"{quote(active, safe='')}=temperature,target")
+        stats, sdcard = objects.get("print_stats") or {}, objects.get("virtual_sdcard") or {}
         state = str(stats.get("state", "")).lower()
+        status = _STATUS_MAP.get(state, DeviceStatus.UNKNOWN)
+        if status in (DeviceStatus.PRINTING, DeviceStatus.PAUSED):
+            started = await self._past_start_code(http, config, stats, sdcard)
+        else:
+            started = True
+            self._first_layers.pop(config["base_url"].rstrip("/"), None)
+        if not started and status is DeviceStatus.PRINTING:
+            status = DeviceStatus.PREPARING
         duration = float(stats.get("print_duration") or 0.0)
-        fraction = float((objects.get("virtual_sdcard") or {}).get("progress") or 0.0) if duration > 0.0 else 0.0
-        extruder, bed = objects.get("extruder") or {}, objects.get("heater_bed") or {}
+        fraction = float(sdcard.get("progress") or 0.0) if started and duration > 0.0 else 0.0
+        extruder, bed = objects.get(active) or {}, objects.get("heater_bed") or {}
         return DeviceState(
-            _STATUS_MAP.get(state, DeviceStatus.UNKNOWN),
+            status,
             fraction * 100.0,
             stats.get("filename") or None,
             remaining_s=int(duration * (1.0 - fraction) / fraction) if fraction > 0.0 else None,
@@ -95,6 +118,74 @@ class KlipperAdapter(IntegrationAdapter):
             bed=Heater.reported(bed.get("temperature"), bed.get("target")),
             outcome=_OUTCOMES.get(state),
         )
+
+    async def _objects(self, http: HttpFn, config: dict[str, Any], query: str) -> dict[str, Any]:
+        """Queries Klipper's printer objects through /printer/objects/query.
+
+        Raises:
+            PermissionError: If Moonraker rejects the API key, or wants one.
+            RuntimeError: If it answers with anything but the objects.
+        """
+        status, body = await http("GET", f"{config['base_url'].rstrip('/')}/printer/objects/query?{query}", headers=self._headers(config))
+        if status in (401, 403):
+            raise PermissionError(f"Moonraker rejected the API key: HTTP {status}")
+        if status != 200 or not isinstance(body, dict):
+            raise RuntimeError(f"Moonraker did not answer like its API: HTTP {status}")
+        return (body.get("result") or {}).get("status") or {}
+
+    async def _past_start_code(self, http: HttpFn, config: dict[str, Any], stats: dict[str, Any], sdcard: dict[str, Any]) -> bool:
+        """Whether a print has extruded and read past its file's first-layer marker.
+
+        Anything Klipper leaves out counts as past it, since failing towards
+        watching is the safe direction.
+
+        Args:
+            http: The platform's HTTP function.
+            config: The printer's connection.
+            stats: Klipper's print_stats.
+            sdcard: Klipper's virtual_sdcard.
+        """
+        used = stats.get("filament_used")
+        if used is not None and float(used) < _NOTHING_EXTRUDED_MM:
+            return False
+        filename, position, size = stats.get("filename"), sdcard.get("file_position"), sdcard.get("file_size")
+        if not (filename and isinstance(position, int) and isinstance(size, int)):
+            return True
+        base = config["base_url"].rstrip("/")
+        cached = self._first_layers.get(base)
+        if cached is None or cached[0] != (filename, size):
+            cached = self._first_layers[base] = ((filename, size), await self._first_layer(http, config, filename))
+        return cached[1] is None or position >= cached[1]
+
+    async def _first_layer(self, http: HttpFn, config: dict[str, Any], filename: str) -> int | None:
+        """Finds the byte a file's first layer starts at, reading only the part of it after the header.
+
+        Args:
+            http: The platform's HTTP function.
+            config: The printer's connection.
+            filename: The file, as print_stats names it.
+
+        Returns:
+            The byte offset, or None when the file has no marker within reach
+            or could not be read.
+        """
+        base, headers = config["base_url"].rstrip("/"), self._headers(config)
+        try:
+            status, body = await http("GET", f"{base}/server/files/metadata?filename={quote(filename)}", headers=headers)
+            start_byte = (body.get("result") or {}).get("gcode_start_byte") if status == 200 and isinstance(body, dict) else None
+            start = max(0, start_byte - _FIRST_LAYER_LOOKBACK_BYTES) if isinstance(start_byte, int) else 0
+            status, body = await http(
+                "GET",
+                f"{base}/server/files/gcodes/{quote(filename)}",
+                headers={**headers, "Range": f"bytes={start}-{start + _FIRST_LAYER_SCAN_BYTES - 1}"},
+                binary=True,
+                max_bytes=_FIRST_LAYER_SCAN_BYTES,
+            )
+            offset = gcode.first_layer_offset(base64.b64decode(body)) if status in (200, 206) else None
+        except Exception as exc:
+            logger.info("could not read where %s starts its first layer, so it is watched from the first extrusion: %s", filename, exc)
+            return None
+        return None if offset is None else offset + (start if status == 206 else 0)
 
     async def send(self, http: HttpFn, config: dict[str, Any], action: DeviceAction) -> None:
         """Issues pause/resume/cancel through /printer/print endpoints, which answer ``{"result": "ok"}``.
@@ -110,7 +201,7 @@ class KlipperAdapter(IntegrationAdapter):
         require_reply("Moonraker", action.value, status, body == _OK)
 
     async def heat(self, http: HttpFn, config: dict[str, Any], heater: str, target: float) -> None:
-        """Sets a heater target with SET_HEATER_TEMPERATURE through /printer/gcode/script.
+        """Sets a heater target with M104 or M140 through /printer/gcode/script, the nozzle's on the toolhead in use.
 
         Raises:
             RuntimeError: If Moonraker rejects the target or answers with anything but ``{"result": "ok"}``.
@@ -119,7 +210,7 @@ class KlipperAdapter(IntegrationAdapter):
             "POST",
             f"{config['base_url'].rstrip('/')}/printer/gcode/script",
             headers=self._headers(config),
-            json={"script": f"SET_HEATER_TEMPERATURE HEATER={_HEATERS[heater]} TARGET={target:g}"},
+            json={"script": f"{_HEATER_GCODE[heater]} S{target:g}"},
         )
         require_reply("Moonraker", f"the {heater} target", status, body == _OK)
 
