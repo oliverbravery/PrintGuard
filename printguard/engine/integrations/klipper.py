@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -42,6 +43,20 @@ _OUTCOMES = {"complete": PrintOutcome.FINISHED, "cancelled": PrintOutcome.CANCEL
 logger = logging.getLogger(__name__)
 
 
+@dataclass
+class _Job:
+    """One print's file, where its first layer starts and whether it has got there."""
+
+    file: tuple[Any, Any]
+    first_layer: int | None
+    started: bool = False
+
+
+def _active_extruder(objects: dict[str, Any]) -> str:
+    """Names the extruder of the toolhead in use, from Klipper's toolhead object."""
+    return (objects.get("toolhead") or {}).get("extruder") or "extruder"
+
+
 class KlipperAdapter(IntegrationAdapter):
     """Talks to Moonraker's HTTP API, optionally with an API key."""
 
@@ -70,7 +85,7 @@ class KlipperAdapter(IntegrationAdapter):
     }
 
     def __init__(self) -> None:
-        self._first_layers: dict[str, tuple[tuple[str, int], int | None]] = {}
+        self._jobs: dict[str, _Job] = {}
 
     def _headers(self, config: dict[str, Any]) -> dict[str, str]:
         key = str(config.get("api_key") or "")
@@ -79,21 +94,22 @@ class KlipperAdapter(IntegrationAdapter):
     async def fetch_state(self, http: HttpFn, config: dict[str, Any]) -> DeviceState:
         """Queries print_stats, virtual_sdcard, the toolhead in use and the two heaters.
 
-        A print reads as preparing, at 0% through, until it has extruded and
-        read past the file's first-layer marker, so a start code that primes
-        the nozzle before it levels the bed is not taken for the print. A file
-        with no marker it can find starts at the first extrusion. Klipper keeps
-        no estimate of its own, so the time left is projected from how long the
-        print has run against how far through the file it is. The nozzle is
-        the active toolhead's, which costs a second query on a toolchanger
-        using any but its first.
+        A print reads as preparing, at 0% through, until it has read past the
+        file's first-layer marker, so a start code that primes the nozzle
+        before it levels the bed is not taken for the print. A file with no
+        marker it can find starts at the first extrusion. Once started a print
+        stays started until it ends, through a pause or a filament change that
+        winds the extruder back. Klipper keeps no estimate of its own, so the
+        time left is projected from how long the print has run against how far
+        through the file it is. The nozzle is the active toolhead's, which
+        costs a second query on a toolchanger using any but its first.
 
         Raises:
             PermissionError: If Moonraker rejects the API key, or wants one.
             RuntimeError: If it answers with anything but the objects.
         """
         objects = await self._objects(http, config, "print_stats&virtual_sdcard&toolhead=extruder&extruder&heater_bed")
-        active = (objects.get("toolhead") or {}).get("extruder") or "extruder"
+        active = _active_extruder(objects)
         if active != "extruder":
             objects |= await self._objects(http, config, f"{quote(active, safe='')}=temperature,target")
         stats, sdcard = objects.get("print_stats") or {}, objects.get("virtual_sdcard") or {}
@@ -103,7 +119,8 @@ class KlipperAdapter(IntegrationAdapter):
             started = await self._past_start_code(http, config, stats, sdcard)
         else:
             started = True
-            self._first_layers.pop(config["base_url"].rstrip("/"), None)
+            if status is not DeviceStatus.UNKNOWN:
+                self._jobs.pop(config["base_url"].rstrip("/"), None)
         if not started and status is DeviceStatus.PRINTING:
             status = DeviceStatus.PREPARING
         duration = float(stats.get("print_duration") or 0.0)
@@ -134,10 +151,12 @@ class KlipperAdapter(IntegrationAdapter):
         return (body.get("result") or {}).get("status") or {}
 
     async def _past_start_code(self, http: HttpFn, config: dict[str, Any], stats: dict[str, Any], sdcard: dict[str, Any]) -> bool:
-        """Whether a print has extruded and read past its file's first-layer marker.
+        """Whether a print has read past its file's first-layer marker, or extruded where there is none.
 
         Anything Klipper leaves out counts as past it, since failing towards
-        watching is the safe direction.
+        watching is the safe direction. Filament is only read until the print
+        starts, as print_stats counts a retraction against it and a filament
+        change can take it below zero.
 
         Args:
             http: The platform's HTTP function.
@@ -145,20 +164,24 @@ class KlipperAdapter(IntegrationAdapter):
             stats: Klipper's print_stats.
             sdcard: Klipper's virtual_sdcard.
         """
-        used = stats.get("filament_used")
-        if used is not None and float(used) < _NOTHING_EXTRUDED_MM:
-            return False
         filename, position, size = stats.get("filename"), sdcard.get("file_position"), sdcard.get("file_size")
-        if not (filename and isinstance(position, int) and isinstance(size, int)):
-            return True
         base = config["base_url"].rstrip("/")
-        cached = self._first_layers.get(base)
-        if cached is None or cached[0] != (filename, size):
-            cached = self._first_layers[base] = ((filename, size), await self._first_layer(http, config, filename))
-        return cached[1] is None or position >= cached[1]
+        job = self._jobs.get(base)
+        if job is None or job.file != (filename, size):
+            first_layer = await self._first_layer(http, config, filename) if filename and isinstance(size, int) else None
+            job = self._jobs[base] = _Job((filename, size), first_layer)
+        if not job.started and job.first_layer is not None and isinstance(position, int):
+            job.started = position >= job.first_layer
+        elif not job.started:
+            used = stats.get("filament_used")
+            job.started = used is None or float(used) >= _NOTHING_EXTRUDED_MM
+        return job.started
 
     async def _first_layer(self, http: HttpFn, config: dict[str, Any], filename: str) -> int | None:
         """Finds the byte a file's first layer starts at, reading only the part of it after the header.
+
+        A window that starts partway into the file starts mid-line, so its
+        first line is left out.
 
         Args:
             http: The platform's HTTP function.
@@ -181,11 +204,19 @@ class KlipperAdapter(IntegrationAdapter):
                 binary=True,
                 max_bytes=_FIRST_LAYER_SCAN_BYTES,
             )
-            offset = gcode.first_layer_offset(base64.b64decode(body)) if status in (200, 206) else None
+            if status not in (200, 206):
+                return None
+            data = base64.b64decode(body)
+            if status == 200:
+                start = 0
+            elif start:
+                skipped = data.index(b"\n") + 1
+                data, start = data[skipped:], start + skipped
+            offset = gcode.first_layer_offset(data)
         except Exception as exc:
             logger.info("could not read where %s starts its first layer, so it is watched from the first extrusion: %s", filename, exc)
             return None
-        return None if offset is None else offset + (start if status == 206 else 0)
+        return None if offset is None else start + offset
 
     async def send(self, http: HttpFn, config: dict[str, Any], action: DeviceAction) -> None:
         """Issues pause/resume/cancel through /printer/print endpoints, which answer ``{"result": "ok"}``.

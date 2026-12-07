@@ -875,3 +875,18 @@ def test_the_first_layer_is_found_where_each_slicer_marks_it(before: bytes, laye
 )
 def test_text_that_only_looks_like_a_first_layer_or_a_later_layer_is_not_taken_for_one(gcode_text: bytes) -> None:
     assert gcode.first_layer_offset(gcode_text) is None, "a later layer taken for the first would leave the first unwatched"
+
+
+@pytest.mark.parametrize(
+    ("layers", "expected"),
+    [
+        (b";LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\n", 0),
+        (b"; CHANGE_LAYER\n; Z_HEIGHT: 0.28\n; LAYER_HEIGHT: 0.28\n", 0),
+        (b";LAYER_CHANGE\r\n; Z_HEIGHT: 0.2\r\n;HEIGHT:0.2\r\n", 0),
+        (b";LAYER_CHANGE\n;Z:0.4\n;HEIGHT:0.2\n;LAYER_CHANGE\n;Z:0.6\n;HEIGHT:0.2\n", None),
+        (b"; CHANGE_LAYER\n; Z_HEIGHT: 0.4\n; LAYER_HEIGHT: 0.2\n", None),
+    ],
+    ids=["PrusaSlicer", "Bambu Studio", "OrcaSlicer for a Bambu Lab printer, CRLF", "PrusaSlicer's second layer", "Bambu Studio's second layer"],
+)
+def test_a_marker_written_before_every_layer_is_the_first_only_where_its_height_is_its_z(layers: bytes, expected: int | None) -> None:
+    assert gcode.first_layer_offset(layers) == expected, "each slicer writes the first layer's height as its Z, and a later layer's as the step up to it"
