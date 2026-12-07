@@ -69,12 +69,14 @@ _THREADS = ThreadPoolExecutor(max_workers=16, thread_name_prefix="bambu")
 
 _STATUS_MAP = {
     "running": DeviceStatus.PRINTING,
-    "prepare": DeviceStatus.PRINTING,
+    "prepare": DeviceStatus.PREPARING,
     "pause": DeviceStatus.PAUSED,
     "idle": DeviceStatus.IDLE,
     "finish": DeviceStatus.IDLE,
     "failed": DeviceStatus.IDLE,
 }
+_UNCLAIMED_STAGES = (0, -1, 255)
+"""The stg_cur while no start-code step is running: printing, none claimed on an H2S, or before the first step and on the last layer."""
 _CANCELLED = 0x0300400C
 """The print_error a FAILED job carries when it was cancelled, the HMS code Bambu names "Printing was cancelled"."""
 
@@ -287,17 +289,28 @@ class BambuAdapter(IntegrationAdapter):
         print_error tells the two apart, so a FAILED job reads as cancelled when
         that is the cancellation code and as nothing otherwise. A fault the
         printer stops for mid-job is reported as PAUSE.
+
+        PREPARE is the file downloading, and the start code then runs under
+        RUNNING with each step it claims in stg_cur and layer_num still 0, so
+        both read as preparing, at 0% since mc_percent is stale or counts the
+        start code. Steps mid-print, such as a filament change, come with a
+        layer_num of 1 or more. A first RUNNING report still carrying the last
+        print's layer reads as printing for one poll.
         """
         report = await asyncio.wait_for(_blocking(self._pull_report, config), _DEADLINE_S)
         if not report:
             return DeviceState(DeviceStatus.OFFLINE)
         state = str(report.get("gcode_state", "")).lower()
-        progress = float(report.get("mc_percent") or 0.0)
+        status = _STATUS_MAP.get(state, DeviceStatus.UNKNOWN)
+        stage = report.get("stg_cur")
+        if status is DeviceStatus.PRINTING and report.get("layer_num") == 0 and type(stage) is int and stage not in _UNCLAIMED_STAGES:
+            status = DeviceStatus.PREPARING
+        progress = 0.0 if status is DeviceStatus.PREPARING else float(report.get("mc_percent") or 0.0)
         job = report.get("subtask_name") or report.get("gcode_file") or None
         remaining = report.get("mc_remaining_time")
         cancelled = state == "failed" and report.get("print_error") == _CANCELLED
         return DeviceState(
-            _STATUS_MAP.get(state, DeviceStatus.UNKNOWN),
+            status,
             progress,
             job,
             remaining_s=int(remaining) * 60 if remaining is not None else None,

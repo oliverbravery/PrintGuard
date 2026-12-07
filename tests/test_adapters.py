@@ -507,7 +507,7 @@ async def test_octoprint_action_payloads() -> None:
 @pytest.mark.parametrize(
     ("job", "expected"),
     [
-        ("pre_print", DeviceStatus.PRINTING),
+        ("pre_print", DeviceStatus.PREPARING),
         ("printing", DeviceStatus.PRINTING),
         ("resuming", DeviceStatus.PRINTING),
         ("pausing", DeviceStatus.PAUSED),
@@ -989,7 +989,7 @@ BAMBU_CONFIG = {"host": "192.168.1.70", "serial": "01S00A", "access_code": "1234
     ("gcode_state", "print_error", "expected", "outcome"),
     [
         ("RUNNING", 0, DeviceStatus.PRINTING, None),
-        ("PREPARE", 0, DeviceStatus.PRINTING, None),
+        ("PREPARE", 0, DeviceStatus.PREPARING, None),
         ("PAUSE", 0, DeviceStatus.PAUSED, None),
         ("IDLE", 0, DeviceStatus.IDLE, None),
         ("FINISH", 0, DeviceStatus.IDLE, PrintOutcome.FINISHED),
@@ -1013,11 +1013,34 @@ async def test_bambu_normalises_states(monkeypatch, gcode_state: str, print_erro
     monkeypatch.setattr(INTEGRATIONS["bambu"], "_pull_report", lambda config: report)
     state = await INTEGRATIONS["bambu"].fetch_state(None, BAMBU_CONFIG)
     assert state.status is expected and state.outcome is outcome
-    assert state.progress == 42.0
+    assert state.progress == (0.0 if expected is DeviceStatus.PREPARING else 42.0), "a file downloading carries the last print's progress"
     assert state.job == "z.3mf"
     assert state.remaining_s == 75 * 60, "the report counts minutes"
     assert state.public()["nozzle"] == {"actual": 219.5, "target": 220.0}
     assert state.public()["bed"] == {"actual": 54.9, "target": 55.0}
+
+
+@pytest.mark.parametrize(
+    ("layer_num", "stg_cur", "expected"),
+    [
+        (0, 2, DeviceStatus.PREPARING),
+        (0, 14, DeviceStatus.PREPARING),
+        (0, 0, DeviceStatus.PRINTING),
+        (0, 255, DeviceStatus.PRINTING),
+        (0, -1, DeviceStatus.PRINTING),
+        (1, 4, DeviceStatus.PRINTING),
+        (357, 2, DeviceStatus.PRINTING),
+        (None, 2, DeviceStatus.PRINTING),
+        (0, None, DeviceStatus.PRINTING),
+        (0, True, DeviceStatus.PRINTING),
+    ],
+)
+async def test_bambu_is_preparing_while_the_start_code_runs_before_the_first_layer(monkeypatch, layer_num: Any, stg_cur: Any, expected: DeviceStatus) -> None:
+    report = {"gcode_state": "RUNNING", "mc_percent": 36, "layer_num": layer_num, "stg_cur": stg_cur}
+    monkeypatch.setattr(INTEGRATIONS["bambu"], "_pull_report", lambda config: report)
+    state = await INTEGRATIONS["bambu"].fetch_state(None, BAMBU_CONFIG)
+    assert state.status is expected, "a step mid-print, such as a filament change, is still the print"
+    assert state.progress == (0.0 if expected is DeviceStatus.PREPARING else 36.0), "the start code is not the print"
 
 
 async def test_bambu_heater_targets_are_gcode_lines(monkeypatch) -> None:
@@ -1593,6 +1616,23 @@ async def test_creality_normalises_creality_prints_state_codes(creality_printer,
     creality_printer.report["state"] = code
     state = await creality_adapter.fetch_state(None, CREALITY_CONFIG)
     assert state.status is expected and state.outcome is outcome
+
+
+@pytest.mark.parametrize(
+    ("code", "self_test", "expected"),
+    [
+        (1, 50, DeviceStatus.PREPARING),
+        (1, "50", DeviceStatus.PREPARING),
+        (1, 50.5, DeviceStatus.PREPARING),
+        (1, 0, DeviceStatus.PRINTING),
+        (1, 100, DeviceStatus.PRINTING),
+        (1, None, DeviceStatus.PRINTING),
+        (5, 50, DeviceStatus.PAUSED),
+    ],
+)
+async def test_creality_is_preparing_while_its_self_test_runs(creality_printer, creality_adapter, code: int, self_test: Any, expected: DeviceStatus) -> None:
+    creality_printer.report.update(state=code, withSelfTest=self_test)
+    assert (await creality_adapter.fetch_state(None, CREALITY_CONFIG)).status is expected
 
 
 async def test_creality_skips_what_is_not_state_and_answers_the_heartbeat(creality_printer, creality_adapter) -> None:
