@@ -522,7 +522,7 @@ async def test_ultimaker_reads_the_printers_own_job(job: str, expected: DeviceSt
     http = RoutedHttp({"/api/v1/printer": (200, ULTIMAKER_PRINTER), "/api/v1/print_job": (200, {**ULTIMAKER_JOB, "state": job})})
     state = await INTEGRATIONS["ultimaker"].fetch_state(http, {"base_url": "http://um.lan/"})
     assert state.status is expected
-    assert (state.job, state.progress, state.remaining_s) == ("benchy", 25.0, 2700)
+    assert (state.job, state.progress, state.remaining_s) == ("benchy", 0.0 if expected is DeviceStatus.PREPARING else 25.0, 2700)
     assert state.public()["nozzle"] == {"actual": 214.9, "target": 215.0}, "the first extruder is the nozzle"
     assert state.public()["bed"] == {"actual": 60.1, "target": 60.0}
     assert [call["url"] for call in http.calls] == ["http://um.lan/api/v1/printer", "http://um.lan/api/v1/print_job"]
@@ -1631,8 +1631,10 @@ async def test_creality_normalises_creality_prints_state_codes(creality_printer,
     ],
 )
 async def test_creality_is_preparing_while_its_self_test_runs(creality_printer, creality_adapter, code: int, self_test: Any, expected: DeviceStatus) -> None:
-    creality_printer.report.update(state=code, withSelfTest=self_test)
-    assert (await creality_adapter.fetch_state(None, CREALITY_CONFIG)).status is expected
+    creality_printer.report.update(state=code, withSelfTest=self_test, printProgress=100)
+    state = await creality_adapter.fetch_state(None, CREALITY_CONFIG)
+    assert state.status is expected
+    assert state.progress == (0.0 if expected is DeviceStatus.PREPARING else 100.0), "the last print's 100% is not this one's"
 
 
 async def test_creality_skips_what_is_not_state_and_answers_the_heartbeat(creality_printer, creality_adapter) -> None:

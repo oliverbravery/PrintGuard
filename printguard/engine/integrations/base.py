@@ -106,7 +106,8 @@ class DeviceState:
 
     Attributes:
         status: Canonical printer state.
-        progress: Job completion percentage in [0, 100].
+        progress: Job completion percentage in [0, 100], and 0 while the
+            printer prepares, since a service may still report the last job's.
         job: Name of the active job file, if any.
         remaining_s: Seconds the service expects the job to take from now,
             or None where it does not say.
@@ -125,7 +126,7 @@ class DeviceState:
     outcome: PrintOutcome | None = None
 
     def __post_init__(self) -> None:
-        self.progress = clamp("progress", self.progress, 0.0, 100.0)
+        self.progress = 0.0 if self.status is DeviceStatus.PREPARING else clamp("progress", self.progress, 0.0, 100.0)
         if self.status is DeviceStatus.ERROR:
             self.outcome = PrintOutcome.ERROR
 
