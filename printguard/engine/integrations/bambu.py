@@ -45,6 +45,7 @@ import ssl
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from typing import Any, Callable
 
 import paho.mqtt.client as mqtt
@@ -76,7 +77,9 @@ _STATUS_MAP = {
     "failed": DeviceStatus.IDLE,
 }
 _UNCLAIMED_STAGES = (0, -1, 255)
-"""The stg_cur while no start-code step is running: printing, none claimed on an H2S, or before the first step and on the last layer."""
+"""The stg_cur while no start-code step is running: printing, none claimed on an H2S, or before the first step and on the last layer. The P2S start code also claims 255 between two steps."""
+_FIRST_CLAIM_S = 60.0
+"""How long a running job that has claimed no start-code step yet stays preparing. Stock start code claims its first within about 15 s, after the chime and bed moves."""
 _CANCELLED = 0x0300400C
 """The print_error a FAILED job carries when it was cancelled, the HMS code Bambu names "Printing was cancelled"."""
 
@@ -244,6 +247,16 @@ class _Session:
             return
 
 
+@dataclass
+class _Start:
+    """How far one job has got through its start code, from PREPARE until it prints."""
+
+    stage: int | None
+    claimed: bool = False
+    running_since: float | None = None
+    printing: bool = False
+
+
 class BambuAdapter(IntegrationAdapter):
     """Talks to a Bambu Lab printer's local MQTT API in LAN Only Mode."""
 
@@ -277,6 +290,7 @@ class BambuAdapter(IntegrationAdapter):
         self._sessions: dict[tuple[str, str, str], _Session] = {}
         self._session_locks: dict[tuple[str, str, str], threading.Lock] = {}
         self._reported: set[tuple[str, str, str]] = set()
+        self._starts: dict[tuple[str, str, str], _Start] = {}
 
     async def fetch_state(self, http: HttpFn, config: dict[str, Any]) -> DeviceState:
         """Normalises gcode_state from the printer's latest merged report.
@@ -291,33 +305,69 @@ class BambuAdapter(IntegrationAdapter):
         printer stops for mid-job is reported as PAUSE.
 
         PREPARE is the file downloading, and the start code then runs under
-        RUNNING with each step it claims in stg_cur and layer_num still 0, so
-        both read as preparing, at 0% since mc_percent is stale or counts the
-        start code. Steps mid-print, such as a filament change, come with a
-        layer_num of 1 or more. A first RUNNING report still carrying the last
-        print's layer reads as printing for one poll.
+        RUNNING, so a job reads as preparing through both until it prints, at
+        0% since mc_percent is stale or counts the start code.
         """
         report = await asyncio.wait_for(_blocking(self._pull_report, config), _DEADLINE_S)
         if not report:
             return DeviceState(DeviceStatus.OFFLINE)
         state = str(report.get("gcode_state", "")).lower()
         status = _STATUS_MAP.get(state, DeviceStatus.UNKNOWN)
-        stage = report.get("stg_cur")
-        if status is DeviceStatus.PRINTING and report.get("layer_num") == 0 and type(stage) is int and stage not in _UNCLAIMED_STAGES:
-            status = DeviceStatus.PREPARING
-        progress = 0.0 if status is DeviceStatus.PREPARING else float(report.get("mc_percent") or 0.0)
+        if status in (DeviceStatus.PREPARING, DeviceStatus.PRINTING):
+            status = self._through_start_code(self.connection_key(config), status, report)
+        elif status is DeviceStatus.IDLE:
+            self._starts.pop(self.connection_key(config), None)
         job = report.get("subtask_name") or report.get("gcode_file") or None
         remaining = report.get("mc_remaining_time")
         cancelled = state == "failed" and report.get("print_error") == _CANCELLED
         return DeviceState(
             status,
-            progress,
+            float(report.get("mc_percent") or 0.0),
             job,
             remaining_s=int(remaining) * 60 if remaining is not None else None,
             nozzle=Heater.reported(report.get("nozzle_temper"), report.get("nozzle_target_temper")),
             bed=Heater.reported(report.get("bed_temper"), report.get("bed_target_temper")),
             outcome=PrintOutcome.FINISHED if state == "finish" else PrintOutcome.CANCELLED if cancelled else None,
         )
+
+    def _through_start_code(self, key: tuple[str, str, str], status: DeviceStatus, report: dict[str, Any]) -> DeviceStatus:
+        """Holds a job as preparing from PREPARE until it prints, and as printing from then until it ends.
+
+        The start code claims each step in stg_cur and claims 0 as it hands
+        over to the first layer, whose layer change sets layer_num to 1, and
+        either ends preparing. Before its first claim stg_cur is unclaimed, or
+        still the last job's step after a cancel, so only a change counts as a
+        claim. A job seen first while running prepares only if a step is
+        claimed before its first layer. Anything that says less, a missing
+        field, a layer_num the P1 and A1 kept from the last job or a start code
+        that claims nothing for a minute, reads as printing, since failing
+        towards watching is the safe direction.
+
+        Args:
+            key: The printer's connection.
+            status: The status gcode_state reads as.
+            report: The printer's merged report.
+
+        Returns:
+            Preparing or printing.
+        """
+        stage = report.get("stg_cur") if type(report.get("stg_cur")) is int else None
+        layer = report.get("layer_num") if type(report.get("layer_num")) is int else None
+        claimed = stage is not None and stage not in _UNCLAIMED_STAGES
+        start = self._starts.get(key)
+        if start is None and status is DeviceStatus.PREPARING:
+            start = self._starts[key] = _Start(stage)
+        elif start is None:
+            start = self._starts[key] = _Start(stage, claimed, printing=not claimed or layer != 0)
+        if status is DeviceStatus.PRINTING and not start.printing:
+            now = time.monotonic()
+            if stage != start.stage:
+                start.stage, start.claimed = stage, start.claimed or claimed
+            if start.running_since is None:
+                start.running_since = now
+            unclaimed_for = 0.0 if start.claimed else now - start.running_since
+            start.printing = stage is None or layer != 0 or (start.claimed and stage == 0) or unclaimed_for > _FIRST_CLAIM_S
+        return DeviceStatus.PRINTING if start.printing else DeviceStatus.PREPARING
 
     async def send(self, http: HttpFn, config: dict[str, Any], action: DeviceAction) -> None:
         """Publishes a pause/resume/stop command to the request topic.

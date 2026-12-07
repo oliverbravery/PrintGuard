@@ -1048,8 +1048,9 @@ async def test_bambu_normalises_states(monkeypatch, gcode_state: str, print_erro
         "bed_temper": 54.9,
         "bed_target_temper": 55,
     }
-    monkeypatch.setattr(INTEGRATIONS["bambu"], "_pull_report", lambda config: report)
-    state = await INTEGRATIONS["bambu"].fetch_state(None, BAMBU_CONFIG)
+    adapter = BambuAdapter()
+    monkeypatch.setattr(adapter, "_pull_report", lambda config: report)
+    state = await adapter.fetch_state(None, BAMBU_CONFIG)
     assert state.status is expected and state.outcome is outcome
     assert state.progress == (0.0 if expected is DeviceStatus.PREPARING else 42.0), "a file downloading carries the last print's progress"
     assert state.job == "z.3mf"
@@ -1058,27 +1059,83 @@ async def test_bambu_normalises_states(monkeypatch, gcode_state: str, print_erro
     assert state.public()["bed"] == {"actual": 54.9, "target": 55.0}
 
 
-@pytest.mark.parametrize(
-    ("layer_num", "stg_cur", "expected"),
-    [
-        (0, 2, DeviceStatus.PREPARING),
-        (0, 14, DeviceStatus.PREPARING),
-        (0, 0, DeviceStatus.PRINTING),
-        (0, 255, DeviceStatus.PRINTING),
-        (0, -1, DeviceStatus.PRINTING),
-        (1, 4, DeviceStatus.PRINTING),
-        (357, 2, DeviceStatus.PRINTING),
-        (None, 2, DeviceStatus.PRINTING),
-        (0, None, DeviceStatus.PRINTING),
-        (0, True, DeviceStatus.PRINTING),
+PREPARING, PRINTING = DeviceStatus.PREPARING, DeviceStatus.PRINTING
+BAMBU_STARTS = {
+    "X1C stock start code": [
+        ("PREPARE", -1, 0, 0, PREPARING),
+        ("RUNNING", -1, 0, 0, PREPARING),
+        ("RUNNING", -1, 0, 14, PREPARING),
+        ("RUNNING", 54, 0, 20, PREPARING),
+        ("RUNNING", 14, 0, 200, PREPARING),
+        ("RUNNING", 1, 0, 300, PREPARING),
+        ("RUNNING", 8, 0, 500, PREPARING),
+        ("RUNNING", 0, 0, 600, PRINTING),
+        ("RUNNING", 0, 1, 610, PRINTING),
+        ("RUNNING", 4, 12, 2000, PRINTING),
+        ("PAUSE", 4, 12, 2100, DeviceStatus.PAUSED),
+        ("RUNNING", 0, 12, 2200, PRINTING),
     ],
-)
-async def test_bambu_is_preparing_while_the_start_code_runs_before_the_first_layer(monkeypatch, layer_num: Any, stg_cur: Any, expected: DeviceStatus) -> None:
-    report = {"gcode_state": "RUNNING", "mc_percent": 36, "layer_num": layer_num, "stg_cur": stg_cur}
-    monkeypatch.setattr(INTEGRATIONS["bambu"], "_pull_report", lambda config: report)
-    state = await INTEGRATIONS["bambu"].fetch_state(None, BAMBU_CONFIG)
-    assert state.status is expected, "a step mid-print, such as a filament change, is still the print"
-    assert state.progress == (0.0 if expected is DeviceStatus.PREPARING else 36.0), "the start code is not the print"
+    "P2S claiming 255 between steps": [
+        ("PREPARE", 255, 0, 0, PREPARING),
+        ("RUNNING", 54, 0, 5, PREPARING),
+        ("RUNNING", 1, 0, 60, PREPARING),
+        ("RUNNING", 255, 0, 120, PREPARING),
+        ("RUNNING", 51, 0, 180, PREPARING),
+        ("RUNNING", 0, 0, 200, PRINTING),
+    ],
+    "first layer before the claim of 0 is seen": [
+        ("PREPARE", 255, 0, 0, PREPARING),
+        ("RUNNING", 13, 0, 5, PREPARING),
+        ("RUNNING", 13, 1, 10, PRINTING),
+        ("RUNNING", 13, 0, 15, PRINTING),
+    ],
+    "P1S still on the step a cancelled job stopped at": [
+        ("FAILED", 54, 0, 0, DeviceStatus.IDLE),
+        ("PREPARE", 54, 0, 0, PREPARING),
+        ("RUNNING", 54, 0, 300, PREPARING),
+        ("RUNNING", 54, 0, 360, PREPARING),
+        ("RUNNING", 54, 0, 361, PRINTING),
+        ("RUNNING", 14, 0, 400, PRINTING),
+    ],
+    "P1S on the step a cancelled job stopped at, then claiming more": [
+        ("FAILED", 54, 0, 0, DeviceStatus.IDLE),
+        ("PREPARE", 54, 0, 0, PREPARING),
+        ("RUNNING", 14, 0, 30, PREPARING),
+        ("RUNNING", 1, 0, 300, PREPARING),
+        ("RUNNING", 0, 0, 400, PRINTING),
+    ],
+    "start code that claims nothing": [
+        ("PREPARE", 0, 0, 0, PREPARING),
+        ("RUNNING", 0, 0, 300, PREPARING),
+        ("RUNNING", 0, 0, 361, PRINTING),
+        ("RUNNING", 0, 0, 3600, PRINTING),
+    ],
+    "P1 keeping the last job's layer": [
+        ("FINISH", 255, 124, 0, DeviceStatus.IDLE),
+        ("PREPARE", 255, 124, 0, PREPARING),
+        ("RUNNING", 54, 124, 20, PRINTING),
+        ("RUNNING", 14, 0, 40, PRINTING),
+    ],
+    "no layer_num": [("PREPARE", 255, None, 0, PREPARING), ("RUNNING", 54, None, 20, PRINTING)],
+    "no stg_cur": [("PREPARE", None, 0, 0, PREPARING), ("RUNNING", None, 0, 20, PRINTING), ("RUNNING", 14, 0, 30, PRINTING)],
+    "PREPARE missed, mid start code": [("RUNNING", 14, 0, 0, PREPARING), ("RUNNING", 0, 0, 30, PRINTING)],
+    "PREPARE missed, before the first claim": [("RUNNING", -1, 0, 0, PRINTING), ("RUNNING", 54, 0, 10, PRINTING)],
+    "PREPARE missed, mid print": [("RUNNING", 4, 57, 0, PRINTING)],
+}
+"""Each job as a run of polls of gcode_state, stg_cur and layer_num, the seconds since the first poll and what it reads as, from the stock start code in Bambu Studio's machine profiles, ha-bambulab's P2S telemetry and its issue 2161."""
+
+
+@pytest.mark.parametrize("polls", BAMBU_STARTS.values(), ids=BAMBU_STARTS)
+async def test_bambu_is_preparing_from_prepare_until_its_start_code_hands_over_to_the_first_layer(monkeypatch, polls: list[tuple[str, Any, Any, float, DeviceStatus]]) -> None:
+    adapter, report, clock = BambuAdapter(), {"mc_percent": 100}, [0.0]
+    monkeypatch.setattr(adapter, "_pull_report", lambda config: report)
+    monkeypatch.setattr(bambu.time, "monotonic", lambda: 1000.0 + clock[0])
+    for gcode_state, stage, layer, clock[0], expected in polls:
+        report.update(gcode_state=gcode_state, stg_cur=stage, layer_num=layer)
+        report = {key: value for key, value in report.items() if value is not None}
+        state = await adapter.fetch_state(None, BAMBU_CONFIG)
+        assert state.status is expected, (gcode_state, stage, layer, clock[0])
+        assert state.progress == (0.0 if expected is PREPARING else 100.0), "the last print's progress is not this one's"
 
 
 async def test_bambu_heater_targets_are_gcode_lines(monkeypatch) -> None:
