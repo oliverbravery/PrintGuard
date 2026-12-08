@@ -9,6 +9,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ## [3.1.1] - 2026-12-07
 
+### Changed
+
+- The bundled MediaMTX is updated to 1.22.1, which fixes a crash with WebRTC cameras that send audio.
+
 ### Fixed
 
 - Auto-detect waits for the first layer on Klipper, Bambu Lab and Ultimaker printers, and for a Creality's self-test to finish, so the empty bed isn't watched while they heat, home and level. The API, Home Assistant and plugins show those printers as `preparing`.
