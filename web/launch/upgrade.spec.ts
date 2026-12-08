@@ -100,6 +100,7 @@ test("seeds a hub with a user's data", async ({ request, baseURL, cameraUrl }) =
   const settings = {
     theme: "dark",
     update_check: false,
+    auto_update: false,
     fault_grace_s: 300,
     notifiers: { ntfy: { url: "https://ntfy.invalid/printguard", token: "t" } },
     mqtt: { host: "broker.invalid", password: "p" },

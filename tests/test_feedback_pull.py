@@ -84,7 +84,7 @@ TRACE = {
     "bucket_s": 5,
     "settings": {"threshold": 0.75, "consecutive": 3, "cooldown_s": 60, "on_defect": "pause", "model": "light"},
     "alerts": ["c" * 12],
-    "buckets": [[0, 0.123, 5, 0, "printing", 1.2], [5, 0.812, 5, 2, None, None]],
+    "buckets": [[0, 0.04, 5, 0, "preparing", 0.0], [5, 0.123, 5, 0, "printing", 1.2], [10, 0.812, 5, 2, None, None]],
 }
 
 

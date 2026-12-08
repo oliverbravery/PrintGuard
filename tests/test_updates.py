@@ -10,6 +10,7 @@ from fakes import FakePlatform, FakeUpdater
 from printguard.engine import engine as engine_module
 from printguard.engine import watchdog
 from printguard.engine.engine import Engine
+from printguard.engine.integrations import INTEGRATIONS, DeviceState, DeviceStatus
 
 
 def _release(
@@ -313,12 +314,18 @@ async def test_switching_automatic_installs_off_stops_a_downloaded_release_insta
         await engine.stop()
 
 
-async def test_a_print_paused_under_a_monitor_holds_the_install_back(monkeypatch) -> None:
+@pytest.mark.parametrize("holding", ["paused", "preparing"])
+async def test_a_print_paused_or_preparing_under_a_monitor_holds_the_install_back(monkeypatch, holding: str) -> None:
     monkeypatch.setattr(engine_module, "STATE_TICK_S", 0.01)
     monkeypatch.setattr(engine_module, "UPDATE_INSTALL_GRACE_S", 0.0)
     monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
     engine, platform = _desktop()
-    platform.device_status = "Paused"
+
+    async def fetch_state(http, config):
+        return DeviceState(DeviceStatus(platform.device_status))
+
+    monkeypatch.setattr(INTEGRATIONS["octoprint"], "fetch_state", fetch_state)
+    platform.device_status = holding
     await engine.start()
     try:
         await engine.handle({"cmd": "camera.add", "name": "cam", "source": {"kind": "fake", "fps": 5}})
@@ -331,7 +338,7 @@ async def test_a_print_paused_under_a_monitor_holds_the_install_back(monkeypatch
         assert engine.state_event()["update"]["ready"] == "2.3.0"
         assert platform.updater.installs == 0
 
-        platform.device_status = "Operational"
+        platform.device_status = "idle"
         await asyncio.sleep(0.3)
         assert platform.updater.installs == 1
     finally:

@@ -220,7 +220,8 @@ describe("uploading a frame", () => {
       outcome: "cancelled",
       alert: frameId(8402),
     });
-    expect((await upload(token, "203.0.113.18", frameId(8401), JPEG, { kind: "spike" })).status).toBe(201);
+    expect((await upload(token, "203.0.113.18", frameId(8401), JPEG, { kind: "spike", status: "preparing" })).status).toBe(201);
+    expect((await env.FRAMES.head(`${hub}/aaaaaaaaaaaa/${frameId(8401)}.jpg`))!.customMetadata).toMatchObject({ status: "preparing" });
     expect((await upload(token, "203.0.113.18", frameId(8402), JPEG, { kind: "alert", action: "pause", resumed: false })).status).toBe(201);
     expect((await env.FRAMES.head(`${hub}/aaaaaaaaaaaa/${frameId(8402)}.jpg`))!.customMetadata).toMatchObject({ action: "pause", resumed: "false" });
 

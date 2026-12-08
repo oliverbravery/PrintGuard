@@ -10,6 +10,7 @@ How to connect your printer to PrintGuard, send sliced files from the print libr
 
 - [How the pieces fit](#how-the-pieces-fit)
 - [Register a printer](#register-a-printer)
+- [Preparing a print](#preparing-a-print)
 - [Supported print services](#supported-print-services)
 - [Sending prints](#sending-prints)
 - [Temperatures and preheat](#temperatures-and-preheat)
@@ -37,7 +38,22 @@ Once saved, keys, passwords and access codes are never displayed again. Their fi
 
 After saving, link the printer to a monitor and choose whether a sustained defect should just alert you, pause the print or cancel it.
 
-Linked printers display job name, progress, temperatures and status on every monitor using them, and they also control when detection runs. PrintGuard watches while the printer is printing and drops into standby when the printer reports idle, paused or an error, so idle printers don't burn CPU. If the printer loses contact or returns an unrecognised state, PrintGuard sticks with its last known answer: a printer powered off after finishing stays on standby, while one that drops off mid-print stays watched and triggers a warning. See [failing safely](architecture.md#failing-safely).
+Linked printers display job name, progress, temperatures and status on every monitor using them, and they also control when detection runs. PrintGuard watches while the printer is printing and drops into standby when the printer reports [preparing a print](#preparing-a-print), idle, paused or an error, so idle printers don't burn CPU. If the printer loses contact or returns an unrecognised state, PrintGuard sticks with its last known answer: a printer powered off after finishing stays on standby, while one that drops off mid-print stays watched and triggers a warning. See [failing safely](architecture.md#failing-safely).
+
+## Preparing a print
+
+Most printers spend a few minutes heating, homing and levelling before the first layer, with nothing on the bed to watch. Where the print service can say so the printer reads as `preparing` at 0%, and Auto-detect waits for the first layer. **Start detection** still watches it if you want it to.
+
+| Service | Preparing until |
+|---|---|
+| Klipper (Moonraker), and Elegoo on Moonraker | The file reaches its first layer, or the first extrusion if the slicer didn't mark one |
+| Bambu Lab | The file has downloaded and the start code has finished, or a minute in if the start code doesn't report its steps |
+| Ultimaker | The printer leaves `pre_print` |
+| Creality | Its self-test or calibration has finished. Prints sent from PrintGuard skip the self-test, so they read as printing from the start |
+| FlashForge | Heating reads as unknown, so a monitor stays on standby until printing starts |
+| Prusa (PrusaLink), OctoPrint, Elegoo Centauri Carbon | Can't tell, so the start code is watched |
+
+Klipper finds the first layer from the line PrusaSlicer, SuperSlicer, OrcaSlicer, Bambu Studio, Cura, ideaMaker and Simplify3D write before it, reading up to 256 KB of the file once a print.
 
 ## Supported print services
 
@@ -192,7 +208,7 @@ Linked printers show their progress in the fleet list, and live nozzle and bed t
 | Service | Reads temperatures | Sets targets |
 |---|---|---|
 | OctoPrint | Yes | Yes (tool0 and bed endpoints) |
-| Klipper (Moonraker) | Yes | Yes (`SET_HEATER_TEMPERATURE`) |
+| Klipper (Moonraker) | Yes (the toolhead in use) | Yes (`SET_HEATER_TEMPERATURE`, on the toolhead in use) |
 | Creality | Yes | Yes (whole degrees) |
 | Elegoo | Yes | Yes (both families) |
 | FlashForge | Yes | Yes (whole degrees) |
@@ -201,8 +217,6 @@ Linked printers show their progress in the fleet list, and live nozzle and bed t
 | Ultimaker | Yes (first nozzle) | No (requires screen-approved API credentials) |
 
 Targets above 350°C (nozzle) or 150°C (bed) or non-numeric values are rejected by the engine; the UI clamps inputs and presets to those caps, and your printer's firmware still enforces its own safety limits on top. Temperatures poll every ~5 seconds alongside printer status, independently per printer so one offline machine never slows the others down.
-
-Klipper reads as 0% through until the first extrusion, since its file position already counts the start code and thumbnails while the printer heats and levels.
 
 ## How a print ended
 

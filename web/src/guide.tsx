@@ -26,7 +26,7 @@ export interface GuideSection {
 
 const WATCH_STATES: { led: string; when: string; then: string }[] = [
   { led: "led-on", when: "Printing, or no printer linked", then: "Watching and scoring every frame" },
-  { led: "led-off", when: "Printer reports idle, paused or errored", then: "On standby, saving CPU" },
+  { led: "led-off", when: "Printer is preparing a print, idle, paused or errored", then: "On standby, saving CPU" },
 ];
 
 const AUTO_UPDATE = (

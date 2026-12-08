@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any, Coroutine, Iterable
 from . import logs
 from .bounds import clamp
 from .integrations import INTEGRATIONS, DeviceAction, DeviceState, DeviceStatus
-from .monitors import ENDED_STATUSES, STANDBY_STATUSES, monitor_on, monitor_watching
+from .monitors import ENDED_STATUSES, monitor_on, monitor_watching
 from .platform import Frame
 
 if TYPE_CHECKING:
@@ -68,7 +68,7 @@ def clamp_grace(seconds: Any) -> float:
 
 def _stopped_statuses(wanted: str) -> tuple[str, ...]:
     """The statuses that show a defect action has done its work: a paused print counts for a pause and not for a cancel."""
-    return ENDED_STATUSES if wanted == "cancel" else STANDBY_STATUSES
+    return ENDED_STATUSES if wanted == "cancel" else (*ENDED_STATUSES, "paused")
 
 
 class Watchdog:
@@ -222,8 +222,8 @@ class Watchdog:
     def follow_printers(self) -> None:
         """Re-syncs which cameras are scheduled after a printer's state changed.
 
-        Inference stops while a printer is idle or paused and resumes when it
-        prints, and a monitor that stands down drops its defect streak. The
+        Inference stops while a printer is idle, paused or preparing a print and
+        resumes when it prints, and a monitor that stands down drops its defect streak. The
         cooldown belongs to the print that set it, so it ends once the printer
         reports that print over. A pause keeps it, so a print resumed after a
         false alarm is not paused again at once. A monitor started or stopped

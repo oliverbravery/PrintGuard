@@ -97,6 +97,8 @@ Look up what you're seeing and jump straight to the fix. Every row links back to
 |---|---|---|
 | Too many false alarms | Threshold is too low for your camera/lighting, or consecutive frame count is too sensitive | Raise the threshold or consecutive detections on that monitor. See [Choosing values](monitoring.md#choosing-values) |
 | Failures caught too late | Threshold or consecutive count is too strict | Lower one or both using your [risk history](monitoring.md#risk-history) as a guide |
+| Detection doesn't start while the printer heats and levels | The printer reports [preparing a print](printers.md#preparing-a-print), so Auto-detect waits for the first layer | Nothing to fix. Press **Start detection** to watch it anyway |
+| The empty bed is watched while the printer heats and levels | Prusa, OctoPrint and Elegoo Centauri can't say they're preparing, and a Klipper file with no first-layer line from its slicer counts from the first extrusion | Turn **Auto-detect** off and start detection by hand once the first layer begins |
 | Real failures barely move the risk score | Print is tiny in frame or outside the default centre square | Crop tightly around your build plate under **Cameras**. See [Tuning the camera](monitoring.md#tuning-the-camera) |
 | Saving/testing an alert channel says it *needs* `<field>` *filled in* | Required field left blank | Fill in the named field. See [Channels](notifications.md#channels) |
 | Alerts never reach your phone | **Push notifications** is off on that monitor (default for new monitors), or the channel is failing | Turn on **Push notifications** in the monitor's **Configure** tab and test the channel under **Settings -> Alerts** |

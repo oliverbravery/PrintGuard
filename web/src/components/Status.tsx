@@ -17,7 +17,7 @@ export function Status({ tone, children, className = "" }: { tone: Tone; childre
 }
 
 export function deviceTone(state: DeviceState | null | undefined): Tone {
-  if (state?.status === "printing") return "ok";
+  if (state?.status === "printing" || state?.status === "preparing") return "ok";
   if (state?.status === "paused") return "warn";
   if (state?.status === "error") return "bad";
   return "idle";

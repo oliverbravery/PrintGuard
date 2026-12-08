@@ -122,6 +122,7 @@ Integrations talk to printer servers (like OctoPrint or Moonraker) to read job s
 1. Add `printguard/engine/integrations/<service>.py` subclassing [`IntegrationAdapter`](printguard/engine/integrations/base.py):
    - Set `id` (storage/API key) and `label` (display name in the UI).
    - Implement `fetch_state()`, mapping onto the canonical `DeviceStatus` values. Remember `offline` means unreachable (not idle), so detection stays active. Raise an exception with a clear message if unreachable or returning non-API output (the watchdog logs it and **Test connection** displays it). Populate `remaining_s`, `nozzle` and `bed` (via `Heater.reported()`) where available.
+   - Report `preparing` only when the service positively says a job is heating, homing or levelling with nothing of the part on the bed yet, and never again once the part has started in that job. Where it can't tell, report `printing`, since watching the start code is the safe way to be wrong.
    - Implement `send()` for `pause`, `resume` and `cancel`, raising `RuntimeError` if rejected.
    - If the printer accepts temperature targets, set `heater_control = True` and implement `heat()`, raising `RuntimeError` on failure.
    - If the printer can print uploaded files, set `formats` to supported extensions and implement `print_file()`, raising `RuntimeError` on failure.
