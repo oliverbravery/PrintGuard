@@ -74,7 +74,7 @@ STATUSES = ("running", "ready", "dismissed", "skipped", "queued", "sent")
 RECORDED_STATUSES = ("running", "ready")
 FRAME_KINDS = ("alert", "streak", "spike", "near", "spaced", "added")
 LABELS = ("failure", "good")
-PAUSE_STEPS = {("sent", "paused"): "held", ("held", "printing"): "resumed"}
+PAUSE_STEPS = {("sent", "paused"): "held", ("held", "printing"): "resumed", ("held", "preparing"): "resumed"}
 PAUSES = ("sent", "held", "resumed")
 OUTCOMES = tuple(outcome.value for outcome in PrintOutcome)
 
@@ -850,7 +850,7 @@ class ReviewLibrary:
         it, and none when the printer does not say or the print ended by the
         monitor being switched off or a day passing. A pause an alert took
         counts as resumed only once the printer was seen paused and then
-        printing again, since a read landing before the pause took effect
+        printing or preparing again, since a read landing before the pause took effect
         still shows the print running.
 
         Args:

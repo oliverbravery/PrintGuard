@@ -50,7 +50,7 @@ BUNDLE_TYPE = re.compile(r"multipart/form-data; boundary=[0-9A-Za-z_-]{1,70}")
 FRAME_ID = re.compile(r"[0-9a-f]{12}")
 MODEL = re.compile(r"[\w.-]{1,20}", re.ASCII)
 TRACE_INFLATED_MAX = 2 * 1024 * 1024
-STATUSES = (None, "printing", "paused", "idle", "error", "offline", "unknown")
+STATUSES = (None, "printing", "preparing", "paused", "idle", "error", "offline", "unknown")
 ON_DEFECT = ("none", "pause", "cancel")
 
 

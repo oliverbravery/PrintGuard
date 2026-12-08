@@ -53,7 +53,7 @@ function MonitorRow({ monitor, selected, handle, visible, group }: { monitor: Mo
         <Status tone={state.tone}>{state.text}</Status>
         <DeviceStatus state={device} />
       </span>
-      <span className="mono truncate text-xs text-text-2">{activeJob(device) ? (device.job ?? "printing") : printer ? printer.name : "alerts only"}</span>
+      <span className="mono truncate text-xs text-text-2">{activeJob(device) ? (device.job ?? device.status) : printer ? printer.name : "alerts only"}</span>
       {activeJob(device) && <ProgressBar state={device} className="mt-1 h-0.5" />}
     </LayoutRow>
   );

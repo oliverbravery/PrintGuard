@@ -15,7 +15,7 @@ const MAX_PRESETS = 12;
 const clampTarget = (name: HeaterName, target: number) => Math.min(HEATER_MAX[name], Math.max(0, target));
 
 export function activeJob(state: DeviceState | null | undefined): state is DeviceState {
-  return state?.status === "printing" || state?.status === "paused";
+  return state?.status === "printing" || state?.status === "preparing" || state?.status === "paused";
 }
 
 export function heaterText(heater: Heater): string {
@@ -28,6 +28,7 @@ export function jobText(state: DeviceState): string {
 }
 
 export function ProgressBar({ state, className = "" }: { state: DeviceState; className?: string }) {
+  if (state.status === "preparing") return null;
   return (
     <div
       role="progressbar"

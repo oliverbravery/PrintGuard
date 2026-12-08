@@ -33,7 +33,7 @@ _PRINTER_STATUS = {
 }
 """The printer's own status, read when it has no active job. Booting and maintenance say nothing about a print."""
 _JOB_STATUS = {
-    "pre_print": DeviceStatus.PRINTING,
+    "pre_print": DeviceStatus.PREPARING,
     "printing": DeviceStatus.PRINTING,
     "resuming": DeviceStatus.PRINTING,
     "pausing": DeviceStatus.PAUSED,
@@ -42,7 +42,7 @@ _JOB_STATUS = {
     "post_print": DeviceStatus.IDLE,
     "wait_cleanup": DeviceStatus.IDLE,
 }
-"""The printer's own job state. An ended job sits in ``wait_cleanup`` until someone confirms on the printer that the bed is clear."""
+"""The printer's own job state. ``pre_print`` is the printer heating and preparing before the part, and an ended job sits in ``wait_cleanup`` until someone confirms on the printer that the bed is clear."""
 
 
 def _base(config: dict[str, Any]) -> str:

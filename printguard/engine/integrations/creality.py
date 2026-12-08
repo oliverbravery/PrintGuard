@@ -216,14 +216,19 @@ class CrealityAdapter(IntegrationAdapter):
         answer stands. A failed or aborted job leaves the printer as ready for
         the next as a finished one, so all three read as idle, each with how the
         job ended. The printer's error code is not read, since it can stay set
-        after the fault clears.
+        after the fault clears. A print reads as preparing while its self-test
+        before the part runs, which withSelfTest counts from 1 to 99.
         """
         session = await self._session(config)
         await session.wake()
         report = session.report
+        status = _STATUS.get(report.get("state"), DeviceStatus.UNKNOWN)
+        self_test = _number(report.get("withSelfTest"))
+        if status is DeviceStatus.PRINTING and self_test is not None and 0 < self_test < 100:
+            status = DeviceStatus.PREPARING
         remaining = report.get("printLeftTime")
         return DeviceState(
-            _STATUS.get(report.get("state"), DeviceStatus.UNKNOWN),
+            status,
             float(report.get("printProgress") or 0.0),
             _job(report) or None,
             remaining_s=max(0, round(float(remaining))) if remaining is not None else None,

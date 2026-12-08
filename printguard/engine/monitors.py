@@ -28,7 +28,7 @@ MONITOR_DEFAULTS: dict[str, Any] = {
 }
 
 ENDED_STATUSES = ("idle", "error")
-STANDBY_STATUSES = (*ENDED_STATUSES, "paused")
+STANDBY_STATUSES = (*ENDED_STATUSES, "paused", "preparing")
 ON_DEFECT = ("none", "pause", "cancel")
 ALERT_RULE = ("threshold", "consecutive", "cooldown_s", "on_defect")
 """The fields of a monitor that decide when it alerts and what it does then."""
@@ -57,12 +57,13 @@ def monitor_watching(monitor: dict[str, Any], printers: "PrinterRegistry") -> bo
     """Whether monitoring should run for a monitor right now.
 
     A monitor is watched unless it is switched off or its linked printer last
-    positively reported a non-printing state. An unreachable printer or a state
+    positively reported a non-printing state, preparing a print included. An unreachable printer or a state
     the adapter cannot read keeps that last answer, so contact lost mid-print
     keeps watching while a printer switched off after a print stays in standby.
     With no printer linked or nothing read yet the monitor is watched - failing
     towards watching is the safe direction. One started by hand is watched
-    before its printer prints, though never while the print is paused.
+    before its printer prints, preparing included, though never while the
+    print is paused.
     """
     if not monitor_on(monitor):
         return False
@@ -74,8 +75,8 @@ def settle_override(monitor: dict[str, Any], printers: "PrinterRegistry") -> boo
     """Hands a monitor started or stopped by hand back to Auto-detect once the two agree.
 
     Auto-detect wants a print watched from the moment it starts until it ends,
-    pause and all. A start by hand before the print holds until it starts, or
-    for as long as Auto-detect is off, and a stop by hand holds until the print
+    pause and all. A start by hand before the print holds until the part starts
+    printing, or for as long as Auto-detect is off, and a stop by hand holds until the print
     ends. Only a monitor with a printer keeps an override, so one without
     folds it into ``enabled``. Whether the monitor is watched never changes.
 
@@ -90,9 +91,10 @@ def settle_override(monitor: dict[str, Any], printers: "PrinterRegistry") -> boo
     if override is None:
         return False
     printer = printers.get(monitor["printer_id"])
+    waiting = (*ENDED_STATUSES, "preparing") if override else ENDED_STATUSES
     if printer is None:
         monitor["enabled"] = override
-    elif override != (monitor["enabled"] and printer.reported_status not in ENDED_STATUSES):
+    elif override != (monitor["enabled"] and printer.reported_status not in waiting):
         return False
     monitor["override"] = None
     return True

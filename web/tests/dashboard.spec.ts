@@ -2384,6 +2384,7 @@ test("pause or resume and cancel are each enabled only when the printer's state 
     idle: ["pause print", false, false],
     offline: ["pause print", false, false],
     printing: ["pause print", true, true],
+    preparing: ["pause print", true, true],
     paused: ["resume print", true, true],
   };
   for (const [status, [primary, enabled, cancel]] of Object.entries(expected)) {
@@ -2391,6 +2392,7 @@ test("pause or resume and cancel are each enabled only when the printer's state 
     const panel = page.getByRole("region", { name: "Prusa, selected monitor" });
     await expect(panel.getByRole("button", { name: primary, exact: true })).toBeEnabled({ enabled });
     await expect(panel.getByRole("button", { name: "cancel print", exact: true })).toBeEnabled({ enabled: cancel });
+    await expect(page.getByRole("progressbar")).toHaveCount(status === "printing" || status === "paused" ? 2 : 0);
   }
 });
 
@@ -3705,8 +3707,15 @@ test("a monitor with a printer starts and stops detection by hand beside its Aut
   await expect(panel).toContainText("Auto-detect starts when Ender starts printing. Start detection to watch early.");
   await panel.getByRole("button", { name: "Start detection" }).click();
   await expect.poll(() => lastSent(page, "monitor.update")).toMatchObject({ id: "m1", patch: { override: true } });
-  await emit(page, { event: "state", ...linked(status("idle"), { override: true }) });
+  await emit(page, { event: "state", req_id: (await lastSent(page, "monitor.update")).req_id, ...linked(status("idle"), { override: true }) });
   await expect(panel).toContainText("Started by hand. Auto-detect takes over once Ender starts printing.");
+
+  await emit(page, { event: "state", ...linked({ device_state: { ...printer().device_state, status: "preparing", job: null } }, stopped) });
+  await expect(panel).toContainText("Auto-detect starts when Ender starts printing. Start detection to watch early.");
+  await expect(panel.getByRole("button", { name: "Start detection" })).toBeEnabled();
+  const fleetRow = page.getByRole("region", { name: "Fleet" }).getByRole("listitem").filter({ hasText: "Prusa" });
+  await expect(fleetRow).toContainText("preparing");
+  await expect(fleetRow).not.toContainText("printing");
 
   await emit(page, { event: "state", ...linked(status("paused"), stopped) });
   await expect(panel).toContainText("Paused with the print. Detection carries on when Ender resumes.");
