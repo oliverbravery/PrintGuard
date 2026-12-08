@@ -20,7 +20,7 @@ case "$STAGE" in
   *) echo "usage: build.sh [app|pack|feed]" >&2; exit 1 ;;
 esac
 
-MEDIAMTX_VERSION=1.21.4
+MEDIAMTX_VERSION=1.22.1
 CREATE_DMG_COMMIT=a2b71d0fda6d0df2a86dc7f67082d4d73e84c59f # v1.3.0
 # Velopack installs to %LOCALAPPDATA%\<id> and deletes that folder on a reinstall or uninstall,
 # so it must not be PrintGuard, whose folder holds the hub's data.
@@ -47,9 +47,9 @@ build_app() {
 
   mtx="mediamtx_v${MEDIAMTX_VERSION}_${OS}_${ARCH}.${MTX_EXT}"
   case "$mtx" in
-    mediamtx_v1.21.4_darwin_arm64.tar.gz) MTX_SHA256=20dfa23c1db149b935c2f23439ffbf0820a0ac1d6979a6eb9b21f74fc8376647 ;;
-    mediamtx_v1.21.4_darwin_amd64.tar.gz) MTX_SHA256=c8e2423944731bfa11f29029786961492639ffbacd30c0013aa0556a37d112b8 ;;
-    mediamtx_v1.21.4_windows_amd64.zip) MTX_SHA256=835645b2700ffce4d2b6cb04bfa0aadce95335da6dfc0d7c2114e6da585734f8 ;;
+    mediamtx_v1.22.1_darwin_arm64.tar.gz) MTX_SHA256=eb73011e3fc8ad2e709bf962e7101417cfcf700d465125d55686bbe6a50e85ce ;;
+    mediamtx_v1.22.1_darwin_amd64.tar.gz) MTX_SHA256=f6b1df4e97b18c1e0ca1a76e4f687c2afcb78b4c49521680565b28262204ad51 ;;
+    mediamtx_v1.22.1_windows_amd64.zip) MTX_SHA256=6e089bab90e6bc95ac1493665935c27c6f0c317df085785f14ed704c366b80a2 ;;
     *) echo "no pinned checksum for ${mtx}, add it from the release's checksums.sha256" >&2; exit 1 ;;
   esac
   curl -fsSL -o "build/desktop/${mtx}" \
