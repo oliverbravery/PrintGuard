@@ -53,17 +53,17 @@ Select any monitor on the dashboard and open its **Tune** or **Configure** tab. 
 > [!IMPORTANT]
 > Brand-new monitors only flag defects on the dashboard by default. Switch on **Push notifications** if you want alerts on your phone, and change **On sustained defect** to Pause or Cancel if you want PrintGuard to stop the printer automatically.
 
-From the monitor's **Control** and **Preheat** tabs you can start or stop detection, switch **Auto-detect** on or off when a printer is linked, pause, resume or cancel manually, and set [heater temperatures](printers.md#temperatures-and-preheat). Pause is available while printing, Resume while paused, and Cancel while printing or paused.
+From the monitor's **Control** and **Preheat** tabs you can start or stop detection, switch **Auto-detect** on or off when a printer is linked, pause, resume or cancel manually, and set [heater temperatures](printers.md#temperatures-and-preheat). Pause is available while printing or preparing, Resume while paused, and Cancel while printing, preparing or paused.
 
 ## When a monitor watches
 
 If a monitor has a camera and no linked printer, it watches until you press **Stop detection** on its **Control** tab and stays stopped until you press **Start detection**. Stopping detection also closes that print's review, and stopped monitors show as **off** in the fleet list.
 
-If a printer is linked, **Auto-detect** (on by default) watches whenever the printer is printing and stands down when it explicitly reports idle, paused or in an error state (it also watches before the printer has first responded). **Start detection** and **Stop detection** work alongside it and last until the print moves on:
+If a printer is linked, **Auto-detect** (on by default) watches whenever the printer is printing and stands down when it explicitly reports preparing a print, idle, paused or in an error state (it also watches before the printer has first responded). Preparing is the heating, homing and levelling before the first layer, for the printers listed in [printers.md](printers.md#preparing-a-print). **Start detection** and **Stop detection** work alongside it and last until the print moves on:
 
 | You press | Auto-detect | Detection |
 |---|---|---|
-| **Start detection** before a print | On | Watches straight away, then Auto-detect takes over once the printer starts printing |
+| **Start detection** before a print or while it's preparing | On | Watches straight away, then Auto-detect takes over once the printer starts printing |
 | **Stop detection** during a print | On | Stays stopped through a pause until the print ends, then Auto-detect watches the next one |
 | **Start detection** | Off | Watches until you press **Stop detection**, print or no print |
 

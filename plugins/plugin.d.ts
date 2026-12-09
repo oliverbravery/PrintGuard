@@ -115,7 +115,7 @@ declare global {
 
   /** What a printer's service last reported. */
   interface PluginDeviceState {
-    /** `printing`, `paused`, `idle`, `error`, `offline` or `unknown`. */
+    /** `printing`, `preparing`, `paused`, `idle`, `error`, `offline` or `unknown`. */
     status: string;
     /** Job completion, 0 to 100. */
     progress: number;
