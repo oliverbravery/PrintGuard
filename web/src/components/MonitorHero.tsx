@@ -147,6 +147,7 @@ function ControlPane({ monitor }: { monitor: Monitor }) {
 
 function TunePane({ monitor }: { monitor: Monitor }) {
   const updateMonitor = useStore((s) => s.updateMonitor);
+  const alertWindow = useStore((s) => Boolean(s.engine?.settings.alert_window));
   return (
     <>
       <Block>
@@ -168,7 +169,11 @@ function TunePane({ monitor }: { monitor: Monitor }) {
           max={30}
           step={1}
           format={String}
-          hint="How many flagged frames in a row it takes before PrintGuard acts. Raise it to ignore brief blips, or lower it to react faster."
+          hint={
+            alertWindow
+              ? "Not used while the 10 second alert window beta is on in Settings, Detection."
+              : "How many flagged frames in a row it takes before PrintGuard acts. Raise it to ignore brief blips, or lower it to react faster."
+          }
           onChange={(v) => updateMonitor(monitor.id, { consecutive: v })}
         />
       </Block>

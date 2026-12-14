@@ -9,6 +9,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ## [3.2.0] - 2026-12-14
 
+### Added
+
+- An opt-in beta in Settings, Detection alerts once half the frames from the last 10 seconds are flagged, rather than after consecutive detections, which cut false alarms on good prints by about two thirds in my tests.
+
 ## [3.1.1] - 2026-12-09
 
 ### Changed
