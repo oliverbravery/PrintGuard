@@ -327,7 +327,8 @@ export const GUIDE: GuideSection[] = [
       <>
         Every frame gets a score for how likely the print is failing. <strong>Alert threshold</strong> sets how high
         that score needs to go, and <strong>consecutive detections</strong> sets how many flagged frames in a row it
-        takes before PrintGuard acts. You can dial both in per monitor under Tune.
+        takes before PrintGuard acts. You can dial both in per monitor under Tune, or try the 10 second alert window
+        beta in Settings, which alerts once half the frames from the last 10 seconds are flagged.
       </>
     ),
   },
