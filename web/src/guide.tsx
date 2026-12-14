@@ -1,5 +1,6 @@
 import { Bug } from "lucide-react";
 import type { ReactNode } from "react";
+import { AlertWindowToggle } from "./components/AlertWindowToggle";
 import { AutoUpdateToggle } from "./components/AutoUpdateToggle";
 import { ModelPicker } from "./components/ModelPicker";
 import { NewTab } from "./components/NewTab";
@@ -28,6 +29,15 @@ const WATCH_STATES: { led: string; when: string; then: string }[] = [
   { led: "led-on", when: "Printing, or no printer linked", then: "Watching and scoring every frame" },
   { led: "led-off", when: "Printer is preparing a print, idle, paused or errored", then: "On standby, saving CPU" },
 ];
+
+const ALERT_WINDOW = (
+  <div className="space-y-2 border border-line-0 px-3.5 py-3">
+    <AlertWindowToggle />
+    <div className="flex justify-end empty:hidden">
+      <SaveStatus scope="settings:detection" />
+    </div>
+  </div>
+);
 
 const AUTO_UPDATE = (
   <div className="space-y-2 border border-line-0 px-3.5 py-3">
@@ -170,6 +180,25 @@ export interface GuidePage {
 }
 
 export const WHATS_NEW: Release[] = [
+  {
+    version: "3.2.0",
+    pages: [
+      {
+        id: "alert-window",
+        led: "led-warn",
+        title: "Try fewer false alarms",
+        body: (
+          <>
+            A new alert rule is in beta. Rather than waiting for consecutive detections, it alerts once half the frames
+            from the last 10 seconds are flagged. On the prints you've sent it cut false alarms on good prints by about
+            two thirds, but caught a few failures later or not at all, so it's off until you switch it on. You can switch
+            it off again here or in Settings, Detection.
+          </>
+        ),
+        visual: ALERT_WINDOW,
+      },
+    ],
+  },
   {
     version: "3.1.0",
     pages: [
