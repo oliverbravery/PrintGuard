@@ -136,7 +136,7 @@ Every command accepted by `Engine._handlers`:
 | Cameras | `discover`, `camera.add`, `camera.update`, `camera.remove`, `camera.snapshot` |
 | Printers | `printer.add`, `printer.update`, `printer.remove`, `printer.action`, `printer.heat`, `printer.test`, `printer.cameras.refresh` |
 | Prints | `print.add`, `print.update`, `print.remove`, `print.start` |
-| Monitors | `monitor.add`, `monitor.update`, `monitor.remove` |
+| Monitors | `monitor.add`, `monitor.update`, `monitor.verification`, `monitor.remove` |
 | History | `history.get`, `snapshot.get`, `review.get`, `review.add`, `review.send`, `review.retry`, `review.dismiss`, `review.delete`, `recording.frame`, `recording.delete` |
 | Plugins | `plugin.install`, `plugin.remove`, `plugin.update`, `plugin.code`, `plugin.catalogue`, `plugin.page`, `plugin.http`, `plugin.socket`, `plugin.call`, `plugin.answer`, `plugin.publish`, `plugin.secrets`, `plugin.oauth`, `plugin.effect` |
 | System | `settings.update`, `notify.test`, `notify.send`, `token.create`, `token.remove`, `update.check`, `update.releases`, `update.install`, `report.send`, `report.bundle` |
@@ -207,6 +207,7 @@ Cameras and printers are independent registries; monitors bind one camera and an
 | `on_defect` | `"none"` | `"none"`, `"pause"`, `"cancel"` |
 | `notify` | `false` | |
 | `pause_on_camera_loss` | `false` | |
+| `verification` | absent | Dashboard selection of verifier and optional context worker |
 
 Camera `detect_fps` defaults to `60` and clamps to `0.1` to `60`.
 
@@ -272,7 +273,9 @@ sequenceDiagram
         W->>I: pause / cancel the linked printer (retried on failure)
         I-->>W: ok, or "failed" after retries
         W-->>W: emit alert event (action included)
-        W->>N: snapshot + outcome to every configured channel, if notify is on
+        opt Push notifications enabled
+            W->>N: send snapshot + outcome or schedule an alert-only check
+        end
         W->>E: note_alert (alert into history, frame kept for the review)
         W->>I: re-read a printer that took the action, so its monitor stands down
     else score below threshold
@@ -295,6 +298,10 @@ sequenceDiagram
 Standard and Light end with a temperature-scaled sigmoid so their output is directly a calibrated `defect_score`; Legacy computes `0.5 * (1 + tanh((success² - failure²) / 2))` in float64 against its two class prototypes. All three use `0.5` as the decision boundary.
 
 `_on_result` fans out each inference to all watching monitors on that camera, recording into in-memory [`engine/history.py`](../printguard/engine/history.py) (1,440 one-minute rollup buckets = 24 hours of watching, plus the latest 50 alerts). Alert snapshots persist on disk via [Print reviews](#print-reviews).
+
+The dashboard sends `monitor.verification` with `id`, `verifier` and `context_plugin` (empty strings turn them off). Neither ordinary monitor patches nor plugin commands can select a worker. Removing or replacing the selected plugin from another source, or changing the monitor's camera or printer, clears the selection. Only the selection persists.
+
+For [alert-only pushes](notifications.md#checking-a-notification), the watchdog starts a separate task before storing the frame. It releases the response slot without waiting for the check. Up to two checks run concurrently with a 20 second total deadline including the usual 10 second plugin HTTP timeout. Further monitors push immediately if both slots are busy. The optional context worker receives [layer data](printers.md#layer-previews-for-plugins) from a confirmed library job. The selected verifier gets its own permitted data and a bounded note or picture. `PluginRuntime.check` returns a private result with no store writes or effects. An HTTP descriptor uses the same network policy as `plugin.http`, returning the answer only to that verifier. See the [worker contract](plugin-development.md#checking-defect-notifications).
 
 Triggering an alert starts `cooldown_s` (cleared when the printer finishes, preserved across pauses). Push notifications enforce a 30 s floor per monitor/outcome. Printer actions retry 3 times (`1 s` apart within `ACT_DEADLINE_S`), treating already-paused/finished states appropriately, and retry failed or unconfirmed stops after `ACT_FAILED_COOLDOWN_S` regardless of cooldown. Streaks clear on standby, camera swap, disconnect or stall. All notifiers fire in parallel with a 30 s timeout each.
 
@@ -512,6 +519,8 @@ printguard/
     printers.py      printer validation, heater limits and preheat presets
     prints.py        print library metadata, format checks and tagging
     gcode.py         G-code / bgcode / 3mf metadata, thumbnails and temperature shifting
+    layers.py        current layer text and top-down toolpath previews
+    verification.py  private checks for alert-only notifications
     scheduler.py     max-min fair inference scheduler
     vision.py        image transforms, preprocessing, square tiling and scoring
     history.py       in-memory risk buckets and alert log

@@ -1,0 +1,150 @@
+"""A private second opinion on a single alert-only notification."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+from typing import TYPE_CHECKING, Any
+
+from PIL import Image
+
+from . import layers, plugins, vision
+from .platform import Frame
+from .registry import Plugin
+
+if TYPE_CHECKING:
+    from .engine import Engine
+
+DEADLINE_S = 20.0
+
+
+def clear(monitor: dict[str, Any]) -> None:
+    """Forgets consent and the last check when a monitor's inputs change."""
+    monitor.pop("verification", None)
+    monitor.pop("last_verification", None)
+
+
+def workers(engine: Engine, selection: dict[str, str]) -> tuple[Plugin, Plugin | None]:
+    """Resolves the two roles, including their mandatory grants.
+
+    Args:
+        engine: The hub holding the current grants.
+        selection: The workers chosen for this monitor.
+
+    Returns:
+        A verifier and an optional provider of layer context.
+
+    Raises:
+        PermissionError: If a worker cannot take the selected role.
+    """
+    def require(name: str, *grants: str) -> Plugin:
+        plugin = engine.plugins.get(name)
+        if not plugin or not plugin.enabled or "worker.js" not in plugin.sources or not all(plugin.may(g) for g in grants):
+            raise PermissionError("Enable the plugin and accept its permissions first")
+        return plugin
+
+    verifier = require(selection["verifier"], *plugins.CHECK_PERMISSIONS["verify"])
+    source = selection["context_plugin"]
+    if source and (source == verifier.id or not verifier.may("print:preview")):
+        raise PermissionError("Choose a separate context plugin and a verifier allowed to read print previews")
+    return verifier, require(source, *plugins.CHECK_PERMISSIONS["context"]) if source else None
+
+
+def _context(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise ValueError("Missing context")
+    result = {}
+    if "note" in value:
+        note = value["note"]
+        if not isinstance(note, str) or len(note) > 400 or "{{" in note:
+            raise ValueError("Invalid context note")
+        result["note"] = note
+    if "image" in value:
+        image = value["image"]
+        if not isinstance(image, str) or not image.startswith(vision.JPEG_PREFIX):
+            raise ValueError("Invalid context image")
+        data = base64.b64decode(image[len(vision.JPEG_PREFIX):], validate=True)
+        if len(data) > vision.VERIFICATION_BYTES:
+            raise ValueError("Oversized context image")
+        with Image.open(io.BytesIO(data), formats=["JPEG"]) as picture:
+            if max(picture.size) > vision.VERIFICATION_EDGE or not (encoded := vision.verification_image(picture)):
+                raise ValueError("Invalid context image")
+            result["image"] = encoded
+    return result
+
+
+def _picture(frame: Frame) -> str | None:
+    return vision.verification_image(Image.fromarray(frame.rgb))
+
+
+async def check(engine: Engine, monitor: dict[str, Any], frame: Frame, score: float) -> str:
+    """Checks a single detection without broadcasting images, layer data or HTTP replies.
+
+    Args:
+        engine: The hub that owns the monitor.
+        monitor: The configuration at the time of the detection.
+        frame: The transformed frame that triggered the alert.
+        score: The local model's defect score.
+
+    Returns:
+        The selected worker's verdict.
+
+    Raises:
+        ValueError: If a worker fails or returns an invalid answer.
+        PermissionError: If the selection or a grant changed during the check.
+    """
+    runtime = engine.platform.plugin_runtime
+    selection = monitor["verification"]
+    verifier, source = workers(engine, selection)
+    printer = engine.printers.get(monitor["printer_id"])
+    active = printer.active_print if printer else None
+    state = (printer.device_state if printer else None) or {}
+    config = verifier.config
+    grants = tuple(verifier.granted)
+    source_grants = tuple(source.granted) if source else ()
+
+    def authorised() -> None:
+        current = engine.monitors.get(monitor["id"])
+        if current is not monitor or current.get("verification") is not selection or verifier.config is not config:
+            raise PermissionError("Monitor or verifier changed")
+        first, second = workers(engine, selection)
+        if tuple(first.granted) != grants or (second and tuple(second.granted) != source_grants):
+            raise PermissionError("Permissions changed")
+        if first is not verifier or second is not source or (printer and printer.active_print is not active):
+            raise PermissionError("Worker or print changed")
+
+    if runtime is None:
+        raise ValueError("Plugins are off")
+    authorised()
+    request = {"monitor_id": monitor["id"], "score": score, "progress": state.get("progress"), "layer": state.get("layer")}
+    reference = context = None
+    if active and engine.prints.get(active.id) is active and verifier.may("print:preview"):
+        raw = verifier.may("print:gcode") or bool(source and source.may("print:gcode"))
+        reference = await layers.current(engine.platform, printer, raw=raw)
+        authorised()
+        if source and reference:
+            supplied = reference if source.may("print:gcode") else {**reference, "gcode": None}
+            result = await runtime.check(source, "context", {**request, "print": supplied})
+            context = await asyncio.to_thread(_context, result)
+        if reference and not verifier.may("print:gcode"):
+            reference = {**reference, "gcode": None}
+
+    latest = await engine.camera_frame(monitor["camera_id"], frame.seq)
+    jpeg = await asyncio.to_thread(_picture, frame)
+    if not jpeg:
+        raise ValueError("Missing verification picture")
+    recent = await asyncio.to_thread(_picture, latest) if latest else None
+    authorised()
+    answer = await runtime.check(verifier, "verify", {**request, "print": reference, "context": context, "jpeg": jpeg, "latest_jpeg": recent})
+    authorised()
+    if isinstance(answer, dict) and set(answer) == {"http"}:
+        response = await engine.plugin_http(plugins.outbound_request(verifier.id, answer["http"]), authorised)
+        authorised()
+        if not 200 <= response["status"] < 300:
+            raise ValueError("Verification request failed")
+        answer = await runtime.check(verifier, "verify", {"response": response})
+        authorised()
+    if answer not in ("confirmed", "dismissed", "unsure"):
+        raise ValueError("Invalid verdict")
+    return answer

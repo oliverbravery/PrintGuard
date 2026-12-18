@@ -319,7 +319,9 @@ Cameras and printers are independent resources managed in their own collections.
 
 Print files are the third resource, carrying `printer_ids` tags (deleting a printer leaves its ID on tagged files so they don't unexpectedly become untagged and eligible for other printers), `meta` (`slicer`, `time_s`, `filament_g`, `filament_mm`, `printer_model`, first-layer `nozzle` and `bed`, all nullable) and `thumbnail` (MIME type or `null`).
 
-Stored secrets never leave the hub: the dashboard, REST API and MCP server all read the same scrubbed snapshot.
+Monitors with [notification checks](notifications.md#checking-a-notification) expose the selected plugin IDs under `verification` (`verifier`, `context_plugin`). The optional `last_verification` is `confirmed`, `dismissed`, `unsure`, `timeout` or `unavailable`. You can only select workers in the dashboard. An MQTT alert still reports the original detection.
+
+Stored secrets are omitted from dashboard, REST and MCP snapshots.
 
 | Field in responses | What's returned |
 |---|---|

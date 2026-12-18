@@ -150,9 +150,13 @@ def stored_monitor(record: dict[str, Any]) -> dict[str, Any]:
     patch = {key: record[key] for key in MONITOR_DEFAULTS if key in record}
     if "printer_id" in patch and patch["printer_id"] is None:
         patch["printer_id"] = ""
-    return sanitise_monitor(record["id"], patch)
+    monitor = sanitise_monitor(record["id"], patch)
+    selection = record.get("verification")
+    if isinstance(selection, dict) and all(isinstance(selection.get(key), str) for key in ("verifier", "context_plugin")):
+        monitor["verification"] = selection
+    return monitor
 
 
 def persisted_monitor(record: dict[str, Any]) -> dict[str, Any]:
     """Keeps only a monitor's configuration, dropping runtime and retired fields."""
-    return {k: record[k] for k in ("id", *MONITOR_DEFAULTS)}
+    return {k: record[k] for k in ("id", *MONITOR_DEFAULTS, "verification") if k in record}
