@@ -50,6 +50,8 @@ export interface Heater {
 }
 
 export interface DeviceState {
+  layer?: number;
+  layers?: number;
   status: string;
   progress: number;
   job: string | null;

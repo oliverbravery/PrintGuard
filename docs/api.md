@@ -350,7 +350,7 @@ Every printer integration normalises to the same schema:
 | Field | Values |
 |---|---|
 | **Status** | `printing`, `preparing`, `paused`, `idle`, `error`, `offline`, `unknown`. `preparing` is a print heating, homing and levelling before its first layer |
-| **State** | `{"status", "progress" (0-100), "job", "remaining_s", "nozzle", "bed", "outcome"}` under `device_state` (`null` until first read). Heaters are `{"actual", "target"}` in °C or `null`; `remaining_s` is `null` if unavailable. `outcome` is how the last print ended (`finished`, `cancelled` or `error`) while the printer still says so, and `null` where it doesn't. `online` indicates whether the last poll succeeded |
+| **State** | `{"status", "progress" (0-100), "job", "remaining_s", "nozzle", "bed", "outcome"}` under `device_state` (`null` until first read). Optional `layer` and `layers` are the one-based current layer and total when reported. Heaters are `{"actual", "target"}` in °C or `null`; `remaining_s` is `null` if unavailable. `outcome` is how the last print ended (`finished`, `cancelled` or `error`) while the printer still says so, and `null` where it doesn't. `online` indicates whether the last poll succeeded |
 | **Actions** | `pause`, `resume`, `cancel`, plus heater targets via `/heat` |
 
 ## Reading detection state

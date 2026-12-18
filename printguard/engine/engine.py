@@ -1658,6 +1658,7 @@ class Engine:
         if was != (existing.provider, existing.config):
             existing.device_state = None
             existing.reported_status = None
+            existing.clear_print()
             await self._tidy_up(f"close the old connection to printer '{existing.name}'", INTEGRATIONS[was[0]].close(was[1]))
         if was[0] != existing.provider:
             for camera in [c for c in self.cameras.values() if c.printer_id == existing.id]:
@@ -1827,6 +1828,9 @@ class Engine:
         record = self.prints.remove(message["id"])
         if not record:
             raise LookupError(f"no print {message['id']}")
+        for printer in self.printers.values():
+            if printer.tracked_print is record:
+                printer.clear_print()
         files = self.platform.files
         await self._tidy_up(f"delete the stored file of '{record.name}'", files.remove(record.file_key))
         await self._tidy_up(f"delete the preview of '{record.name}'", files.remove(record.thumbnail_key))
@@ -1872,7 +1876,11 @@ class Engine:
                 data = await self.platform.files.read(record.file_key)
             except FileNotFoundError:
                 raise RuntimeError(f"print {record.id!r} has lost its file") from None
-            await adapter.print_file(self.service_http, printer.config, printer_filename(record.name, record.ext), data)
+            filename = printer_filename(record.name, record.ext)
+            config = printer.config
+            await adapter.print_file(self.service_http, config, filename, data)
+            if printer.config is config and self.prints.get(record.id) is record:
+                printer.track_print(record, filename)
         except asyncio.CancelledError:
             self.emit({"event": "error", "message": f"Sending {record.name} to {printer.name} was interrupted, so check whether it started", "req_id": message.get("req_id")})
             raise
