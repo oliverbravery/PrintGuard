@@ -81,6 +81,37 @@
       }
     },
     {
+      "id": "second-opinion",
+      "name": "Second opinion",
+      "description": "Checks a possible print failure with a vision model before sending a notification. You choose the model and where the pictures go.",
+      "author": "oliverbravery",
+      "version": "1.0.0",
+      "min_printguard": "3.2.0",
+      "icon": "icon.svg",
+      "media": [
+        "shots/settings.png"
+      ],
+      "permissions": [
+        "camera:frames",
+        "alert:verify",
+        "print:preview",
+        "net",
+        "net:local"
+      ],
+      "surfaces": [
+        "settings"
+      ],
+      "platforms": [],
+      "repo": "oliverbravery/PrintGuard",
+      "path": "plugins/second-opinion",
+      "ref": "3f55dd0e00a101372750bf1619bcc9fba27e584e",
+      "digests": {
+        "plugin.json": "8cb1f0bfa79fa65ccae8ddb500a1f2e77dd09f8af4f22f1951a2863ec5497e17",
+        "plugin.js": "be134669c60d5cb3d43773142a2907d963fa9323deb7e922e74f35b306efabab",
+        "worker.js": "ba5074f7ae380f38650d77600e7437f846c1ce1ea56e0cd8e85bc08470d35531"
+      }
+    },
+    {
       "id": "spotify",
       "name": "Spotify",
       "description": "Puts the current cover behind the dashboard, with the track and its playback controls in a row under your monitors.",

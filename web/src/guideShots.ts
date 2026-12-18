@@ -4,7 +4,7 @@ export const SHOT_SIZES = {
   cameras: [512, 420],
   checklist: [1320, 1084],
   customise: [510, 1062],
-  plugins: [1508, 1404],
+  plugins: [1508, 1560],
   printers: [2000, 880],
   prints: [2000, 1904],
   standby: [510, 146],
