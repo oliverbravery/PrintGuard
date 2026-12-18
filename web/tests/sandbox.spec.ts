@@ -766,6 +766,38 @@ test("a plugin takes input and shows the files it shipped", async ({ page }) => 
 const storeWrites = (page: import("@playwright/test").Page) =>
   page.evaluate(() => (window as any).__sent.filter((cmd: any) => cmd.cmd === "plugin.update").map((cmd: any) => ({ req_id: cmd.req_id, store: cmd.patch.store })));
 
+test("Second opinion forgets key approval when the endpoint changes", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const code = readFileSync(new URL("../../plugins/second-opinion/plugin.js", import.meta.url), "utf8");
+  await dashboardWithPlugin(page, code, ["net", "net:local", "alert:verify", "camera:frames", "print:preview"], ["settings"]);
+  await page.getByRole("link", { name: "Bench" }).click();
+  await page.getByRole("tab", { name: "Configure" }).click();
+  const address = page.getByLabel("Chat Completions URL");
+  const model = page.getByLabel("Vision model");
+  const auth = page.getByLabel("Authentication");
+  const endpoint = "https://vision.example/v1/chat/completions";
+  await expect(address).toHaveValue("");
+  await address.fill(endpoint + "?token=private");
+  await address.blur();
+  await expect(address).toHaveValue("");
+  await address.fill(endpoint);
+  await address.blur();
+  await model.fill("vision");
+  await model.blur();
+  await auth.selectOption({ label: "Send my saved API key" });
+  const config = async () => (await storeWrites(page)).at(-1)?.store.written;
+  await expect.poll(config).toEqual({ endpoint, model: "vision", authentication: endpoint });
+
+  const local = "http://localhost:11434/v1/chat/completions";
+  await address.fill(local);
+  await address.blur();
+  await expect(auth).toHaveValue("");
+  await expect(auth.getByText("Send my saved API key")).toHaveCount(0);
+  await auth.selectOption({ label: "No API key" });
+  await expect.poll(config).toEqual({ endpoint: local, model: "vision", authentication: "none" });
+  expect(JSON.stringify(await storeWrites(page))).not.toContain("private");
+});
+
 const hubStores = (page: import("@playwright/test").Page, config: Record<string, unknown>, req_id?: string) =>
   page.evaluate(
     ({ config, req_id }) => {
