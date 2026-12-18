@@ -119,6 +119,10 @@ declare global {
     status: string;
     /** Job completion, 0 to 100. */
     progress: number;
+    /** The layer being printed, starting at one, when the printer reports it. */
+    layer?: number;
+    /** Total layers in this print, when reported. */
+    layers?: number;
     job: string | null;
     /** Seconds the service expects the job to take from now, or null where it gives no estimate. */
     remaining_s: number | null;
@@ -234,6 +238,73 @@ declare global {
     headers?: { "set-cookie"?: string; location?: string; "cache-control"?: string };
   }
 
+  /** A request the hub can send within the plugin's network grants. */
+  interface PluginHttp {
+    method?: string;
+    url: string;
+    headers?: Record<string, string>;
+    json?: unknown;
+  }
+
+  /** Private checks can read settings but cannot run effects or save changes. */
+  interface CheckContext {
+    /** A copy of the plugin's settings for this invocation. */
+    store: Readonly<Record<string, any>>;
+    /** Configured secret names that a request can reference. No values. */
+    secrets: readonly string[];
+  }
+
+  /** A matching sliced file, available with `print:preview`. Images are JPEG data URLs. */
+  interface LayerPreview {
+    /** Current layer, starting at one. */
+    layer: number;
+    /** Layer count in the sliced file. */
+    layers: number;
+    /** The print library's slicer metadata. */
+    meta: Record<string, unknown>;
+    /** Slicer thumbnail, when available. */
+    thumbnail: string | null;
+    /** Top view of the expected print up to this layer, when available. */
+    preview: string | null;
+    /** This layer's instructions, if available and granted `print:gcode`. */
+    gcode: string | null;
+  }
+
+  /** The input shared by a verifier and its optional context plugin. */
+  interface CheckRequest {
+    /** The monitor asking for the check. */
+    monitor_id: string;
+    /** The triggering defect score, from zero to one. */
+    score: number;
+    /** Printer's progress as a percentage, if known. */
+    progress: number | null;
+    /** One-based layer reported by the printer, if known. */
+    layer: number | null;
+    /** Null without a matching active library print and permission to read it. */
+    print: LayerPreview | null;
+  }
+
+  /** What a context plugin can share with the selected verifier. */
+  interface LayerContext {
+    /** Up to 400 characters, with no secret placeholders. */
+    note?: string;
+    /** JPEG data URL, up to 512 pixels along its longest side and 80 KiB decoded. */
+    image?: string;
+  }
+
+  /** The verifier gets the evidence first and, if it requests HTTP, the private reply alone on its second call. */
+  type VerificationRequest =
+    | (CheckRequest & {
+        /** The triggering frame as a JPEG data URL. */
+        jpeg: string;
+        /** A different camera frame as a JPEG data URL, if available. */
+        latest_jpeg: string | null;
+        /** The optional context plugin's contribution, if available. */
+        context: LayerContext | null;
+        response?: never;
+      })
+    | { response: { status: number; body: any } };
+
   /**
    * Everything a plugin can reach. It performs nothing itself: each call asks
    * PrintGuard for something, which is checked against your granted
@@ -260,7 +331,7 @@ declare global {
      * The answer arrives as an `http` event under the same `tag`. A redirect is
      * not followed, so its 3xx status is the answer. A `Host` header is refused.
      */
-    http(request: { method?: string; url: string; headers?: Record<string, string>; json?: unknown; tag?: string }): void;
+    http(request: PluginHttp & { tag?: string }): void;
     /** Opens a WebSocket PrintGuard holds for you, answering on `tag`. Needs `net` and a `ws` or `wss` pattern covering the URL. */
     socket(request: { url: string; tag: string }): void;
     /** Writes one text frame to a socket you opened. */
@@ -295,7 +366,7 @@ declare global {
 
   /**
    * Registers what your plugin does. `render` and `action` are for `plugin.js`
-   * alone, `route` and `gate` for `worker.js` alone, and `on` and `serve` work in either.
+   * alone, `route`, `gate`, `verify` and `context` for `worker.js` alone, and `on` and `serve` work in either.
    */
   interface PluginApi {
     /**
@@ -312,6 +383,10 @@ declare global {
     route(handler: (request: PluginRequest, ctx: PluginContext) => PluginResponse): void;
     /** Approves or refuses every other request to the hub. Needs `gate`, and anything but `true` refuses. */
     gate(handler: (request: PluginRequest, ctx: PluginContext) => boolean): void;
+    /** Checks an alert-only push. Only `dismissed` suppresses it. Needs `alert:verify` and `camera:frames`. */
+    verify(handler: (request: VerificationRequest, ctx: CheckContext) => "confirmed" | "dismissed" | "unsure" | { http: PluginHttp }): void;
+    /** Supplies a reference for a verifier. Needs `print:context` and `print:preview`. */
+    context(handler: (request: CheckRequest & { print: LayerPreview }, ctx: CheckContext) => LayerContext): void;
     /** Answers another plugin asking on one of the channels your manifest offers, from `plugin.js` or `worker.js`. Needs `link:provide`. */
     serve(handler: (request: PluginEvents["call"], ctx: PluginContext) => unknown): void;
   }

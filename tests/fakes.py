@@ -143,6 +143,9 @@ class FakePluginRuntime:
     async def serve(self, plugin_id: str, request: dict[str, Any]) -> None:
         return None
 
+    async def check(self, plugin: Any, kind: str, request: dict[str, Any]) -> None:
+        return None
+
     async def authorise(self, request: dict[str, Any]) -> None:
         return None
 

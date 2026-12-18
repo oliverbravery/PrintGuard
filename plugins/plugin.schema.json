@@ -82,6 +82,22 @@
             "description": "Take a still from any camera. With net, it can send your pictures anywhere."
           },
           {
+            "const": "alert:verify",
+            "description": "Dismiss a push notification on an alert-only monitor where you select this verifier. It can miss a real failure."
+          },
+          {
+            "const": "print:preview",
+            "description": "Read a matching print's metadata, thumbnail and layer preview during a check. These can reveal your design."
+          },
+          {
+            "const": "print:gcode",
+            "description": "Read the slicer's instructions for the current layer during a check, including any comments in them."
+          },
+          {
+            "const": "print:context",
+            "description": "Pass a note or image to the verifier you pair with this plugin. The verifier may send it to another service."
+          },
+          {
             "const": "history:read",
             "description": "Every monitor's score history and past alerts."
           },
@@ -160,6 +176,10 @@
           "camera:control",
           "camera:manage",
           "camera:frames",
+          "alert:verify",
+          "print:preview",
+          "print:gcode",
+          "print:context",
           "history:read",
           "printer:manage",
           "settings",
@@ -393,7 +413,7 @@
           },
           {
             "const": "device",
-            "description": "Carries printer_id, status, progress, job, remaining_s, nozzle, bed, outcome."
+            "description": "Carries printer_id, status, progress, job, remaining_s, nozzle, bed, outcome, layer, layers."
           },
           {
             "const": "error",
