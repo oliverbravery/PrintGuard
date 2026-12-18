@@ -119,6 +119,8 @@ export interface Monitor {
   on_defect: "none" | "pause" | "cancel";
   cooldown_s: number;
   pause_on_camera_loss: boolean;
+  verification?: { verifier: string; context_plugin: string };
+  last_verification?: "confirmed" | "dismissed" | "unsure" | "timeout" | "unavailable";
   alert?: Alert | null;
   detecting?: boolean;
   watching?: boolean;

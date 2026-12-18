@@ -9,6 +9,7 @@
 Which alert channels PrintGuard supports, what actually gets sent, and how to stop a flaky Wi-Fi camera from blowing up your phone.
 
 - [Set up a channel](#set-up-a-channel)
+- [Checking a notification](#checking-a-notification)
 - [Channels](#channels)
 - [What gets sent](#what-gets-sent)
 - [Faults and the grace period](#faults-and-the-grace-period)
@@ -21,7 +22,17 @@ Which alert channels PrintGuard supports, what actually gets sent, and how to st
 4. Saved secrets (keys, tokens, ntfy topic URLs and Discord webhooks) are never shown back in the UI. Their inputs stay blank with "Saved. Leave blank to keep it", and test alerts use the saved value. Type a new value to replace it, or hit **Clear** and save to delete it. Toggling a channel off and back on keeps what you typed until you save. If you change a channel's server address, you'll need to re-enter its saved secrets for safety.
 5. Enable **Push notifications** on each monitor you want alerts from (under its **Configure** tab).
 
-Every enabled channel receives every alert, so there's no routing setup to fuss with. A monitor with **Push notifications** off still flags defects and warnings on the dashboard.
+Each push goes to every enabled channel, so there's no routing setup to fuss with. A monitor with **Push notifications** off still flags defects and warnings on the dashboard.
+
+## Checking a notification
+
+If a particular build plate keeps setting off false alarms, you can choose a [verification plugin](plugins.md#checking-defect-notifications) in **Configure**. I leave this off by default. A second model can dismiss a real failure.
+
+The check only runs with **Push notifications** on and **Alert** selected in **Tune**. It can hold a push for up to 20 seconds. A dismissal skips that push. An uncertain answer, unavailable picture, error or timeout lets it through. The last result appears under **Notification checks**. Switching notifications off or removing the monitor drops a pending push.
+
+The dashboard, history, MQTT and other plugins still see the original alert. A plugin that sends its own notifications may still buzz your phone. Pause and cancel actions, their notifications and all fault warnings bypass the check.
+
+Each monitor checks one alert at a time. Repeated detections during the check share that decision. A dismissal doesn't use up the 30 second push allowance. If the monitor triggers again within 30 seconds of a dismissal, the next eligible push goes out unchecked.
 
 ## Channels
 

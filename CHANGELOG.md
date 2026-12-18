@@ -9,6 +9,11 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ## [3.2.0] - 2026-12-14
 
+### Added
+
+- I added an optional **Second opinion** plugin for alert-only monitors. It checks camera pictures with a local or cloud vision model you choose. A dismissal skips that push and leaves the alert in your history. Pause, cancel and fault warnings go ahead as usual.
+- Plugins can compare a camera picture with the expected shape of the current layer on supported prints started from the library. You can pair a layer plugin with a verifier in Configure.
+
 ## [3.1.1] - 2026-12-09
 
 ### Changed
