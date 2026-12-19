@@ -38,7 +38,7 @@ I keep the source for the catalogue plugins in [`plugins/`](../plugins).
 | [Picture in picture](../plugins/picture-in-picture) | Adds a button on every monitor to pop its live camera out into a floating window | `state:read`, `camera:view` |
 | [Alert sounds](../plugins/alert-sounds) | Plays a horn, bell or alarm sound when a defect triggers on monitors you choose | `state:read`, `sound` |
 | [Progress reports](../plugins/progress-reports) | Sends periodic print progress and defect summaries through your alert channels | `state:read`, `alert:send` |
-| [Second opinion](../plugins/second-opinion) | Checks camera pictures and an optional layer preview with the vision model you choose before sending a defect notification | `alert:verify`, `camera:frames`, `print:preview`, `net`, `net:local` |
+| [Second opinion](../plugins/second-opinion) | Checks notifications and suggests a failure type using a vision language model or decision model | `alert:verify`, `camera:frames`, `print:preview`, `net`, `net:local` |
 | [Spotify](../plugins/spotify) | Puts your currently playing album art behind the dashboard (in Glass theme) with track info and playback controls in a row under the fleet list | `net`, `oauth`, `background` |
 
 ## Installing a plugin
@@ -87,7 +87,9 @@ The consent dialog also lists every URL pattern covered by network permissions, 
 
 I leave verification off by default because a second model can miss a real failure. Enabling a verifier makes it available to select. You still choose which monitors use it.
 
-Choose **Alert** in **Tune**, turn on **Push notifications** in **Configure** and select a verifier under **Notification checks**. [Second opinion](../plugins/second-opinion#set-it-up) lets you choose a local or cloud vision model. Its endpoint receives the triggering picture, a newer picture if available and, where possible, a preview of the print at that layer. It doesn't send raw G-code.
+In **Configure**, select a verifier under **Notification checks**. Turn on **Identify failures** for a suspected cause in History, MQTT and alert-only pushes. This can send pictures even with push off or after a pause or cancellation. To let the verifier dismiss a push, turn on **Verify notifications** and **Push notifications** and choose **Alert** in **Tune**.
+
+[Second opinion](../plugins/second-opinion#set-it-up) lets you choose a vision language model through Chat Completions or a vision decision model through the Decisions API. Its endpoint receives the triggering picture, a newer picture if available and, where possible, a preview of the print at that layer. It doesn't send raw G-code.
 
 You can pair a separate **Layer context plugin** with a verifier that can read print previews. The [Layer supports example](examples/layer-supports) checks the current layer's G-code for support markers and passes a note and preview to the verifier. Only pair plugins you trust. The verifier can forward what it receives, even when the context plugin has no network permission.
 

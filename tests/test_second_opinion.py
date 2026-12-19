@@ -111,3 +111,45 @@ async def test_one_complete_verdict(runtime, verifier, verdict):
 async def test_malformed_answers_cannot_suppress_a_push(runtime, verifier, body):
     assert await runtime.check(verifier, "verify", {"response": {"status": 200, "body": body}}) == "unsure"
     assert verifier.enabled
+
+
+async def test_decisions_share_one_request_and_never_disclose_unselected_inputs(runtime, verifier):
+    url = "https://openrouter.ai/api/v1/decisions"
+    verifier.config = {"endpoint": url, "authentication": url, "model": "google/gemini-decision-2"}
+    verifier.secrets = {"api_key": "key-private"}
+    image = "data:image/jpeg;base64," + "A" * 109228
+    request = {"identify": True, "jpeg": image, "latest_jpeg": image, "print": {"preview": image, "gcode": None, "thumbnail": "private"}}
+    http = (await runtime.check(verifier, "verify", request))["http"]
+    assert urls.allowed(url, verifier.manifest["urls"]) and http["url"] == url
+    assert set(http["json"]) == {"model", "state", "questions"}
+    assert json.dumps(http).count(image) == 3 and "private" not in json.dumps(http)
+    question = http["json"]["questions"]["print"]
+    assert question["type"] == "choice"
+    probabilities = {key: float(key == "spaghetti") for key in question["criteria"]}
+    answer = {"type": "choice", "choice": "spaghetti", "probabilities": probabilities}
+    response = {"status": 200, "body": {"answers": {"print": answer}}}
+    result = await runtime.check(verifier, "verify", {"response": response, "identify": True})
+    assert result == {"verdict": "confirmed", "failure_type": "spaghetti"}
+    assert await runtime.check(verifier, "verify", {"response": response}) == "unsure"
+
+
+async def test_decisions_need_a_valid_probability_distribution_before_dismissing(runtime, verifier):
+    verifier.config = {"endpoint": "https://openrouter.ai/api/v1/decisions"}
+    answer = {"type": "choice", "choice": "dismissed", "probabilities": {"dismissed": 1, "confirmed": 0, "unsure": 0}}
+    async def verdict(**patch):
+        body = {"answers": {"print": {**answer, **patch}}}
+        return await runtime.check(verifier, "verify", {"response": {"status": 200, "body": body}})
+    assert await verdict() == "dismissed"
+    assert await verdict(type="refusal") == "unsure"
+    assert await verdict(confidence=0.05) == "unsure"
+    assert await verdict(probabilities={"dismissed": 0.85, "confirmed": 0.1, "unsure": 0.05}) == "dismissed"
+    assert await verdict(probabilities={"dismissed": 0.84, "confirmed": 0.1, "unsure": 0.06}) == "unsure"
+    for bad in (None, {"dismissed": 1}, {"dismissed": 1, "confirmed": 1, "unsure": 0},
+                {"dismissed": "1", "confirmed": 0, "unsure": 0}, {"dismissed": 0.6, "confirmed": 0.4, "unsure": 0}):
+        assert await verdict(probabilities=bad) == "unsure"
+
+
+async def test_chat_identifies_a_failure_only_when_requested(runtime, verifier):
+    response = {"status": 200, "body": {"choices": [{"finish_reason": "stop", "message": {"content": "detachment"}}]}}
+    assert await runtime.check(verifier, "verify", {"response": response}) == "unsure"
+    assert await runtime.check(verifier, "verify", {"response": response, "identify": True}) == {"verdict": "confirmed", "failure_type": "detachment"}

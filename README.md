@@ -147,7 +147,7 @@ Five official plugins ship in the catalogue:
 
 - **Picture in picture** floats a live camera feed above your other windows
 - **Alert sounds** plays a sound effect the moment a defect is detected
-- [Second opinion](plugins/second-opinion) checks an alert with a local or cloud vision model before your phone buzzes
+- [Second opinion](plugins/second-opinion) can identify a suspected failure and check a push with a vision language model or decision model
 - **Progress reports** sends periodic print progress updates to your alert channels
 - **Spotify** puts the album art of whatever you're listening to behind the dashboard
 

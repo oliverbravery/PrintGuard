@@ -796,6 +796,17 @@ test("Second opinion forgets key approval when the endpoint changes", async ({ p
   await auth.selectOption({ label: "No API key" });
   await expect.poll(config).toEqual({ endpoint: local, model: "vision", authentication: "none" });
   expect(JSON.stringify(await storeWrites(page))).not.toContain("private");
+  await page.getByLabel("Model type").selectOption("decisions");
+  const decisions = "https://openrouter.ai/api/v1/decisions";
+  await expect(page.getByLabel("Decisions URL")).toHaveValue(decisions);
+  await expect(model).toHaveValue("google/gemini-decision-2");
+  await expect(auth).toHaveValue("");
+  await auth.selectOption({ label: "Send my saved API key" });
+  await expect.poll(config).toMatchObject({ api: "decisions", authentication: decisions });
+  await page.getByLabel("Model type").selectOption("chat");
+  await expect(address).toHaveValue("");
+  await expect(model).toHaveValue("");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 const hubStores = (page: import("@playwright/test").Page, config: Record<string, unknown>, req_id?: string) =>

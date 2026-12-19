@@ -644,7 +644,7 @@ const PLUGIN_SHOTS: PluginShot[] = [
         const plugin = installed("second-opinion", { endpoint: "http://ollama:11434/v1/chat/completions", model: "gemma3:4b", authentication: "none" });
         e.plugins = [plugin];
         e.monitors[0].on_defect = "none";
-        e.monitors[0].verification = { verifier: plugin.id, context_plugin: "" };
+        e.monitors[0].verification = { verifier: plugin.id, context_plugin: "", verify: true, identify: true };
       },
     },
     prepare: async (page) => { await page.getByRole("tab", { name: "Configure" }).click(); },
