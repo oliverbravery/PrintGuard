@@ -83,9 +83,9 @@
     {
       "id": "second-opinion",
       "name": "Second opinion",
-      "description": "Checks a possible print failure with a vision model before sending a notification. You choose the model and where the pictures go.",
+      "description": "Checks alerts and identifies suspected failures using a vision language model or a decision model you choose.",
       "author": "oliverbravery",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "min_printguard": "3.2.0",
       "icon": "icon.svg",
       "media": [
@@ -104,11 +104,11 @@
       "platforms": [],
       "repo": "oliverbravery/PrintGuard",
       "path": "plugins/second-opinion",
-      "ref": "3f55dd0e00a101372750bf1619bcc9fba27e584e",
+      "ref": "7d73592b5961e8ceb22279875e177ff84cebadab",
       "digests": {
-        "plugin.json": "8cb1f0bfa79fa65ccae8ddb500a1f2e77dd09f8af4f22f1951a2863ec5497e17",
-        "plugin.js": "be134669c60d5cb3d43773142a2907d963fa9323deb7e922e74f35b306efabab",
-        "worker.js": "ba5074f7ae380f38650d77600e7437f846c1ce1ea56e0cd8e85bc08470d35531"
+        "plugin.json": "1b1dbb814ea89145c7bfa957fa5e755dfd6017b8567b9924feb6fd8931955f5f",
+        "plugin.js": "0aa4039c1c2aff6d122f2a7316dc5c82788ed4ff83b50a75201b0cf569e1c973",
+        "worker.js": "e16e1c7545d391b5115c64eec6e1e8242db21794f401ff0939c42f9280182138"
       }
     },
     {
