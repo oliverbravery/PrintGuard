@@ -7,14 +7,18 @@ release notes.
 The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [3.2.0] - 2026-12-14
+## [3.2.0] - 2026-12-19
 
 ### Added
 
 - I added **Second opinion**. You can choose a vision language model or a decision model to check alert-only pushes. A dismissal skips that push and leaves the alert in History. Pause, cancel and fault warnings go ahead as usual.
 - You can ask for a suspected failure type in History, MQTT and alert-only pushes without letting the model silence notifications.
 - Plugins can compare a camera picture with the expected shape of the current layer on supported prints started from the library. You can pair a layer plugin with a verifier in Configure.
-- An opt-in beta in Settings, Detection alerts once half the frames from the last 10 seconds are flagged, rather than after consecutive detections, which cut false alarms on good prints by about two thirds in my tests.
+- You can try a 10 second alert window in Settings, Detection. It cut false alarms on good prints from 16 to 5 out of 48 in my tests, but caught 3 of 5 failures instead of 4. It's off by default.
+
+### Security
+
+- I updated Vite in the dashboard and feedback worker and patched semver in the feedback worker.
 
 ## [3.1.1] - 2026-12-09
 

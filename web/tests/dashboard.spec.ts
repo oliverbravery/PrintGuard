@@ -2080,6 +2080,17 @@ test("what's new shows every release a hub missed once, newest first, before the
   await expect(page.getByRole("dialog", { name: "Update available" })).toBeVisible();
 });
 
+test("the 3.2.0 highlights link to the plugin catalogue", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("pg.intro.seen", "1"));
+  await dashboard(page, { phase: "booting", engine: null });
+  await emit(page, { event: "state", ...engine({ version: "3.2.0", settings: { ...engine().settings, whats_new_seen: "3.1.1" } }) });
+  const dialog = page.getByRole("dialog", { name: "What's new" });
+  await expect(dialog.getByRole("switch", { name: /10 second window/ })).not.toBeChecked();
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  await dialog.getByText("Browse plugins").click();
+  await expect(page).toHaveURL(/#\/settings\/plugins$/);
+});
+
 test("what's new waits until the introduction has been seen", async ({ page }) => {
   await updatedHub(page, "1.0.0");
   await expect(page.getByRole("dialog", { name: "How PrintGuard works" })).toBeVisible();
