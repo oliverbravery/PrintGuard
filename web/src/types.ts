@@ -50,6 +50,8 @@ export interface Heater {
 }
 
 export interface DeviceState {
+  layer?: number;
+  layers?: number;
   status: string;
   progress: number;
   job: string | null;
@@ -117,6 +119,8 @@ export interface Monitor {
   on_defect: "none" | "pause" | "cancel";
   cooldown_s: number;
   pause_on_camera_loss: boolean;
+  verification?: { verifier: string; context_plugin: string; verify?: boolean; identify?: boolean };
+  last_verification?: "confirmed" | "dismissed" | "unsure" | "timeout" | "unavailable";
   alert?: Alert | null;
   detecting?: boolean;
   watching?: boolean;
@@ -134,6 +138,7 @@ export interface HistoryBucket {
 }
 
 export interface Snapshot {
+  diagnosis?: { failure_type: string; reason: string };
   id: string;
   ts: number;
   score: number;

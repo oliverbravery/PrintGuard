@@ -48,8 +48,8 @@ export const INTRO: GuideSection[] = [
       <>
         PrintGuard runs a vision model locally on your own hardware to watch your printer cameras for failures. If a
         defect stays on screen for long enough, it pauses or cancels the print and sends you a snapshot alert. Your
-        frames stay on your network and nothing leaves unless it goes to your own alert channels, your MQTT broker, or
-        frames you choose to share for model training.
+        pictures stay on your network unless you set up external alerts or MQTT, allow a plugin to send them, or
+        share them for model training.
       </>
     ),
   },
@@ -417,7 +417,7 @@ export const GUIDE: GuideSection[] = [
       <>
         Extend the dashboard or hub with plugins from the catalogue, a GitHub repo or a zip file. Everything runs in a
         sandbox and can only touch what you approve. <strong>Picture in picture</strong>, <strong>Alert sounds</strong>,{" "}
-        <strong>Progress reports</strong> and <strong>Spotify</strong> are ready to install in the catalogue.{" "}
+        <strong>Progress reports</strong>, <strong>Second opinion</strong> and <strong>Spotify</strong> are ready to install in the catalogue.{" "}
         <a className={link} href={docs("plugin-development.md")} target="_blank" rel="noreferrer">
           Writing a plugin <NewTab />
         </a>

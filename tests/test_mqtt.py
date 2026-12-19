@@ -633,3 +633,18 @@ async def test_the_bridge_signs_in_with_the_password_the_snapshot_leaves_out(mon
 
     assert "password" not in shown["settings"]["mqtt"] and shown["secrets_set"]["mqtt"] == ["password"]
     assert broker.passwords == ["mq-s3cret-pass", "mq-s3cret-pass"]
+
+
+async def test_diagnosis_is_a_separate_non_retained_message(monkeypatch):
+    import json
+    broker, engine, bridge = await _bridged(monkeypatch, {"enabled": True, "host": "broker"})
+    try:
+        await _until(lambda: ONLINE in broker.published)
+        payload = {"ts": 12.5, "failure_type": "warping", "reason": "An edge may be lifting off the bed."}
+        engine.emit({"event": "diagnosis", "monitor_id": "m1", **payload})
+        await _until(lambda: any(topic.endswith("/diagnosis") for topic, _, _ in broker.published))
+        [message] = [(json.loads(data), retain) for topic, data, retain in broker.published if topic == "printguard/monitor/m1/diagnosis"]
+        assert message == (payload, False)
+    finally:
+        await bridge.stop()
+        await engine.stop()

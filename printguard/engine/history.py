@@ -57,9 +57,9 @@ class MonitorHistory:
         if score >= threshold:
             bucket["defects"] += 1
 
-    def record_alert(self, ts: float, score: float, action: str) -> None:
+    def record_alert(self, alert: dict[str, Any]) -> None:
         """Logs a fired alert."""
-        self.alerts.append({"ts": ts, "score": score, "action": action})
+        self.alerts.append(alert)
 
     def series(self, snaps: list[dict[str, Any]]) -> dict[str, Any]:
         """Builds the buckets, snapshot index, alert log and summary statistics.
@@ -85,7 +85,7 @@ class MonitorHistory:
         }
         return {
             "buckets": buckets,
-            "snaps": [{"id": s["id"], "ts": s["ts"], "score": s["score"], "action": s["action"]} for s in snaps],
+            "snaps": [{key: s[key] for key in ("id", "ts", "score", "action", "diagnosis") if key in s} for s in snaps],
             "alerts": list(self.alerts),
             "stats": stats,
         }

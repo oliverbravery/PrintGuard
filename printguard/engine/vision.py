@@ -5,6 +5,8 @@ The model invocation itself is the platform's responsibility.
 
 from __future__ import annotations
 
+import base64
+import io
 import math
 from dataclasses import dataclass
 from typing import Any
@@ -168,6 +170,28 @@ def classify(output: np.ndarray, assets: Assets) -> dict[str, Any]:
         success, failure = (float(np.linalg.norm(output.astype(np.float64) - assets.prototypes[name])) for name in ("success", "failure"))
         score = 0.5 * (1.0 + math.tanh((success - failure) * (success + failure) / 2))
     return {"prediction": "failure" if score >= DECISION_BOUNDARY else "success", "defect_score": score}
+
+
+VERIFICATION_EDGE = 512
+VERIFICATION_BYTES = 80 * 1024
+JPEG_PREFIX = "data:image/jpeg;base64,"
+
+
+def verification_image(image: Image.Image) -> str | None:
+    """Fits a reference or camera image into a private worker's three-image budget.
+
+    Args:
+        image: The image to resize for the check.
+
+    Returns:
+        A JPEG data URL, or None if the image exceeds the byte limit.
+    """
+    image.thumbnail((VERIFICATION_EDGE, VERIFICATION_EDGE))
+    data = io.BytesIO()
+    image.convert("RGB").save(data, "JPEG", quality=72)
+    if data.tell() > VERIFICATION_BYTES:
+        return None
+    return JPEG_PREFIX + base64.b64encode(data.getvalue()).decode()
 
 
 def shrink(rgb: np.ndarray, shortest: int) -> np.ndarray:
