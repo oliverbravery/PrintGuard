@@ -283,6 +283,10 @@ test("a streak that outlasted a cooldown before it alerted is counted from the a
   const cards = page.getByRole("main").getByRole("region", { name: "Frames to send" }).getByRole("listitem");
   await expect(cards.nth(0)).toContainText("1 of 3 ·");
   await expect(cards.nth(1)).toContainText("2 of 3 ·");
+
+  await emit(page, { event: "review", ...review(), frames: frames.map((frame) => ({ ...frame, alert_window: true })) });
+  await expect(cards.nth(1)).toContainText("10 second window ·");
+  await expect(cards.nth(1)).not.toContainText("2 of 3 ·");
 });
 
 test("flagging an alert flags the streak that built it, each of which can still be unflagged", async ({ page }) => {
@@ -2074,6 +2078,17 @@ test("what's new shows every release a hub missed once, newest first, before the
   expect(await dialog.innerText()).not.toMatch(/[—→←↗]/);
   await dialog.getByRole("button", { name: "Full changelog" }).click();
   await expect(page.getByRole("dialog", { name: "Update available" })).toBeVisible();
+});
+
+test("the 3.2.0 highlights link to the plugin catalogue", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("pg.intro.seen", "1"));
+  await dashboard(page, { phase: "booting", engine: null });
+  await emit(page, { event: "state", ...engine({ version: "3.2.0", settings: { ...engine().settings, whats_new_seen: "3.1.1" } }) });
+  const dialog = page.getByRole("dialog", { name: "What's new" });
+  await expect(dialog.getByRole("switch", { name: /10 second window/ })).not.toBeChecked();
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  await dialog.getByText("Browse plugins").click();
+  await expect(page).toHaveURL(/#\/settings\/plugins$/);
 });
 
 test("what's new waits until the introduction has been seen", async ({ page }) => {

@@ -30,23 +30,19 @@ const WATCH_STATES: { led: string; when: string; then: string }[] = [
   { led: "led-off", when: "Printer is preparing a print, idle, paused or errored", then: "On standby, saving CPU" },
 ];
 
-const ALERT_WINDOW = (
-  <div className="space-y-2 border border-line-0 px-3.5 py-3">
-    <AlertWindowToggle />
-    <div className="flex justify-end empty:hidden">
-      <SaveStatus scope="settings:detection" />
+function setting(scope: string, toggle: ReactNode) {
+  return (
+    <div className="space-y-2 border border-line-0 px-3.5 py-3">
+      {toggle}
+      <div className="flex justify-end empty:hidden">
+        <SaveStatus scope={scope} />
+      </div>
     </div>
-  </div>
-);
+  );
+}
 
-const AUTO_UPDATE = (
-  <div className="space-y-2 border border-line-0 px-3.5 py-3">
-    <AutoUpdateToggle />
-    <div className="flex justify-end empty:hidden">
-      <SaveStatus scope="settings:updates" />
-    </div>
-  </div>
-);
+const AUTO_UPDATE = setting("settings:updates", <AutoUpdateToggle />);
+const ALERT_WINDOW = setting("settings:detection", <AlertWindowToggle />);
 
 export const INTRO: GuideSection[] = [
   {
@@ -58,8 +54,8 @@ export const INTRO: GuideSection[] = [
       <>
         PrintGuard runs a vision model locally on your own hardware to watch your printer cameras for failures. If a
         defect stays on screen for long enough, it pauses or cancels the print and sends you a snapshot alert. Your
-        frames stay on your network and nothing leaves unless it goes to your own alert channels, your MQTT broker, or
-        frames you choose to share for model training.
+        pictures stay on your network unless you set up external alerts or MQTT, allow a plugin to send them, or
+        share them for model training.
       </>
     ),
   },
@@ -189,13 +185,25 @@ export const WHATS_NEW: Release[] = [
         title: "Try fewer false alarms",
         body: (
           <>
-            A new alert rule is in beta. Rather than waiting for consecutive detections, it alerts once half the frames
-            from the last 10 seconds are flagged. On the prints you've sent it cut false alarms on good prints by about
-            two thirds, but caught a few failures later or not at all, so it's off until you switch it on. You can switch
-            it off again here or in Settings, Detection.
+            I tried a new alert rule on the prints you've shared. It flagged 5 of 48 good prints, down from 16,
+            and caught 3 of 5 failed prints, down from 4. It's off by default. You can change it here or in Settings,
+            Detection.
           </>
         ),
         visual: ALERT_WINDOW,
+      },
+      {
+        id: "second-opinion",
+        led: "led-infer",
+        title: "Get a second opinion",
+        body: (
+          <>
+            You can now ask a vision model to suggest what went wrong or check an alert before your phone goes off.
+            Install Second opinion in Settings, Plugins and choose it in the monitor's Configure tab. It sends pictures
+            to the service you choose. A model can miss a failure, so printer actions never wait for it.
+          </>
+        ),
+        action: { to: "/settings/plugins", label: "Browse plugins" },
       },
     ],
   },
@@ -447,7 +455,7 @@ export const GUIDE: GuideSection[] = [
       <>
         Extend the dashboard or hub with plugins from the catalogue, a GitHub repo or a zip file. Everything runs in a
         sandbox and can only touch what you approve. <strong>Picture in picture</strong>, <strong>Alert sounds</strong>,{" "}
-        <strong>Progress reports</strong> and <strong>Spotify</strong> are ready to install in the catalogue.{" "}
+        <strong>Progress reports</strong>, <strong>Second opinion</strong> and <strong>Spotify</strong> are ready to install in the catalogue.{" "}
         <a className={link} href={docs("plugin-development.md")} target="_blank" rel="noreferrer">
           Writing a plugin <NewTab />
         </a>

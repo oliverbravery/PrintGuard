@@ -23,7 +23,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine
 
 import numpy as np
 
-from . import credentials, feedback, gcode, logs, oauth, plugins, reports, updates, urls, vision
+from . import credentials, feedback, gcode, logs, oauth, plugins, reports, updates, urls, verification, vision
 from .adapters import Adapter
 from .cameras import declared_camera_id, same_stream, sanitise_camera, sanitise_source, stored_camera, tidy_stream_url
 from .history import MonitorHistory
@@ -238,6 +238,7 @@ class Engine:
             "print.start": self._cmd_print_start,
             "monitor.add": self._cmd_monitor_add,
             "monitor.update": self._cmd_monitor_update,
+            "monitor.verification": self._cmd_monitor_verification,
             "monitor.remove": self._cmd_monitor_remove,
             "history.get": self._cmd_history_get,
             "review.get": self._cmd_review_get,
@@ -344,6 +345,7 @@ class Engine:
         for monitor in self.monitors.values():
             if monitor["printer_id"] and self.printers.get(monitor["printer_id"]) is None:
                 monitor["printer_id"] = ""
+                verification.clear(monitor)
                 self._warn_at_start(f"Monitor '{monitor['name']}' was bound to a printer that could not be read, so it is no longer linked to one and no longer pauses or cancels a print")
         try:
             await self.reviews.load_recordings()
@@ -764,11 +766,24 @@ class Engine:
         Applies the camera's image pipeline (rotation, crop, adjustments) so the
         snapshot matches the live view and the frame the model infers on.
         """
+        frame = await self.camera_frame(camera_id)
+        return await self.platform.encode_jpeg(frame.rgb) if frame is not None else None
+
+    async def camera_frame(self, camera_id: str, after: float | None = None) -> Frame | None:
+        """Gets the latest transformed frame with its identity intact.
+
+        Args:
+            camera_id: The registered camera.
+            after: A sequence already seen.
+
+        Returns:
+            A distinct frame, or None when unavailable.
+        """
         camera = self.cameras.get(camera_id)
         if camera is None or camera.frame_source is None:
             return None
         frame = await camera.frame_source.grab()
-        if frame is None:
+        if frame is None or frame.seq == after:
             return None
         rgb = await asyncio.to_thread(
             vision.transform,
@@ -779,7 +794,7 @@ class Engine:
             contrast=camera.contrast,
             sharpness=camera.sharpness,
         )
-        return await self.platform.encode_jpeg(rgb)
+        return Frame(rgb=rgb, seq=frame.seq, ts=frame.ts)
 
     async def classify(self, data: bytes) -> dict[str, Any]:
         """Classifies a supplied frame, returning the model's verdict and defect score.
@@ -1098,7 +1113,7 @@ class Engine:
         """
         if monitor_id not in self.monitors:
             return
-        self.history.setdefault(monitor_id, MonitorHistory()).record_alert(alert["ts"], alert["score"], alert["action"])
+        self.history.setdefault(monitor_id, MonitorHistory()).record_alert(alert)
         await self.reviews.keep_alert(monitor_id, alert, frame)
         self.save()
 
@@ -1463,6 +1478,7 @@ class Engine:
         for monitor in self.monitors.values():
             if monitor["camera_id"] == camera_id:
                 monitor["camera_id"] = ""
+                verification.clear(monitor)
 
     async def reconcile_declared_cameras(self) -> None:
         """Matches the registry to the video devices the deployment declares.
@@ -1660,6 +1676,10 @@ class Engine:
         if was != (existing.provider, existing.config):
             existing.device_state = None
             existing.reported_status = None
+            existing.clear_print()
+            for monitor in self.monitors.values():
+                if monitor["printer_id"] == existing.id:
+                    verification.clear(monitor)
             await self._tidy_up(f"close the old connection to printer '{existing.name}'", INTEGRATIONS[was[0]].close(was[1]))
         if was[0] != existing.provider:
             for camera in [c for c in self.cameras.values() if c.printer_id == existing.id]:
@@ -1678,6 +1698,7 @@ class Engine:
         for monitor in self.monitors.values():
             if monitor.get("printer_id") == message["id"]:
                 monitor["printer_id"] = ""
+                verification.clear(monitor)
 
     async def _cmd_printer_action(self, message: dict[str, Any]) -> None:
         printer = self.printers.get(message["id"])
@@ -1829,6 +1850,9 @@ class Engine:
         record = self.prints.remove(message["id"])
         if not record:
             raise LookupError(f"no print {message['id']}")
+        for printer in self.printers.values():
+            if printer.tracked_print is record:
+                printer.clear_print()
         files = self.platform.files
         await self._tidy_up(f"delete the stored file of '{record.name}'", files.remove(record.file_key))
         await self._tidy_up(f"delete the preview of '{record.name}'", files.remove(record.thumbnail_key))
@@ -1874,7 +1898,11 @@ class Engine:
                 data = await self.platform.files.read(record.file_key)
             except FileNotFoundError:
                 raise RuntimeError(f"print {record.id!r} has lost its file") from None
-            await adapter.print_file(self.service_http, printer.config, printer_filename(record.name, record.ext), data)
+            filename = printer_filename(record.name, record.ext)
+            config = printer.config
+            await adapter.print_file(self.service_http, config, filename, data)
+            if printer.config is config and self.prints.get(record.id) is record:
+                printer.track_print(record, filename)
         except asyncio.CancelledError:
             self.emit({"event": "error", "message": f"Sending {record.name} to {printer.name} was interrupted, so check whether it started", "req_id": message.get("req_id")})
             raise
@@ -1914,11 +1942,32 @@ class Engine:
             raise LookupError(f"no monitor {message['id']}")
         updated = sanitise_monitor(message["id"], message.get("patch", {}), existing)
         self._require_bound(updated, existing)
+        rebound = any(updated[key] != existing[key] for key in ("camera_id", "printer_id"))
+        if rebound:
+            verification.clear(updated)
         self.monitors[message["id"]] = updated
-        if updated["camera_id"] != existing["camera_id"] or not monitor_watching(updated, self.printers):
+        if rebound or updated["threshold"] != existing["threshold"] or not monitor_watching(updated, self.printers):
             self.watchdog.drop_streak(updated["id"])
         if not monitor_on(updated):
             updated["alert"] = None
+
+    async def _cmd_monitor_verification(self, message: dict[str, Any]) -> None:
+        monitor = self.monitors.get(message["id"])
+        if not monitor:
+            raise LookupError(f"no monitor {message['id']}")
+        verifier, context = message["verifier"], message.get("context_plugin", "")
+        if not isinstance(verifier, str) or not isinstance(context, str):
+            raise ValueError("Choose workers by plugin id")
+        identify, verify = message.get("identify", False), message.get("verify", True)
+        if not isinstance(identify, bool) or not isinstance(verify, bool):
+            raise ValueError("Choose whether to identify failures and verify notifications")
+        selection = {"verifier": verifier, "context_plugin": context, "identify": identify, "verify": verify}
+        if verifier or context:
+            verification.workers(self, selection)
+        monitor = self.monitors[monitor["id"]] = monitor.copy()
+        verification.clear(monitor)
+        if verifier:
+            monitor["verification"] = selection
 
     async def _cmd_monitor_remove(self, message: dict[str, Any]) -> None:
         if self.monitors.pop(message["id"], None) is None:
@@ -2098,6 +2147,9 @@ class Engine:
             NOTIFIERS[provider].require(config)
         if any(settings[key] != self.settings[key] for key in INFERENCE_SETTINGS):
             await self._switch_inference(settings)
+        if any(key in patch and settings[key] != self.settings[key] for key in ("alert_window", "model")):
+            for mid in self.monitors:
+                self.watchdog.drop_streak(mid)
         switched_on = any(settings[key] and not self.settings[key] for key in ("update_check", "auto_update"))
         self.settings = {**self.settings, **{key: settings[key] for key in patch}}
         if switched_on and settings["update_check"]:
@@ -2304,6 +2356,8 @@ class Engine:
             logger.warning("plugin %s signs in somewhere new, so it was signed out", manifest["id"])
         enabled = bool(existing and existing.enabled and plugins.consented(manifest, granted))
         stood_down = existing is not None and existing.enabled and existing.may("gate") and not enabled
+        if not accepted:
+            self._unbind_plugin(manifest["id"])
         self._dropped_gates.discard(manifest["id"])
         self.plugins.add(
             Plugin(
@@ -2330,9 +2384,15 @@ class Engine:
         await self.sockets.drop_for(manifest["id"])
         await self._reload_plugins()
 
+    def _unbind_plugin(self, plugin_id: str) -> None:
+        for monitor in self.monitors.values():
+            if plugin_id in monitor.get("verification", {}).values():
+                verification.clear(monitor)
+
     async def _cmd_plugin_remove(self, message: dict[str, Any]) -> None:
         if not self.plugins.remove(message["id"]):
             raise LookupError(f"no plugin {message['id']}")
+        self._unbind_plugin(message["id"])
         await self._reload_plugins()
 
     async def _cmd_plugin_update(self, message: dict[str, Any]) -> bool | None:
@@ -2529,6 +2589,22 @@ class Engine:
         has been renewed, since it may have been removed or reinstalled while
         the provider answered.
         """
+        response = await self.plugin_http(message)
+        self.emit({"event": "http", "id": message["id"], "tag": str(message.get("tag", "")), **response, "req_id": message.get("req_id")})
+
+    async def plugin_http(self, message: dict[str, Any], validate: Callable[[], None] | None = None) -> dict[str, Any]:
+        """Runs a checked request, leaving delivery of the answer to its caller.
+
+        Args:
+            message: A plugin.http command.
+            validate: Recheck private consent after any sign-in renewal.
+
+        Returns:
+            The HTTP status and response body.
+
+        Raises:
+            PermissionError: If the destination or caller is no longer authorised.
+        """
         url = str(message.get("url", ""))
         if plugins.addresses_a_secret(url):
             raise PermissionError(f"plugin {message['id']} may only use a secret in the path of its address")
@@ -2541,6 +2617,8 @@ class Engine:
         self._spend_request(plugin)
         await self._refresh_sign_in(plugin)
         plugin = self._network_allows(message["id"], url)
+        if validate is not None:
+            validate()
         request = {"url": url, "headers": headers or None, "json": plugins.shallow(message.get("json"), "a request body")}
         usable = plugins.fillable(plugin.secrets)
         blank = plugins.missing_secrets(request, usable)
@@ -2566,17 +2644,10 @@ class Engine:
                     public_only=not plugin.may("net:local"),
                 )
         except Exception as exc:
+            if validate is not None:
+                raise RuntimeError("Verification request failed") from None
             raise self._network_failure(plugin.id, "request", exc) from None
-        self.emit(
-            {
-                "event": "http",
-                "id": plugin.id,
-                "tag": str(message.get("tag", "")),
-                "status": status,
-                "body": body,
-                "req_id": message.get("req_id"),
-            }
-        )
+        return {"status": status, "body": body}
 
     async def _cmd_plugin_socket(self, message: dict[str, Any]) -> None:
         """Opens, writes to or closes a WebSocket a plugin is holding.

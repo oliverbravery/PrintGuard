@@ -81,6 +81,37 @@
       }
     },
     {
+      "id": "second-opinion",
+      "name": "Second opinion",
+      "description": "Checks alerts and identifies suspected failures using a vision language model or a decision model you choose.",
+      "author": "oliverbravery",
+      "version": "1.1.0",
+      "min_printguard": "3.2.0",
+      "icon": "icon.svg",
+      "media": [
+        "shots/settings.png"
+      ],
+      "permissions": [
+        "camera:frames",
+        "alert:verify",
+        "print:preview",
+        "net",
+        "net:local"
+      ],
+      "surfaces": [
+        "settings"
+      ],
+      "platforms": [],
+      "repo": "oliverbravery/PrintGuard",
+      "path": "plugins/second-opinion",
+      "ref": "7d73592b5961e8ceb22279875e177ff84cebadab",
+      "digests": {
+        "plugin.json": "1b1dbb814ea89145c7bfa957fa5e755dfd6017b8567b9924feb6fd8931955f5f",
+        "plugin.js": "0aa4039c1c2aff6d122f2a7316dc5c82788ed4ff83b50a75201b0cf569e1c973",
+        "worker.js": "e16e1c7545d391b5115c64eec6e1e8242db21794f401ff0939c42f9280182138"
+      }
+    },
+    {
       "id": "spotify",
       "name": "Spotify",
       "description": "Puts the current cover behind the dashboard, with the track and its playback controls in a row under your monitors.",

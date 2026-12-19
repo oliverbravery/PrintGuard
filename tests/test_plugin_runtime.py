@@ -850,3 +850,66 @@ async def test_an_update_that_cannot_read_a_source_file_fails_rather_than_droppi
         assert sorted(engine.plugins.get("two-halves").sources) == sorted(set(files) - {name})
     finally:
         await engine.stop()
+
+
+async def test_private_checks_carry_three_full_images_without_effects_or_store_writes(runtime: WasmPluginRuntime) -> None:
+    """The image request must fit both QuickJS's fuel budget and its capped output."""
+    worker = """
+    plugin.verify((request, ctx) => {
+      if (request.response) return request.response.body;
+      ctx.store.count++;
+      return {http: {json: {images: [request.jpeg, request.latest_jpeg, request.print.preview],
+                           keys: Object.keys(ctx).sort(), secrets: ctx.secrets, count: ctx.store.count}}};
+    });
+    """
+    plugin = make_plugin(worker, granted=["alert:verify", "camera:frames", "print:preview"])
+    plugin.config = {"count": 0}
+    plugin.secrets = {"api_key": "never exposed", "oauth_refresh": "private"}
+    image = "data:image/jpeg;base64," + base64.b64encode(bytes(80 * 1024)).decode()
+    checks = {"jpeg": image, "latest_jpeg": image, "print": {"preview": image}}
+    await runtime.reload([plugin], set())
+    try:
+        results = await asyncio.gather(*(runtime.check(plugin, "verify", checks) for _ in range(2)))
+        assert results == [{"http": {"json": {"images": [image] * 3, "keys": ["secrets", "store"], "secrets": ["api_key"], "count": 1}}}] * 2
+        assert plugin.config == {"count": 0}
+        assert await runtime.check(plugin, "verify", {"response": {"status": 200, "body": "dismissed"}}) == "dismissed"
+    finally:
+        await runtime.close()
+
+
+async def test_private_checks_require_the_selected_worker_and_each_grant(runtime: WasmPluginRuntime) -> None:
+    worker = """
+    plugin.verify(() => "dismissed");
+    plugin.context((request) => ({ note: request.print.gcode }));
+    """
+    plugin = make_plugin(worker, granted=["alert:verify", "camera:frames", "print:context", "print:preview"])
+    await runtime.reload([plugin], set())
+    try:
+        assert await runtime.check(plugin, "verify", {}) == "dismissed"
+        assert await runtime.check(make_plugin(worker, plugin.granted), "verify", {}) is None
+        raw = {"print": {"gcode": "G1 X1"}}
+        assert await runtime.check(plugin, "verify", raw) is None
+        assert await runtime.check(plugin, "context", raw) is None
+        plugin.granted.append("print:gcode")
+        assert await runtime.check(plugin, "context", {**raw, "jpeg": "private"}) is None
+        assert await runtime.check(plugin, "context", raw) == {"note": "G1 X1"}
+        plugin.granted.remove("camera:frames")
+        assert await runtime.check(plugin, "verify", {}) is None
+        plugin.enabled = False
+        assert await runtime.check(plugin, "context", raw) is None
+    finally:
+        await runtime.close()
+
+
+async def test_a_check_cannot_leak_the_http_answer_through_a_crash(runtime: WasmPluginRuntime, caplog: pytest.LogCaptureFixture) -> None:
+    worker = "plugin.verify((request) => { throw Error(request.response.body); });"
+    plugin = make_plugin(worker, granted=["alert:verify", "camera:frames"])
+    failures = []
+    runtime.attach(lambda command: _record([], command), lambda _, reason: failures.append(reason))
+    await runtime.reload([plugin], set())
+    try:
+        assert await runtime.check(plugin, "verify", {"response": {"body": "PRIVATE"}}) is None
+        assert failures == ["private notification check failed"]
+        assert "PRIVATE" not in caplog.text
+    finally:
+        await runtime.close()

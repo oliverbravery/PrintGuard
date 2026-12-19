@@ -828,7 +828,9 @@ class ReviewLibrary:
         record = {"ts": alert["ts"], "score": alert["score"], **(asdict(scoring) if scoring else {}), "kind": "alert", "action": alert["action"]}
         if alert["action"] == "pause":
             record["pause"] = "sent"
-        await self._keep(review, record, frame, self._stops, alert_id)
+        kept = await self._keep(review, record, frame, self._stops, alert_id)
+        if kept and "diagnosis" in alert:
+            kept["diagnosis"] = alert["diagnosis"]
         dropped = {kept["id"] for kept in review.of_kind("alert")[:-ALERT_MAX]}
         await self._drop(review, [kept for kept in review.frames if kept["id"] in dropped or (kept["kind"] == "streak" and kept["alert"] in dropped)])
 

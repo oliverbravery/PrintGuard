@@ -1,0 +1,13 @@
+{
+  "id": "layer-supports",
+  "name": "Layer supports",
+  "version": "1.0.0",
+  "min_printguard": "3.2.0",
+  "description": "Labels a layer when its slicer comments mention support structures.",
+  "permissions": ["print:context", "print:preview", "print:gcode"],
+  "reasons": {
+    "print:context": "To share the layer number and a note about supports with the verifier you choose.",
+    "print:preview": "To read the current layer and its expected shape.",
+    "print:gcode": "To look for support markers in this layer without sending the G-code to the verifier."
+  }
+}

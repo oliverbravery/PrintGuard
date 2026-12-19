@@ -16,7 +16,7 @@ Self-hosted 3D print failure detection that runs on your own hardware, pauses th
 
 PrintGuard runs a lightweight vision model locally on whatever machine you put next to your printer, watching your camera feeds for failures like spaghetti, detached parts and layer splits. If a defect stays on screen for long enough, it pauses or cancels the print through your printer server and sends a snapshot straight to your phone.
 
-There is no cloud account, no subscription and no paywall. Everything runs on your own hardware, so your camera frames never leave your network unless you send alert snapshots to your own notification channels or MQTT broker, or choose to [share frames after a print](docs/feedback.md) to help me train better models.
+You don't need a cloud account or a subscription. Detection runs on your hardware. Pictures stay on your network unless you set up external alert channels or MQTT, give a [plugin](docs/plugins.md) access to pictures and the network, or [share frames after a print](docs/feedback.md) to help me train better models.
 
 The detection models are my own. PrintGuard 3.0 ships with three options, and Settings charts them side by side against Obico's Spaghetti Detective (the only other open model). Tested on 1,534 curated frames from 30 PrintGuard hubs that none of the models had ever seen before:
 
@@ -143,10 +143,11 @@ Access is controlled with scoped bearer tokens that you generate in Settings: `r
 
 PrintGuard has a sandboxed JavaScript plugin system so extra features don't bloat the core app. You can install reviewed plugins straight from the built-in catalogue in Settings, or load your own from a GitHub repo or `.zip` file. Every plugin installs switched off and shows you every permission it wants (and why) before you enable it.
 
-Four official plugins ship in the catalogue:
+Five official plugins ship in the catalogue:
 
 - **Picture in picture** floats a live camera feed above your other windows
 - **Alert sounds** plays a sound effect the moment a defect is detected
+- [Second opinion](plugins/second-opinion) can identify a suspected failure and check a push with a vision language model or decision model
 - **Progress reports** sends periodic print progress updates to your alert channels
 - **Spotify** puts the album art of whatever you're listening to behind the dashboard
 
@@ -227,7 +228,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 - Committers and reviewers: [Oliver Bravery](https://github.com/oliverbravery)
 - Approvers: [Oliver Bravery](https://github.com/oliverbravery)
 
-PrintGuard checks GitHub for a new release once a day, and the desktop app downloads it, which you can turn off under Settings, in Updates. Nothing else leaves your network unless you set up alerts or MQTT, send a bug report or share frames for training.
+PrintGuard checks GitHub for a new release once a day, and the desktop app downloads it, which you can turn off under Settings, in Updates. Nothing else leaves your network unless you set up alerts or MQTT, grant a plugin network access, send a bug report or share frames for training.
 
 ## Sponsor
 

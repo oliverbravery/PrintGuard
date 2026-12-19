@@ -21,7 +21,7 @@ import logging
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Literal
 
 import wasmtime
 
@@ -43,13 +43,15 @@ import * as __io from "qjs:std";
 const __input = JSON.parse(__io.in.readAsString());
 const __stringify = JSON.stringify;
 const __effects = [];
-const __hooks = { events: new Map(), route: null, gate: null, serve: null };
+const __hooks = { events: new Map(), route: null, gate: null, serve: null, verify: null, context: null };
 const __assets = __input.assets || {};
 const plugin = {
   on(name, fn) { __hooks.events.set(String(name), fn); },
   route(fn) { __hooks.route = fn; },
   gate(fn) { __hooks.gate = fn; },
   serve(fn) { __hooks.serve = fn; },
+  verify(fn) { __hooks.verify = fn; },
+  context(fn) { __hooks.context = fn; },
 };
 const ctx = {
   store: __input.store,
@@ -70,7 +72,10 @@ const ctx = {
 for (const name of ["print", "console", "gc", "scriptArgs", "argv0", "execArgv"]) delete globalThis[name];
 new Function("plugin", '"use strict";' + __input.worker)(plugin);
 let __result = null;
-if (__input.kind === "event" || __input.kind === "tick") {
+const __private = __input.kind === "verify" || __input.kind === "context";
+if (__private) {
+  __result = __hooks[__input.kind]?.(__input.request, { store: __input.store, secrets: __input.secrets });
+} else if (__input.kind === "event" || __input.kind === "tick") {
   const event = __input.event;
   if (event.event === "call" && __hooks.serve) {
     __effects.push({
@@ -86,7 +91,7 @@ if (__input.kind === "event" || __input.kind === "tick") {
 } else if (__input.kind === "gate" && __hooks.gate) {
   __result = __hooks.gate(__input.request, ctx) === true;
 }
-__io.out.puts(__stringify({ store: ctx.store, effects: __effects, result: __result }));
+__io.out.puts(__stringify(__private ? { result: __result } : { store: ctx.store, effects: __effects, result: __result }));
 __io.out.flush();
 __io.exit(0);
 """
@@ -141,7 +146,7 @@ class Sandbox:
         """Runs the worker once and returns its parsed output.
 
         Returns:
-            The worker's answer, an object whose ``effects`` are a list.
+            The worker's answer, carrying only a result for private checks.
 
         Raises:
             RuntimeError: If the sandbox trapped, timed out or wrote anything
@@ -173,7 +178,7 @@ class Sandbox:
             answer = json.loads(out.data)
         except ValueError as exc:
             raise RuntimeError("worker returned nothing usable") from exc
-        if not isinstance(answer, dict) or not isinstance(answer.get("effects"), list):
+        if not isinstance(answer, dict) or (payload["kind"] not in plugins.CHECK_PERMISSIONS and not isinstance(answer.get("effects"), list)):
             raise RuntimeError("worker returned nothing usable")
         return answer
 
@@ -272,6 +277,36 @@ class WasmPluginRuntime:
         result = await self._invoke(sandbox, "request", request=request)
         return result if isinstance(result, dict) else None
 
+    async def check(self, plugin: Plugin, kind: Literal["verify", "context"], request: dict[str, Any]) -> Any:
+        """Asks only the chosen worker, ignoring a reply from a replaced or disabled plugin.
+
+        Args:
+            plugin: The plugin the monitor selected.
+            kind: The private hook to run.
+            request: Inputs allowed for that hook.
+
+        Returns:
+            The result alone, or None if the check is unavailable.
+        """
+        sandbox = self._sandboxes.get(plugin.id)
+        if sandbox is None or sandbox.plugin is not plugin:
+            return None
+        required = set(plugins.CHECK_PERMISSIONS[kind])
+        if kind == "context" and request.keys() & {"jpeg", "latest_jpeg", "context", "response"}:
+            return None
+        if request.get("print") is not None or request.get("context") is not None:
+            required.add("print:preview")
+        if request.get("print") and request["print"].get("gcode") is not None:
+            required.add("print:gcode")
+
+        def authorised() -> bool:
+            return self._sandboxes.get(plugin.id) is sandbox and plugin.enabled and all(plugin.may(name) for name in required)
+
+        if not authorised():
+            return None
+        result = await self._invoke(sandbox, kind, request=request)
+        return result if authorised() else None
+
     def gate_paths(self) -> tuple[str, ...]:
         """Finds the route prefixes belonging to the plugins that gate requests.
 
@@ -341,30 +376,35 @@ class WasmPluginRuntime:
         """
         plugin = sandbox.plugin
         started_with = plugin.config
-        request = {
-            "kind": kind,
-            "event": payload.get("event", {}),
-            "request": payload.get("request", {}),
-            "state": plugins.project_state(self._state, plugin.granted),
-            "store": started_with,
-            "assets": plugins.text_assets(plugin.assets),
-        }
-        self._busy.add(plugin.id)
+        private = kind in plugins.CHECK_PERMISSIONS
+        request = {"kind": kind, "store": started_with, **payload}
+        if private:
+            request["secrets"] = sorted(plugins.fillable(plugin.secrets))
+        else:
+            request["state"] = plugins.project_state(self._state, plugin.granted)
+            request["assets"] = plugins.text_assets(plugin.assets)
+            self._busy.add(plugin.id)
         try:
             output = await asyncio.to_thread(self._run, sandbox, request, time.monotonic())
         except Busy:
             logger.warning("plugin %s was not reached in time, so one %s call was dropped", plugin.id, kind)
             return None
         except Exception as exc:
+            if self._sandboxes.get(plugin.id) is not sandbox:
+                return None
+            reason = "private notification check failed" if private else str(exc)
             self._sandboxes.pop(plugin.id, None)
             if plugin.may("gate"):
                 self._failed_gates.add(plugin.id)
             if self._failed:
-                self._failed(plugin.id, str(exc))
-            logger.warning("plugin %s worker failed: %s", plugin.id, exc)
+                self._failed(plugin.id, reason)
+            logger.warning("plugin %s worker failed: %s", plugin.id, reason)
             return None
         finally:
-            self._busy.discard(plugin.id)
+            if not private:
+                self._busy.discard(plugin.id)
+        if private:
+            return output.get("result")
         await self._store(plugin, started_with, output.get("store"))
         await self._perform(plugin, output["effects"])
         return output.get("result")

@@ -124,6 +124,7 @@ class KlipperAdapter(IntegrationAdapter):
         duration = float(stats.get("print_duration") or 0.0)
         fraction = float(sdcard.get("progress") or 0.0) if started and duration > 0.0 else 0.0
         extruder, bed = objects.get(active) or {}, objects.get("heater_bed") or {}
+        info = stats.get("info") or {}
         return DeviceState(
             status,
             fraction * 100.0,
@@ -132,6 +133,8 @@ class KlipperAdapter(IntegrationAdapter):
             nozzle=Heater.reported(extruder.get("temperature"), extruder.get("target")),
             bed=Heater.reported(bed.get("temperature"), bed.get("target")),
             outcome=_OUTCOMES.get(state),
+            layer=info.get("current_layer") if started else None,
+            layers=info.get("total_layer") if started else None,
         )
 
     async def _objects(self, http: HttpFn, config: dict[str, Any], query: str) -> dict[str, Any]:
