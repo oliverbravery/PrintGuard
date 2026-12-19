@@ -587,19 +587,22 @@ Set `min_printguard` to `3.2.0` or later. A user can [select one verifier per mo
 
 ### Verifying a notification
 
-Register `plugin.verify((request, ctx) => ...)` and request `alert:verify` and `camera:frames`. The hub calls it for a pending alert-only push, independently of the usual `alert` event. These hooks don't go in the manifest's `events` list.
+Register `plugin.verify((request, ctx) => ...)` and request `alert:verify` and `camera:frames`. The hub calls it for a pending alert-only push or a requested diagnosis, independently of the usual `alert` event. These hooks don't go in the manifest's `events` list.
 
 | Field | What you get |
 |---|---|
+| `identify` | Whether the user wants a suspected failure type. Also present on the HTTP reply call. |
 | `monitor_id`, `score` | The monitor asking for the check and the local defect score from 0 to 1 |
 | `progress`, `layer` | Progress from 0 to 100 and the current layer starting at 1. Each is null if unknown |
 | `print` | A matching active library print with `print:preview`, otherwise null |
 | `jpeg`, `latest_jpeg` | Triggering frame and a different frame if available, otherwise the second is null |
 | `context` | The paired worker's note or image, otherwise null |
 
-Return exactly `"confirmed"`, `"dismissed"` or `"unsure"`. Only `"dismissed"` suppresses a push. An invalid answer, error or timeout sends the notification. Printer actions and the original alert are unaffected.
+Return `"confirmed"`, `"dismissed"` or `"unsure"`. When `request.identify` is true you can also return `{ verdict: "confirmed", failure_type: "spaghetti" }`. The allowed types are `spaghetti`, `detachment`, `first_layer`, `blob`, `layer_shift`, `warping`, `stringing` and `unknown`. The hub supplies a fixed description, stores it with the snapshot and emits a separate `diagnosis` event. No provider prose is accepted. A check without a specific type shows as unknown.
 
-For a remote check you can return one `{ http: { method, url, headers, json } }` request. The usual [network grants](#requests), URL checks, secret substitution and rate limits apply. A successful HTTP request calls the same hook in a fresh VM with only `request.response` containing `status` and `body`. Return the verdict on this call. The reply never becomes an `http` event.
+Only `"dismissed"` can suppress an alert-only push, and only with verification enabled. An invalid answer, error or timeout sends the notification. Printer actions and the original alert are unaffected.
+
+For a remote check you can return one `{ http: { method, url, headers, json } }` request. The usual [network grants](#requests), URL checks, secret substitution and rate limits apply. A successful HTTP request calls the same hook in a fresh VM with `request.identify` and `request.response` containing `status` and `body`. Return the verdict on this call. The reply never becomes an `http` event.
 
 See [Second opinion](../plugins/second-opinion/worker.js) for a complete example. I send at most three pictures in that request so they fit the worker's output limit.
 

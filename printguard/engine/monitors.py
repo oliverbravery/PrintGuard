@@ -153,7 +153,8 @@ def stored_monitor(record: dict[str, Any]) -> dict[str, Any]:
     monitor = sanitise_monitor(record["id"], patch)
     selection = record.get("verification")
     if isinstance(selection, dict) and all(isinstance(selection.get(key), str) for key in ("verifier", "context_plugin")):
-        monitor["verification"] = selection
+        if all(isinstance(selection.get(key, False), bool) for key in ("verify", "identify")):
+            monitor["verification"] = {"verify": True, "identify": False, **selection}
     return monitor
 
 

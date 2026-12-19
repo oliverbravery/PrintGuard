@@ -1111,7 +1111,7 @@ class Engine:
         """
         if monitor_id not in self.monitors:
             return
-        self.history.setdefault(monitor_id, MonitorHistory()).record_alert(alert["ts"], alert["score"], alert["action"])
+        self.history.setdefault(monitor_id, MonitorHistory()).record_alert(alert)
         await self.reviews.keep_alert(monitor_id, alert, frame)
         self.save()
 
@@ -1955,7 +1955,10 @@ class Engine:
         verifier, context = message["verifier"], message.get("context_plugin", "")
         if not isinstance(verifier, str) or not isinstance(context, str):
             raise ValueError("Choose workers by plugin id")
-        selection = {"verifier": verifier, "context_plugin": context}
+        identify, verify = message.get("identify", False), message.get("verify", True)
+        if not isinstance(identify, bool) or not isinstance(verify, bool):
+            raise ValueError("Choose whether to identify failures and verify notifications")
+        selection = {"verifier": verifier, "context_plugin": context, "identify": identify, "verify": verify}
         if verifier or context:
             verification.workers(self, selection)
         monitor = self.monitors[monitor["id"]] = monitor.copy()

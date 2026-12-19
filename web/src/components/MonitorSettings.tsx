@@ -18,41 +18,56 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 const outcomes = {
   confirmed: "The verifier agreed with the alert.",
   dismissed: "The verifier dismissed the alert. No push notification went out.",
-  unsure: "The verifier was unsure, so the alert went ahead.",
-  timeout: "The check timed out, so the alert went ahead.",
-  unavailable: "The check failed, so the alert went ahead.",
+  unsure: "The verifier was unsure.",
+  timeout: "The check timed out.",
+  unavailable: "The check failed.",
 };
 
 function Verification({ monitor, plugins }: { monitor: Monitor; plugins: PluginRecord[] }) {
   const send = useStore((s) => s.send);
   const workers = plugins.filter((p) => p.enabled && p.files.includes("worker.js"));
   const verifiers = workers.filter((p) => p.granted.includes("alert:verify") && p.granted.includes("camera:frames"));
-  const { verifier = "", context_plugin = "" } = monitor.verification ?? {};
+  const { verifier = "", context_plugin = "", verify = true, identify = false } = monitor.verification ?? {};
   if (!verifiers.length && !verifier) return null;
   const selected = verifiers.find((p) => p.id === verifier);
   const sources = workers.filter((p) => p.id !== verifier && p.granted.includes("print:context") && p.granted.includes("print:preview"));
-  const choose = (id: string, context = "") => send({ cmd: "monitor.verification", id: monitor.id, verifier: id, context_plugin: context });
+  const choose = (patch: Partial<NonNullable<Monitor["verification"]>>) =>
+    send({ cmd: "monitor.verification", id: monitor.id, verifier, context_plugin, verify, identify, ...patch });
+  const canVerify = monitor.notify && monitor.on_defect === "none";
+  const filtering = canVerify && verify;
+  const last = monitor.last_verification;
+  const healthy = last === "dismissed" && !filtering;
   return (
     <Section title="Notification checks">
       <p className="text-sm text-text-2">
-        {!monitor.notify || monitor.on_defect !== "none"
+        {!canVerify && !identify
           ? "Checks are inactive. Turn on push notifications and choose Alert in Tune to use them."
-          : "A verifier can dismiss a push notification and may miss a real failure. The alert stays in your history."}
+          : filtering ? "A verifier can dismiss a push notification and may miss a real failure. The alert stays in your history."
+          : "The model can suggest a failure type without silencing notifications."}
       </p>
       <label className="block">
         <span className="label mb-1 block">Verifier</span>
-        <select className="field" value={verifier} onChange={(e) => choose(e.target.value)}>
+        <select className="field" value={verifier} onChange={(e) => choose({ verifier: e.target.value, context_plugin: "" })}>
           <option value="">Off</option>
           {verifier && !selected && <option disabled value={verifier}>{verifier} (unavailable)</option>}
           {verifiers.map((p) => <option key={p.id} value={p.id}>{p.manifest.name}</option>)}
         </select>
       </label>
+      {selected && (
+        <>
+          <Toggle label="Verify notifications" on={verify} onChange={(value) => choose({ verify: value })}
+            hint={canVerify ? "Only a dismissal can silence a push." : "Only applies with Alert in Tune and push notifications on."} />
+          <Toggle label="Identify failures" on={identify} onChange={(value) => choose({ identify: value })}
+            hint="Show the suspected cause in History and MQTT. This sends pictures even with push off or after a pause or cancellation." />
+          {!verify && !identify && <p className="text-sm text-text-2">Both checks are off.</p>}
+        </>
+      )}
       {selected?.granted.includes("print:preview") && (sources.length > 0 || context_plugin) && (
         <>
           <p className="text-sm text-text-2">The context plugin can share a note or image from your sliced file with {selected.manifest.name}, which may send it to another service.</p>
           <label className="block">
             <span className="label mb-1 block">Layer context plugin</span>
-            <select className="field" value={context_plugin} onChange={(e) => choose(verifier, e.target.value)}>
+            <select className="field" value={context_plugin} onChange={(e) => choose({ context_plugin: e.target.value })}>
               <option value="">None</option>
               {context_plugin && !sources.some((p) => p.id === context_plugin) && <option disabled value={context_plugin}>{context_plugin} (unavailable)</option>}
               {sources.map((p) => <option key={p.id} value={p.id}>{p.manifest.name}</option>)}
@@ -60,7 +75,12 @@ function Verification({ monitor, plugins }: { monitor: Monitor; plugins: PluginR
           </label>
         </>
       )}
-      {monitor.last_verification && <p className="text-sm text-text-1"><span className="label block">Last check</span>{outcomes[monitor.last_verification]}</p>}
+      {last && (
+        <p className="text-sm text-text-1">
+          <span className="label block">Last check</span>
+          {healthy ? "The model judged the print healthy." : outcomes[last]}
+        </p>
+      )}
     </Section>
   );
 }

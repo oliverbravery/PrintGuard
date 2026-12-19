@@ -1,4 +1,4 @@
-"""A private second opinion on a single alert-only notification."""
+"""A private second opinion on a defect alert."""
 
 from __future__ import annotations
 
@@ -17,6 +17,16 @@ if TYPE_CHECKING:
     from .engine import Engine
 
 DEADLINE_S = 20.0
+FAILURES = {
+    "spaghetti": "Loose strands may be building up above the part.",
+    "detachment": "The part may have come loose from the bed.",
+    "first_layer": "The first layer may not have stuck to the bed.",
+    "blob": "Filament may be collecting around the nozzle.",
+    "layer_shift": "The layers may have moved sideways.",
+    "warping": "An edge may be lifting off the bed.",
+    "stringing": "Fine strands may be crossing gaps in the print.",
+    "unknown": "The model couldn't identify a specific failure.",
+}
 
 
 def clear(monitor: dict[str, Any]) -> None:
@@ -25,7 +35,7 @@ def clear(monitor: dict[str, Any]) -> None:
     monitor.pop("last_verification", None)
 
 
-def workers(engine: Engine, selection: dict[str, str]) -> tuple[Plugin, Plugin | None]:
+def workers(engine: Engine, selection: dict[str, Any]) -> tuple[Plugin, Plugin | None]:
     """Resolves the two roles, including their mandatory grants.
 
     Args:
@@ -78,7 +88,7 @@ def _picture(frame: Frame) -> str | None:
     return vision.verification_image(Image.fromarray(frame.rgb))
 
 
-async def check(engine: Engine, monitor: dict[str, Any], frame: Frame, score: float) -> str:
+async def check(engine: Engine, monitor: dict[str, Any], frame: Frame, score: float) -> tuple[str, str | None]:
     """Checks a single detection without broadcasting images, layer data or HTTP replies.
 
     Args:
@@ -88,7 +98,7 @@ async def check(engine: Engine, monitor: dict[str, Any], frame: Frame, score: fl
         score: The local model's defect score.
 
     Returns:
-        The selected worker's verdict.
+        The verdict and an optional suspected failure type.
 
     Raises:
         ValueError: If a worker fails or returns an invalid answer.
@@ -136,15 +146,20 @@ async def check(engine: Engine, monitor: dict[str, Any], frame: Frame, score: fl
         raise ValueError("Missing verification picture")
     recent = await asyncio.to_thread(_picture, latest) if latest else None
     authorised()
-    answer = await runtime.check(verifier, "verify", {**request, "print": reference, "context": context, "jpeg": jpeg, "latest_jpeg": recent})
+    identify = selection["identify"]
+    evidence = {**request, "print": reference, "context": context, "jpeg": jpeg, "latest_jpeg": recent, "identify": identify}
+    answer = await runtime.check(verifier, "verify", evidence)
     authorised()
     if isinstance(answer, dict) and set(answer) == {"http"}:
         response = await engine.plugin_http(plugins.outbound_request(verifier.id, answer["http"]), authorised)
         authorised()
         if not 200 <= response["status"] < 300:
             raise ValueError("Verification request failed")
-        answer = await runtime.check(verifier, "verify", {"response": response})
+        answer = await runtime.check(verifier, "verify", {"response": response, "identify": identify})
         authorised()
+    if identify and isinstance(answer, dict) and set(answer) == {"verdict", "failure_type"}:
+        if answer["verdict"] == "confirmed" and isinstance(answer["failure_type"], str) and answer["failure_type"] in FAILURES:
+            return "confirmed", answer["failure_type"]
     if answer not in ("confirmed", "dismissed", "unsure"):
         raise ValueError("Invalid verdict")
-    return answer
+    return answer, None

@@ -40,3 +40,24 @@ test("pairing a layer plugin requires a chosen verifier and explains forwarding"
   await verifier.selectOption("");
   expect(await page.evaluate(() => (window as any).__sent.at(-1))).toMatchObject({ cmd: "monitor.verification", verifier: "", context_plugin: "" });
 });
+
+test("identifying a failure is separate from filtering a push", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const selection = { verifier: "second-opinion", context_plugin: "", verify: false, identify: false };
+  await dashboard(page, { engine: engine({ plugins, monitors: [monitor({ verification: selection, on_defect: "pause" })] }) }, "/monitors/m1");
+  await page.getByRole("tab", { name: "Configure" }).click();
+  await page.getByRole("switch", { name: "Identify failures" }).click();
+  expect(await sent(page, "monitor.verification")).toMatchObject({ id: "m1", ...selection, identify: true });
+  await expect(page.getByRole("switch", { name: "Verify notifications" })).not.toBeChecked();
+});
+
+test("a suspected cause appears with the snapshot and in its lightbox", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await dashboard(page, {}, "/monitors/m1/history");
+  const diagnosis = { failure_type: "first_layer", reason: "The first layer may not have stuck to the bed." };
+  const snaps = [{ id: "s1", ts: 10, score: 0.94, action: "pause", diagnosis }];
+  await emit(page, { event: "history", monitor_id: "m1", now: 12, buckets: [], snaps, alerts: [], stats: {} });
+  await page.getByText("Suspected failure: first layer").click();
+  await expect(page.getByRole("dialog").getByText(diagnosis.reason)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});

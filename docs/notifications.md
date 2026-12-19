@@ -28,11 +28,13 @@ Each push goes to every enabled channel, so there's no routing setup to fuss wit
 
 If a particular build plate keeps setting off false alarms, you can choose a [verification plugin](plugins.md#checking-defect-notifications) in **Configure**. I leave this off by default. A second model can dismiss a real failure.
 
-The check only runs with **Push notifications** on and **Alert** selected in **Tune**. It can hold a push for up to 20 seconds. A dismissal skips that push. An uncertain answer, unavailable picture, error or timeout lets it through. The last result appears under **Notification checks**. Switching notifications off or removing the monitor drops a pending push.
+**Verify notifications** only applies with **Push notifications** on and **Alert** selected in **Tune**. It can hold a push for up to 20 seconds. A dismissal skips that push. An uncertain answer, unavailable picture, error or timeout lets it through. The last result appears under **Notification checks**. Switching notifications off or removing the monitor drops a pending push.
+
+**Identify failures** can run independently, including with push off. It adds a suggested cause and description to the snapshot in History and sends a separate [MQTT message](api.md#home-assistant). An alert-only push waits up to 20 seconds for the result even if you leave verification off. In that case the push always goes ahead. Enabling both options uses one request.
 
 The dashboard, history, MQTT and other plugins still see the original alert. A plugin that sends its own notifications may still buzz your phone. Pause and cancel actions, their notifications and all fault warnings bypass the check.
 
-Each monitor checks one alert at a time. Repeated detections during the check share that decision. A dismissal doesn't use up the 30 second push allowance. If the monitor triggers again within 30 seconds of a dismissal, the next eligible push goes out unchecked.
+Each monitor checks one alert at a time and waits 30 seconds after a check before asking again. Repeated detections during the check share that decision. A dismissal doesn't use up the 30 second push allowance. If the monitor triggers again within 30 seconds of a dismissal, the next eligible push goes out unchecked.
 
 ## Channels
 

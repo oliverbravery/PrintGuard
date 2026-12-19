@@ -184,6 +184,85 @@ async def test_a_saved_selection_survives_a_restart_but_a_camera_removal_clears_
         mid = await enable(engine)
     async with running_engine(platform, []) as (engine, _):
         monitor = engine.monitors[mid]
-        assert monitor["verification"] == {"verifier": "second-opinion", "context_plugin": "layer-supports"}
+        assert monitor["verification"] == {"verifier": "second-opinion", "context_plugin": "layer-supports", "identify": False, "verify": True}
         await engine.request({"cmd": "camera.remove", "id": monitor["camera_id"]})
         assert "verification" not in engine.monitors[mid]
+
+
+async def identify(engine, mid, *, verify=False):
+    await engine.request({"cmd": "monitor.verification", "id": mid, "verifier": "second-opinion", "identify": True, "verify": verify})
+
+
+async def test_a_suspected_type_reaches_the_matching_history_snapshot_push_and_restart(platform):
+    platform.plugin_runtime = WasmPluginRuntime()
+    platform.responses[CLOUD] = (200, {"choices": [{"finish_reason": "stop", "message": {"content": "spaghetti"}}]})
+    async with running_engine(platform, [20]) as (engine, events):
+        mid = await enable(engine)
+        await identify(engine, mid, verify=True)
+        platform.failing = True
+        await until(lambda: _pushes(platform))
+        platform.failing = False
+        await until(lambda: mid not in engine.watchdog.responding)
+        [message] = [r["headers"]["Message"] for r in platform.http_requests if r["url"] == "http://ntfy/topic"]
+        assert "Suspected failure: spaghetti" in message and "Loose strands" in message
+        assert len([r for r in platform.http_requests if r["url"] == CLOUD]) == 1
+        [diagnosis] = [e for e in events if e["event"] == "diagnosis"]
+        [history] = await engine.request({"cmd": "history.get", "monitor_id": mid})
+        assert diagnosis["ts"] == history["snaps"][0]["ts"] == history["alerts"][0]["ts"]
+        assert history["snaps"][0]["diagnosis"] == history["alerts"][0]["diagnosis"]
+    async with running_engine(platform, []) as (engine, _):
+        [history] = await engine.request({"cmd": "history.get", "monitor_id": mid})
+        assert history["snaps"][0]["diagnosis"]["failure_type"] == "spaghetti"
+
+
+@pytest.mark.parametrize("answer", ["dismissed", "unsure", {"verdict": "confirmed", "failure_type": "private text"}])
+async def test_identification_alone_cannot_suppress_push_or_export_provider_text(platform, answer):
+    platform.plugin_runtime.check = AsyncMock(return_value=answer)
+    async with running_engine(platform, [20]) as (engine, events):
+        mid = await enable(engine)
+        await identify(engine, mid)
+        platform.failing = True
+        await until(lambda: _pushes(platform))
+        assert any(e["event"] == "diagnosis" and e["failure_type"] == "unknown" for e in events)
+        assert "private text" not in json.dumps(events)
+
+
+@pytest.mark.parametrize("action", ["pause", "cancel", "none"])
+async def test_background_diagnosis_never_delays_printer_or_its_push_and_works_with_push_off(platform, action):
+    from test_engine import _register_printer
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed(*args):
+        started.set()
+        await release.wait()
+        return {"verdict": "confirmed", "failure_type": "warping"}
+
+    platform.plugin_runtime.check = AsyncMock(side_effect=delayed)
+    async with running_engine(platform, [20]) as (engine, events):
+        pid = await _register_printer(engine)
+        mid = await enable(engine, printer_id=pid, on_defect=action)
+        if action == "none":
+            await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"notify": False}})
+        await identify(engine, mid)
+        platform.failing = True
+        await asyncio.wait_for(started.wait(), 3)
+        if action != "none":
+            await until(lambda: _pushes(platform))
+            assert platform.action_started.is_set()
+        platform.failing = False
+        release.set()
+        await until(lambda: any(e["event"] == "diagnosis" and e["failure_type"] == "warping" for e in events))
+        assert len(_pushes(platform)) == int(action != "none")
+
+
+async def test_turning_both_options_off_skips_the_worker(platform):
+    platform.plugin_runtime.check = AsyncMock(return_value="dismissed")
+    async with running_engine(platform, [20]) as (engine, _):
+        mid = await enable(engine)
+        command = {"cmd": "monitor.verification", "id": mid, "verifier": "second-opinion", "verify": False, "identify": False}
+        with pytest.raises(RuntimeError, match="identify failures"):
+            await engine.request({**command, "identify": "false"})
+        await engine.request(command)
+        platform.failing = True
+        await until(lambda: _pushes(platform))
+        platform.plugin_runtime.check.assert_not_awaited()

@@ -292,8 +292,11 @@ declare global {
     image?: string;
   }
 
-  /** The verifier gets the evidence first and, if it requests HTTP, the private reply alone on its second call. */
-  type VerificationRequest =
+  /** The verifier gets the evidence first and, if it requests HTTP, the private reply on its second call. */
+  type VerificationRequest = {
+    /** True when the user wants a suspected failure type. */
+    identify: boolean;
+  } & (
     | (CheckRequest & {
         /** The triggering frame as a JPEG data URL. */
         jpeg: string;
@@ -303,7 +306,15 @@ declare global {
         context: LayerContext | null;
         response?: never;
       })
-    | { response: { status: number; body: any } };
+    | { response: { status: number; body: any } });
+
+  /** A suspected cause of a confirmed failure. PrintGuard supplies its description. */
+  interface Diagnosis {
+    /** Only a confirmed failure can have a suspected cause. */
+    verdict: "confirmed";
+    /** Use unknown when there isn't enough evidence for a specific cause. */
+    failure_type: "spaghetti" | "detachment" | "first_layer" | "blob" | "layer_shift" | "warping" | "stringing" | "unknown";
+  }
 
   /**
    * Everything a plugin can reach. It performs nothing itself: each call asks
@@ -383,8 +394,8 @@ declare global {
     route(handler: (request: PluginRequest, ctx: PluginContext) => PluginResponse): void;
     /** Approves or refuses every other request to the hub. Needs `gate`, and anything but `true` refuses. */
     gate(handler: (request: PluginRequest, ctx: PluginContext) => boolean): void;
-    /** Checks an alert-only push. Only `dismissed` suppresses it. Needs `alert:verify` and `camera:frames`. */
-    verify(handler: (request: VerificationRequest, ctx: CheckContext) => "confirmed" | "dismissed" | "unsure" | { http: PluginHttp }): void;
+    /** Checks an alert or suggests a failure type. Only an alert-only push can be dismissed. Needs `alert:verify` and `camera:frames`. */
+    verify(handler: (request: VerificationRequest, ctx: CheckContext) => "confirmed" | "dismissed" | "unsure" | Diagnosis | { http: PluginHttp }): void;
     /** Supplies a reference for a verifier. Needs `print:context` and `print:preview`. */
     context(handler: (request: CheckRequest & { print: LayerPreview }, ctx: CheckContext) => LayerContext): void;
     /** Answers another plugin asking on one of the channels your manifest offers, from `plugin.js` or `worker.js`. Needs `link:provide`. */

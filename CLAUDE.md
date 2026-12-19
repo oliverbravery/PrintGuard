@@ -7,7 +7,8 @@ on a sustained defect, and pushes a snapshot alert. It runs as a self-hosted **h
 the Docker image or the macOS and Windows desktop app, and that is the only way to run it.
 Detection stays local. Pictures can go to configured alert channels and MQTT, to plugins with
 camera and network grants, and to training when the user submits a review. An opt-in verifier
-can dismiss an alert-only push. It must never hold up printer actions or fault warnings.
+can dismiss an alert-only push. Optional failure identification can also run after an action.
+Neither can hold up printer actions, their notifications or fault warnings.
 
 ## Commands
 
