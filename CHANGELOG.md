@@ -14,6 +14,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - I added **Second opinion**. You can choose a vision language model or a decision model to check alert-only pushes. A dismissal skips that push and leaves the alert in History. Pause, cancel and fault warnings go ahead as usual.
 - You can ask for a suspected failure type in History, MQTT and alert-only pushes without letting the model silence notifications.
 - Plugins can compare a camera picture with the expected shape of the current layer on supported prints started from the library. You can pair a layer plugin with a verifier in Configure.
+- An opt-in beta in Settings, Detection alerts once half the frames from the last 10 seconds are flagged, rather than after consecutive detections, which cut false alarms on good prints by about two thirds in my tests.
 
 ## [3.1.1] - 2026-12-09
 

@@ -100,6 +100,18 @@ test("picking a detection model in Settings sends it and marks it in use", async
   await expect(page.getByRole("group", { name: "First layer flagged against latency for each model" })).toBeVisible();
 });
 
+test("the alert window beta is off until switched on in Settings, and the consecutive slider says it isn't used while it's on", async ({ page }) => {
+  const { commands } = await hub(page, () => {}, engine(), "/settings/detection");
+  const toggle = page.getByRole("switch", { name: "Alert on a 10 second window (beta)" });
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await toggle.click();
+  await expect.poll(() => commands.filter((c) => c.cmd === "settings.update").map((c) => c.patch)).toEqual([{ alert_window: true }]);
+
+  await dashboard(page, { engine: engine({ settings: { ...engine().settings, alert_window: true } }) }, "/monitors/m1");
+  await page.getByRole("tab", { name: "Tune" }).click();
+  await expect(page.getByText("Not used while the 10 second alert window beta is on in Settings, Detection.")).toBeVisible();
+});
+
 test("a rename still waiting to send is dropped when its monitor or camera is deleted", async ({ page }) => {
   const { commands } = await hub(page);
   await page.evaluate(() => {

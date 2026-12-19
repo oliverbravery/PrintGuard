@@ -458,6 +458,7 @@ export interface EngineState {
     preheat: PreheatPreset[];
     feedback: "ask" | "off";
     recording_days: 0 | 3 | 7 | 14;
+    alert_window: boolean;
   };
   secrets_set?: { notifiers: Record<string, string[]>; mqtt: string[] };
   tokens: ApiToken[];

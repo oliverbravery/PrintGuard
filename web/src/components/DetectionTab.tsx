@@ -1,5 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../store";
+import { AlertWindowToggle } from "./AlertWindowToggle";
 import { ModelPicker } from "./ModelPicker";
 import { SaveStatus } from "./SaveStatus";
 
@@ -44,6 +45,8 @@ export function DetectionTab() {
           </div>
         ))}
       </dl>
+      <span className="label block pt-2">Alert rule</span>
+      <AlertWindowToggle />
       <div className="flex justify-end">
         <SaveStatus scope="settings:detection" />
       </div>

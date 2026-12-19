@@ -33,6 +33,12 @@ Every scored frame gets a probability from 0 to 1 showing how confident the [det
 
 With the defaults, a single spiky frame does nothing. The score has to stay above your threshold for several frames in a row before PrintGuard acts, and a cooldown stops the same failure from spamming you with alerts.
 
+### The 10 second alert window (beta)
+
+**Alert on a 10 second window** under **Settings**, **Detection** changes what counts as a sustained defect for every monitor. A monitor alerts once at least 3 frames were scored in the last 10 seconds and half or more of them were at or over its threshold, so one clean frame doesn't reset it and it takes the same time at any camera frame rate. **Consecutive detections to alert** isn't used while it's on.
+
+On the score traces of prints sent for training it alarmed on 5 of 48 good prints where consecutive detections alarmed on 16, but it caught 3 of 5 failed prints where consecutive detections caught 4, and it alerted a few minutes later. It's off by default. To go back, switch it off in the same place.
+
 ## Monitor settings
 
 Select any monitor on the dashboard and open its **Tune** or **Configure** tab. Settings save automatically as you change them.
@@ -44,7 +50,7 @@ Select any monitor on the dashboard and open its **Tune** or **Configure** tab. 
 | **Camera** | Chosen at creation | Any registered camera, or none | The camera feed this monitor scores. With no camera linked, it won't watch |
 | **Printer** | Chosen at creation | Any registered printer, or none | The printer to track and pause/cancel. Without one, the monitor only alerts |
 | **Alert threshold** | 0.75 | 0.05 to 0.95 | How high a frame's risk score needs to get to count as a defect |
-| **Consecutive detections to alert** | 3 | 1 to 30 | How many flagged frames in a row it takes to trigger. A camera disconnect or frozen feed resets the streak |
+| **Consecutive detections to alert** | 3 | 1 to 30 | How many flagged frames in a row it takes to trigger. A camera disconnect or frozen feed resets the streak. Not used while the [10 second alert window](#the-10-second-alert-window-beta) is on |
 | **On sustained defect** | Alert only | | Choose between alerting only, pausing the print or cancelling the print. Without a linked printer, pause and cancel fall back to alert only |
 | **Cooldown (seconds)** | 60 | 0 to 600 | Quiet period after an alert before the monitor can trigger again. At 0, the next flagged frame acts as soon as the previous action finishes. Cooldown resets when the print ends; if a pause or cancel failed (or couldn't be confirmed as stopped), PrintGuard retries after 30 seconds regardless of cooldown |
 | **Pause if the camera drops out** | Off | | Pauses the linked printer once the camera has been offline, frozen or unlinked for longer than the [fault grace period](notifications.md#faults-and-the-grace-period). The print stays paused until you resume it |
@@ -122,7 +128,7 @@ Start with the defaults on one normal print, then look at the risk history and a
 
 | What you're seeing | What to tweak |
 |---|---|
-| False alarms on a clean print | Raise the threshold, or bump consecutive detections so brief blips don't trigger |
+| False alarms on a clean print | Raise the threshold, bump consecutive detections so brief blips don't trigger, or try the [10 second alert window](#the-10-second-alert-window-beta) |
 | A real failure caught too late | Lower the threshold or the consecutive frame count |
 | A failure that barely raises the score | Crop the camera much tighter around the print bed, then check lighting with brightness and contrast |
 | Score sitting high on an empty bed | Crop out distracting background clutter, cables or shiny hardware |

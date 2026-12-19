@@ -149,6 +149,7 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "preheat": PREHEAT_DEFAULTS,
     "feedback": "ask",
     "recording_days": 7,
+    "alert_window": False,
 }
 
 
@@ -1086,6 +1087,7 @@ class Engine:
                 printer = self.printers.get(monitor["printer_id"])
                 scoring = Scoring(
                     model=self.settings["model"],
+                    alert_window=self.settings["alert_window"],
                     runtime=self.platform.inference_runtime,
                     tiled=bool(camera.crop),
                     streak=streak,

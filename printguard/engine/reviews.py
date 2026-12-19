@@ -69,7 +69,7 @@ CONTEXT_EXCLUSION_S = 15.0
 """How close to a frame the reviewer removed a context frame may not be."""
 CONTEXT_SHORTEST_PX = 320
 TRACE_BUCKET_S = 5
-TRACE_SETTINGS = (*ALERT_RULE, "model")
+TRACE_SETTINGS = (*ALERT_RULE, "model", "alert_window")
 STATUSES = ("running", "ready", "dismissed", "skipped", "queued", "sent")
 RECORDED_STATUSES = ("running", "ready")
 FRAME_KINDS = ("alert", "streak", "spike", "near", "spaced", "added")
@@ -85,6 +85,8 @@ class Scoring:
 
     Attributes:
         model: The detection model that scored it, as ``settings.model`` names it.
+        alert_window: Whether the monitor alerted on the ``alert_window`` beta's
+            time window rather than its consecutive frames.
         runtime: The runtime the model ran on.
         tiled: Whether its camera has a crop, so it was scored square by square
             and took the worst, rather than by its middle square.
@@ -101,6 +103,7 @@ class Scoring:
     """
 
     model: str
+    alert_window: bool
     runtime: str
     tiled: bool
     streak: int
@@ -475,7 +478,7 @@ class ReviewLibrary:
             "v": 1,
             "started": round(review.started, 1),
             "ended": round(review.ended, 1),
-            "settings": {key: scored[key] for key in TRACE_SETTINGS} if scored else None,
+            "settings": {key: scored.get(key) for key in TRACE_SETTINGS} if scored else None,
             "alerts": [frame["id"] for frame in review.of_kind("alert") if frame["id"] in chosen],
         }
         bucket_s = TRACE_BUCKET_S
