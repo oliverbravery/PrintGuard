@@ -283,6 +283,10 @@ test("a streak that outlasted a cooldown before it alerted is counted from the a
   const cards = page.getByRole("main").getByRole("region", { name: "Frames to send" }).getByRole("listitem");
   await expect(cards.nth(0)).toContainText("1 of 3 ·");
   await expect(cards.nth(1)).toContainText("2 of 3 ·");
+
+  await emit(page, { event: "review", ...review(), frames: frames.map((frame) => ({ ...frame, alert_window: true })) });
+  await expect(cards.nth(1)).toContainText("10 second window ·");
+  await expect(cards.nth(1)).not.toContainText("2 of 3 ·");
 });
 
 test("flagging an alert flags the streak that built it, each of which can still be unflagged", async ({ page }) => {

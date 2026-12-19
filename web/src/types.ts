@@ -156,6 +156,7 @@ export interface ReviewFrame extends Omit<Snapshot, "action"> {
   kind: "alert" | "streak" | "spike" | "near" | "spaced" | "added";
   label?: "good" | "failure";
   alert?: string;
+  alert_window?: boolean;
   streak?: number;
   consecutive?: number;
   size: number;
