@@ -35,7 +35,7 @@ With the defaults, a single spiky frame does nothing. The score has to stay abov
 
 ### The 10 second alert window (beta)
 
-**Alert on a 10 second window** under **Settings**, **Detection** changes what counts as a sustained defect for every monitor. A monitor alerts once at least 3 frames were scored in the last 10 seconds and half or more of them were at or over its threshold, so one clean frame doesn't reset it and it takes the same time at any camera frame rate. **Consecutive detections to alert** isn't used while it's on.
+**Alert on a 10 second window** under **Settings**, **Detection** changes what counts as a sustained defect for every monitor. A flagged frame can trigger an alert once at least 3 frames were scored in the last 10 seconds and at least half met the threshold. The monitor can act before the full 10 seconds have passed. Changing the rule, threshold, model, camera or linked printer starts the count again. **Consecutive detections to alert** isn't used while it's on.
 
 On the score traces of prints sent for training it alarmed on 5 of 48 good prints where consecutive detections alarmed on 16, but it caught 3 of 5 failed prints where consecutive detections caught 4, and it alerted a few minutes later. It's off by default. To go back, switch it off in the same place.
 

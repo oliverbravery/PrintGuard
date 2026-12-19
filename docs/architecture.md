@@ -143,7 +143,7 @@ Every command accepted by `Engine._handlers`:
 
 Commands may pass a `req_id` echoed on the reply. Successful commands broadcast a `state` event (or their dedicated response event for read-only queries); failures return `error`. `FINISHING_COMMANDS` (`camera.remove`, `printer.update`, `printer.remove`, `printer.cameras.refresh`, `monitor.remove`, `print.remove`, `settings.update`, `plugin.install`, `plugin.remove`, `plugin.update`, `plugin.secrets`) run under `Engine._background` so they complete cleanly even if the calling WebSocket closes or times out.
 
-Unknown IDs fail on both update and remove, unknown keys/bad values fail (with numeric monitor/camera bounds clamped, except `printer.heat` which rejects out-of-range targets), `camera.add` requires string device/path/url values, and `settings.update` accepts only `notifiers`, `update_check`, `auto_update`, `skipped_version`, `whats_new_seen`, `mqtt`, `theme`, `themes`, `glass`, `layout`, `model`, `inference_runtime`, `catalogue_url`, `fault_grace_s`, `preheat`, `feedback` and `recording_days` (`0`, `3`, `7` or `14`). Adapter configs and `mqtt` validate declared field types (and `mqtt` rejects unknown fields). Empty-message exceptions report their class name.
+Unknown IDs fail on both update and remove, unknown keys/bad values fail (with numeric monitor/camera bounds clamped, except `printer.heat` which rejects out-of-range targets), `camera.add` requires string device/path/url values, and `settings.update` accepts only `notifiers`, `update_check`, `auto_update`, `skipped_version`, `whats_new_seen`, `mqtt`, `theme`, `themes`, `glass`, `layout`, `model`, `inference_runtime`, `catalogue_url`, `fault_grace_s`, `preheat`, `feedback`, `alert_window` and `recording_days` (`0`, `3`, `7` or `14`). Adapter configs and `mqtt` validate declared field types (and `mqtt` rejects unknown fields). Empty-message exceptions report their class name.
 
 `printer.test`, `notify.test` and `report.send` succeed as commands and carry `ok` inside their own events. `review.send` and `review.retry` kick off background uploads (refused when `settings.feedback == "off"`), emitting `review_sent` after the closing `state` under the same `req_id`. Re-submitting an uploading print updates its selections without re-sending already-uploaded frames.
 
@@ -268,7 +268,7 @@ sequenceDiagram
     S->>E: _on_result(camera, frame, result)
     E-->>E: defect_score, record in history, emit result (up to 5 Hz)
     E->>W: on_score(monitor, frame, score), answering the streak and whether it fired
-    alt score ≥ threshold for N consecutive frames, outside the cooldown
+    alt sustained defect under the selected rule, outside the cooldown
         W-->>W: start the cooldown
         W->>I: pause / cancel the linked printer (retried on failure)
         I-->>W: ok, or "failed" after retries
@@ -299,6 +299,8 @@ Standard and Light end with a temperature-scaled sigmoid so their output is dire
 
 `_on_result` fans out each inference to all watching monitors on that camera, recording into in-memory [`engine/history.py`](../printguard/engine/history.py) (1,440 one-minute rollup buckets = 24 hours of watching, plus the latest 50 alerts). Alert snapshots persist on disk via [Print reviews](#print-reviews).
 
+The default rule counts consecutive detections. Only the [alert window beta](monitoring.md#the-10-second-alert-window-beta) keeps a rolling 10 seconds of flags per monitor. Switching rules or changing the threshold, model, camera or printer clears the count.
+
 The dashboard sends `monitor.verification` with `id`, `verifier`, `context_plugin` (empty strings turn them off) and independent `verify` and `identify` switches. Neither ordinary monitor patches nor plugin commands can select a worker. Removing or replacing the selected plugin from another source, or changing the monitor's camera or printer, clears the selection. The last verdict is transient. An optional suspected cause and its fixed description stay with the saved alert frame.
 
 The watchdog starts a separate task for [alert-only pushes](notifications.md#checking-a-notification) or requested identification before storing the frame. Only alert-only pushes wait. A diagnosis can arrive before or after the snapshot is stored and is linked by monitor and alert timestamp. It releases the response slot without waiting for the check. Up to two checks run concurrently with a 20 second total deadline including the usual 10 second plugin HTTP timeout. Further monitors push immediately if both slots are busy. The optional context worker receives [layer data](printers.md#layer-previews-for-plugins) from a confirmed library job. The selected verifier gets its own permitted data and a bounded note or picture. `PluginRuntime.check` returns a private result with no store writes or effects. An HTTP descriptor uses the same network policy as `plugin.http`, returning the answer only to that verifier. See the [worker contract](plugin-development.md#checking-defect-notifications).
@@ -324,7 +326,7 @@ Disk writes always run *after* print protection: inference and watchdog alerts h
 
 `spaced` and `near` wait until `Review.underway`, set once the printer reports printing past 0%, so heating and levelling (an empty bed) aren't kept. A monitor with no printer, or one whose printer hasn't answered, can't tell and starts at once.
 
-Every frame kept by `sample` or `keep_alert` carries its `Scoring`: `model`, `runtime`, `tiled` (the camera has a crop), `streak`, the printer's `status` and `progress`, and the monitor's `threshold`, `consecutive`, `cooldown_s` and `on_defect` at that moment. Frames added from the recording have none of it, since the index holds only time and score. An alert whose action is `pause` follows `pause` from `sent` to `held` once `settle` sees the printer paused, then `resumed` once it prints or prepares again, so a poll landing before the pause takes effect never reads as a resume. `settle` also records `Review.outcome` from the printer's `device_state.outcome` on the read that ends the print.
+Every frame kept by `sample` or `keep_alert` carries its `Scoring`: `model`, `alert_window`, `runtime`, `tiled` (the camera has a crop), `streak`, the printer's `status` and `progress`, and the monitor's `threshold`, `consecutive`, `cooldown_s` and `on_defect` at that moment. Frames added from the recording have none of it, since the index holds only time and score. An alert whose action is `pause` follows `pause` from `sent` to `held` once `settle` sees the printer paused, then `resumed` once it prints or prepares again, so a poll landing before the pause takes effect never reads as a resume. `settle` also records `Review.outcome` from the printer's `device_state.outcome` on the read that ends the print.
 
 Storage caps at 20 prints or 200 MB across monitors (pruning oldest finished prints first, excluding `queued` prints; empty prints end `dismissed` and prune first).
 

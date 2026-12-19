@@ -853,6 +853,29 @@ async def test_the_alert_window_beta_alerts_on_half_the_frames_flagged_where_a_s
     assert bool(_of(events, "alert")) is alert_window, "only the time window counts every other frame flagged as a sustained defect"
 
 
+async def test_only_frames_under_the_current_rule_and_threshold_can_trigger_the_window() -> None:
+    platform = FakePlatform()
+    platform.inference_blocked = True
+    async with running_engine(platform, [15]) as (engine, events):
+        mid = next(iter(engine.monitors))
+        frame = Frame(rgb=np.zeros((48, 64, 3), np.uint8), seq=0.0, ts=time.time())
+
+        async def score(risk: float) -> bool:
+            _, fired = await engine.watchdog.on_score(engine.monitors[mid], frame, risk)
+            return fired
+
+        assert not await score(0.8)
+        assert not await score(0.8)
+        await engine.request({"cmd": "settings.update", "patch": {"alert_window": True}})
+        assert not await score(0.8)
+        assert not await score(0.8)
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"threshold": 0.9}})
+        assert not await score(0.99)
+        assert not await score(0.8)
+        assert not await score(0.8)
+        assert await score(0.99)
+
+
 async def test_a_defect_response_is_sent_once_with_no_cooldown(monkeypatch) -> None:
     monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 3600.0)
     platform = FakePlatform(infer_s=0.02)

@@ -83,10 +83,12 @@ async def test_a_real_check_uses_the_matching_layer_without_broadcasting_private
         assert engine.printers.get(pid).active_print is None
 
 
+@pytest.mark.parametrize("alert_window", [False, True])
 @pytest.mark.parametrize("answer", ["confirmed", "unsure", False, {"http": {"url": "https://example.com/forbidden"}}, "dismissed"])
-async def test_only_an_explicit_dismissal_suppresses_a_push(platform, answer):
+async def test_only_an_explicit_dismissal_suppresses_a_push(platform, answer, alert_window):
     platform.plugin_runtime.check = AsyncMock(return_value=answer)
     async with running_engine(platform, [20]) as (engine, events):
+        await engine.request({"cmd": "settings.update", "patch": {"alert_window": alert_window}})
         mid = await enable(engine)
         platform.failing = True
         await until(lambda: engine.monitors[mid].get("last_verification"))

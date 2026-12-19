@@ -1942,10 +1942,11 @@ class Engine:
             raise LookupError(f"no monitor {message['id']}")
         updated = sanitise_monitor(message["id"], message.get("patch", {}), existing)
         self._require_bound(updated, existing)
-        if any(updated[key] != existing[key] for key in ("camera_id", "printer_id")):
+        rebound = any(updated[key] != existing[key] for key in ("camera_id", "printer_id"))
+        if rebound:
             verification.clear(updated)
         self.monitors[message["id"]] = updated
-        if updated["camera_id"] != existing["camera_id"] or not monitor_watching(updated, self.printers):
+        if rebound or updated["threshold"] != existing["threshold"] or not monitor_watching(updated, self.printers):
             self.watchdog.drop_streak(updated["id"])
         if not monitor_on(updated):
             updated["alert"] = None
@@ -2146,6 +2147,9 @@ class Engine:
             NOTIFIERS[provider].require(config)
         if any(settings[key] != self.settings[key] for key in INFERENCE_SETTINGS):
             await self._switch_inference(settings)
+        if any(key in patch and settings[key] != self.settings[key] for key in ("alert_window", "model")):
+            for mid in self.monitors:
+                self.watchdog.drop_streak(mid)
         switched_on = any(settings[key] and not self.settings[key] for key in ("update_check", "auto_update"))
         self.settings = {**self.settings, **{key: settings[key] for key in patch}}
         if switched_on and settings["update_check"]:

@@ -553,14 +553,20 @@ class Watchdog:
         if monitor.get("notify"):
             self._schedule(f"the warning for '{monitor['name']}'", self._engine.send_alerts(f"PrintGuard {'recovered' if recovered else 'warning'}", message, None, urgent=not recovered))
 
+    def _window_triggered(self, mid: str, now: float, over: bool) -> bool:
+        window = self._windows.setdefault(mid, deque())
+        window.append((now, over))
+        while now - window[0][0] > ALERT_WINDOW_S:
+            window.popleft()
+        return over and len(window) >= ALERT_WINDOW_MIN_FRAMES and 2 * sum(flagged for _, flagged in window) >= len(window)
+
     async def on_score(self, monitor: dict[str, Any], frame: Frame, score: float) -> tuple[int, bool]:
         """Advances the defect streak for a monitor and triggers responses.
 
         A defect is sustained once the monitor's consecutive frames in a row
         score at or over its threshold or, with the ``alert_window`` beta on,
         once half or more of the frames scored in the last ALERT_WINDOW_S did,
-        counting at least ALERT_WINDOW_MIN_FRAMES. The window measures time
-        rather than frames, so it means the same at any camera's frame rate.
+        counting at least ALERT_WINDOW_MIN_FRAMES. Only a flagged frame can fire.
 
         A response still in flight is the only one a monitor has, so a defect
         frame that arrives before the printer has answered sends no second
@@ -579,20 +585,10 @@ class Watchdog:
         mid = monitor["id"]
         now = time.monotonic()
         over = score >= monitor["threshold"]
-        window = self._windows.setdefault(mid, deque())
-        window.append((now, over))
-        while now - window[0][0] > ALERT_WINDOW_S:
-            window.popleft()
+        streak = self._streaks[mid] = self._streaks.get(mid, 0) + 1 if over else 0
         if not over:
-            self._streaks[mid] = 0
-            if monitor.get("alert"):
-                monitor["alert"] = None
-            return 0, False
-        streak = self._streaks[mid] = self._streaks.get(mid, 0) + 1
-        if self._engine.settings["alert_window"]:
-            sustained = len(window) >= ALERT_WINDOW_MIN_FRAMES and 2 * sum(flagged for _, flagged in window) >= len(window)
-        else:
-            sustained = streak >= monitor["consecutive"]
+            monitor["alert"] = None
+        sustained = self._window_triggered(mid, now, over) if self._engine.settings["alert_window"] else streak >= monitor["consecutive"]
         if not sustained or mid in self.responding or now < self._cooldown_until.get(mid, 0.0):
             return streak, False
         self._cooldown_until[mid] = now + monitor["cooldown_s"]
