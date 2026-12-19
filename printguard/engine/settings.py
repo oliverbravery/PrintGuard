@@ -81,6 +81,7 @@ CHECKS: dict[str, Callable[[Any], Any]] = {
     "preheat": sanitise_presets,
     "feedback": _one_of("feedback", "ask", "off"),
     "recording_days": _recording_days,
+    "alert_window": _true_or_false("alert_window"),
 }
 """What each setting is checked with, raising ValueError for one of the wrong kind and returning it as it is stored."""
 

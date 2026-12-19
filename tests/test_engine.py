@@ -9,6 +9,7 @@ import email.policy
 import gzip
 import hashlib
 import io
+import itertools
 import json
 import logging
 import math
@@ -834,6 +835,22 @@ async def test_a_monitor_that_stands_down_forgets_its_camera_fault(monkeypatch) 
         await asyncio.sleep(0.45)
         assert not _of(events, "warning"), "a blip from the last print does not count against the next one"
         assert len(platform.released_cameras) == released, "a camera that is waking up is not torn down"
+
+
+@pytest.mark.parametrize("alert_window", [False, True])
+async def test_the_alert_window_beta_alerts_on_half_the_frames_flagged_where_a_streak_never_builds(monkeypatch, alert_window: bool) -> None:
+    platform = FakePlatform(infer_s=0.02)
+    flagged = itertools.cycle([True, False])
+
+    async def alternating(rgb) -> dict[str, object]:
+        return {"prediction": "failure", "defect_score": 1.0} if next(flagged) else {"prediction": "success", "defect_score": 0.0}
+
+    monkeypatch.setattr(platform, "infer", alternating)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        await engine.handle({"cmd": "settings.update", "patch": {"feedback": "off", "alert_window": alert_window}})
+        await asyncio.sleep(1.2)
+
+    assert bool(_of(events, "alert")) is alert_window, "only the time window counts every other frame flagged as a sustained defect"
 
 
 async def test_a_defect_response_is_sent_once_with_no_cooldown(monkeypatch) -> None:
@@ -3553,7 +3570,7 @@ async def _review(engine: Engine, review_id: str) -> dict:
 
 def _scoring(streak: int = 0) -> reviews.Scoring:
     """What a frame scored by a monitor with the default alert rule and no printer is kept with."""
-    return reviews.Scoring(model="standard", runtime="onnx", tiled=False, streak=streak, status=None, progress=None, threshold=0.75, consecutive=3, cooldown_s=60, on_defect="none")
+    return reviews.Scoring(model="standard", alert_window=False, runtime="onnx", tiled=False, streak=streak, status=None, progress=None, threshold=0.75, consecutive=3, cooldown_s=60, on_defect="none")
 
 
 def _recording_files(platform: FakePlatform) -> list[str]:
@@ -3766,7 +3783,7 @@ async def test_the_score_trace_counts_every_scored_frame_in_5_second_buckets_and
     trace = json.loads(gzip.decompress(await library.trace(review)))
 
     assert trace["v"] == 1 and trace["bucket_s"] == 5 and trace["started"] == round(base, 1)
-    assert trace["settings"] == {"threshold": 0.75, "consecutive": 3, "cooldown_s": 60, "on_defect": "none", "model": "standard"}
+    assert trace["settings"] == {"threshold": 0.75, "consecutive": 3, "cooldown_s": 60, "on_defect": "none", "model": "standard", "alert_window": False}
     assert trace["alerts"] == []
     assert len(trace["buckets"]) == 61 and trace["buckets"][12] == [60, 0.8, 1, 1, "printing", 12.0]
     assert [bucket[0] for bucket in trace["buckets"]] == list(range(0, 305, 5)), "the last bucket, still open when the print ended, was left out"
