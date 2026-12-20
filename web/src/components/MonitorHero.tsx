@@ -147,9 +147,8 @@ function ControlPane({ monitor }: { monitor: Monitor }) {
 
 function TunePane({ monitor }: { monitor: Monitor }) {
   const updateMonitor = useStore((s) => s.updateMonitor);
-  const alertWindow = useStore((s) => Boolean(s.engine?.settings.alert_window));
   const standard = useStore((s) => s.engine?.settings.model === "standard");
-  const vote = standard && !alertWindow && Boolean(monitor.standard_vote);
+  const vote = standard && Boolean(monitor.standard_vote);
   return (
     <>
       <Block>
@@ -163,7 +162,7 @@ function TunePane({ monitor }: { monitor: Monitor }) {
           onChange={(v) => updateMonitor(monitor.id, { threshold: v })}
         />
       </Block>
-      {standard && !alertWindow && (
+      {standard && (
         <Block>
           <Toggle
             label="Two out of three"
@@ -178,12 +177,7 @@ function TunePane({ monitor }: { monitor: Monitor }) {
           )}
         </Block>
       )}
-      {alertWindow && (
-        <p className="border-b border-line-0 px-4 py-3 text-sm text-text-2">
-          The 10 second window replaces the frame count. Turn it off in Settings, Detection to change the rule here.
-        </p>
-      )}
-      {!alertWindow && !vote && (
+      {!vote && (
         <Block>
           <Slider
             label="Consecutive detections to alert"

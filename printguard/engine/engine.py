@@ -149,7 +149,6 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "preheat": PREHEAT_DEFAULTS,
     "feedback": "ask",
     "recording_days": 7,
-    "alert_window": False,
 }
 
 
@@ -1093,7 +1092,6 @@ class Engine:
                 printer = self.printers.get(monitor["printer_id"])
                 scoring = Scoring(
                     model=self.settings["model"],
-                    alert_window=self.settings["alert_window"],
                     standard_vote=self.watchdog.uses_vote(monitor),
                     runtime=self.platform.inference_runtime,
                     tiled=bool(camera.crop),
@@ -1951,10 +1949,8 @@ class Engine:
         if rebound:
             verification.clear(updated)
         self.monitors[message["id"]] = updated
-        rule_changed = not self.settings["alert_window"] and (
-            self.watchdog.uses_vote(updated) != self.watchdog.uses_vote(existing)
-            or (not self.watchdog.uses_vote(updated) and updated["consecutive"] != existing["consecutive"])
-        )
+        vote = self.watchdog.uses_vote(updated)
+        rule_changed = vote != self.watchdog.uses_vote(existing) or (not vote and updated["consecutive"] != existing["consecutive"])
         if rebound or rule_changed or updated["threshold"] != existing["threshold"] or not monitor_watching(updated, self.printers):
             self.watchdog.drop_streak(updated["id"])
         if not monitor_on(updated):
@@ -2156,7 +2152,7 @@ class Engine:
             NOTIFIERS[provider].require(config)
         if any(settings[key] != self.settings[key] for key in INFERENCE_SETTINGS):
             await self._switch_inference(settings)
-        if any(key in patch and settings[key] != self.settings[key] for key in ("alert_window", "model")):
+        if settings["model"] != self.settings["model"]:
             for mid in self.monitors:
                 self.watchdog.drop_streak(mid)
         switched_on = any(settings[key] and not self.settings[key] for key in ("update_check", "auto_update"))

@@ -586,16 +586,14 @@ async def test_heat_route_needs_control_and_returns_the_printer() -> None:
         assert (await client.post("/printers/nope/heat", json={"bed": 60}, headers=control)).status_code == 404
 
 
-async def test_the_window_and_standard_vote_can_be_selected_independently() -> None:
+async def test_standard_can_switch_between_votes_and_streaks() -> None:
     async with api(("manage",)) as (client, engine, _platform, mid, _printer, _camera, tokens):
         headers = {"Authorization": f"Bearer {tokens['manage']}"}
         assert engine.settings["model"] == "standard" and engine.monitors[mid]["standard_vote"]
-        for active in (True, False):
-            response = await client.patch("/settings", json={"alert_window": active}, headers=headers)
-            assert response.json()["alert_window"] is active
-            assert engine.watchdog.uses_vote(engine.monitors[mid]) is not active
-        response = await client.patch(f"/monitors/{mid}", json={"standard_vote": False}, headers=headers)
-        assert response.json()["standard_vote"] is False
+        for active in (False, True):
+            response = await client.patch(f"/monitors/{mid}", json={"standard_vote": active}, headers=headers)
+            assert response.json()["standard_vote"] is active
+            assert engine.watchdog.uses_vote(engine.monitors[mid]) is active
 
 
 async def test_a_number_sent_as_a_boolean_or_text_is_refused_not_converted() -> None:

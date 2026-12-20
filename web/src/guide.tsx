@@ -1,6 +1,5 @@
 import { Bug } from "lucide-react";
 import type { ReactNode } from "react";
-import { AlertWindowToggle } from "./components/AlertWindowToggle";
 import { AutoUpdateToggle } from "./components/AutoUpdateToggle";
 import { ModelPicker } from "./components/ModelPicker";
 import { NewTab } from "./components/NewTab";
@@ -51,7 +50,7 @@ function StandardSwitch() {
         {active ? "Using the new Standard" : "Switch to the new Standard"}
       </button>
       <p className="text-sm text-text-2">
-        Your monitors keep their settings. To match my test, leave the 10 second window off and choose
+        Your monitors keep their settings. To match my test, choose
         “Use 0.85 and two out of three” in each monitor’s Tune tab.
       </p>
     </div>
@@ -59,7 +58,6 @@ function StandardSwitch() {
 }
 
 const AUTO_UPDATE = setting("settings:updates", <AutoUpdateToggle />);
-const ALERT_WINDOW = setting("settings:detection", <AlertWindowToggle />);
 
 export const INTRO: GuideSection[] = [
   {
@@ -207,19 +205,6 @@ export const WHATS_NEW: Release[] = [
           </>
         ),
         visual: setting("settings:model", <StandardSwitch />),
-      },
-      {
-        id: "alert-window",
-        led: "led-warn",
-        title: "When to use the 10 second window",
-        body: (
-          <>
-            I'd leave this off with Standard. If brief spikes keep triggering alerts, you can try the window
-            instead. In an earlier test against consecutive detections, it flagged 5 of 48 good prints instead
-            of 16, but caught 3 of 5 failures instead of 4.
-          </>
-        ),
-        visual: ALERT_WINDOW,
       },
       {
         id: "second-opinion",
@@ -380,7 +365,7 @@ export const GUIDE: GuideSection[] = [
       <>
         <strong>Alert threshold</strong> sets the score a frame needs to count as a defect. Standard normally needs
         the latest frame and at least one of the previous two to reach it, then checks the whole view. You can choose
-        consecutive detections instead in Tune. The optional 10 second window in Settings replaces either rule.
+        consecutive detections instead in Tune.
       </>
     ),
   },

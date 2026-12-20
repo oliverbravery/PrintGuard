@@ -157,7 +157,6 @@ export interface ReviewFrame extends Omit<Snapshot, "action"> {
   kind: "alert" | "streak" | "spike" | "near" | "spaced" | "added";
   label?: "good" | "failure";
   alert?: string;
-  alert_window?: boolean;
   standard_vote?: boolean;
   streak?: number;
   consecutive?: number;
@@ -461,7 +460,6 @@ export interface EngineState {
     preheat: PreheatPreset[];
     feedback: "ask" | "off";
     recording_days: 0 | 3 | 7 | 14;
-    alert_window: boolean;
   };
   secrets_set?: { notifiers: Record<string, string[]>; mqtt: string[] };
   tokens: ApiToken[];

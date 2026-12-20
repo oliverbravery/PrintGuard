@@ -144,19 +144,15 @@ test("Standard can use two out of three or the monitor's saved consecutive count
   await expect(recommended).toHaveCount(0);
 });
 
-test("the alert window beta is off until switched on in Settings, and it replaces the monitor rule while on", async ({ page }) => {
-  const { commands } = await hub(page, () => {}, engine(), "/settings/detection");
-  const toggle = page.getByRole("switch", { name: "Alert on a 10 second window (beta)" });
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await toggle.click();
-  await expect.poll(() => commands.filter((c) => c.cmd === "settings.update").map((c) => c.patch)).toEqual([{ alert_window: true }]);
-
-  await dashboard(page, { engine: engine({ settings: { ...engine().settings, alert_window: true } }) }, "/monitors/m1");
-  await page.getByRole("tab", { name: "Tune" }).click();
-  await expect(page.getByText(/The 10 second window replaces the frame count/)).toBeVisible();
-  await expect(page.getByRole("slider", { name: "Consecutive detections to alert" })).toHaveCount(0);
-  await expect(page.getByRole("switch", { name: "Two out of three" })).toHaveCount(0);
-});
+for (const model of ["light", "legacy"] as const) {
+  test(model + " uses consecutive detections even with a saved Standard vote", async ({ page }) => {
+    const state = engine({ settings: { ...engine().settings, model }, monitors: [monitor({ standard_vote: true })] });
+    await dashboard(page, { engine: state }, "/monitors/m1");
+    await page.getByRole("tab", { name: "Tune" }).click();
+    await expect(page.getByText("Consecutive detections to alert")).toBeVisible();
+    await expect(page.getByRole("switch", { name: "Two out of three" })).toHaveCount(0);
+  });
+}
 
 test("a rename still waiting to send is dropped when its monitor or camera is deleted", async ({ page }) => {
   const { commands } = await hub(page);
@@ -330,8 +326,8 @@ test("a streak that outlasted a cooldown before it alerted is counted from the a
   await expect(cards.nth(0)).toContainText("1 of 3 ·");
   await expect(cards.nth(1)).toContainText("2 of 3 ·");
 
-  await emit(page, { event: "review", ...review(), frames: frames.map((frame) => ({ ...frame, alert_window: true })) });
-  await expect(cards.nth(1)).toContainText("10 second window ·");
+  await emit(page, { event: "review", ...review(), frames: frames.map((frame) => ({ ...frame, standard_vote: true })) });
+  await expect(cards.nth(1)).toContainText("Two out of three ·");
   await expect(cards.nth(1)).not.toContainText("2 of 3 ·");
 });
 
@@ -2126,7 +2122,7 @@ test("what's new shows every release a hub missed once, newest first, before the
   await expect(page.getByRole("dialog", { name: "Update available" })).toBeVisible();
 });
 
-test("the 3.2.0 highlights recommend Standard before the window beta and plugin catalogue", async ({ page }) => {
+test("the 3.2.0 highlights recommend Standard then link to the plugin catalogue", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("pg.intro.seen", "1"));
   await dashboard(page, { phase: "booting", engine: null });
   await emit(page, { event: "state", ...engine({ version: "3.2.0", settings: { ...engine().settings, model: "light", whats_new_seen: "3.1.1" } }) });
@@ -2137,8 +2133,7 @@ test("the 3.2.0 highlights recommend Standard before the window beta and plugin 
   await expect(dialog.getByRole("button", { name: "Using the new Standard" })).toBeDisabled();
   await expect.poll(async () => (await lastSent(page, "settings.update"))?.patch).toEqual({ model: "standard" });
   await dialog.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(dialog.getByRole("switch", { name: /10 second window/ })).not.toBeChecked();
-  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(dialog.getByRole("heading", { name: "Get a second opinion" })).toBeVisible();
   await dialog.getByText("Browse plugins").click();
   await expect(page).toHaveURL(/#\/settings\/plugins$/);
 });

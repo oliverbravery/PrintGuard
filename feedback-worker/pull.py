@@ -143,7 +143,7 @@ def checked_trace(gzipped: bytes) -> dict[str, Any] | None:
                 "cooldown_s": _number(settings["cooldown_s"], 0, 600, int),
                 "on_defect": _one_of(settings["on_defect"], ON_DEFECT),
                 "model": _matching(settings["model"], MODEL),
-                **{key: settings[key] for key in ("alert_window", "standard_vote") if isinstance(settings.get(key), bool)},
+                **({"standard_vote": settings["standard_vote"]} if isinstance(settings.get("standard_vote"), bool) else {}),
             },
             "alerts": [_matching(alert, FRAME_ID) for alert in trace["alerts"]],
             "buckets": [

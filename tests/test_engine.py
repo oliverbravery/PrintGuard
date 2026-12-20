@@ -9,7 +9,6 @@ import email.policy
 import gzip
 import hashlib
 import io
-import itertools
 import json
 import logging
 import math
@@ -27,7 +26,7 @@ from contextlib import asynccontextmanager
 
 import numpy as np
 import pytest
-from fakes import FakePlatform, model_assets
+from fakes import FakePlatform, FakeSource, model_assets
 
 from printguard.engine import engine as engine_module
 from printguard.engine import credentials, feedback, logs, oauth, plugins, reports, reviews, scheduler, vision, watchdog
@@ -878,7 +877,7 @@ async def test_standard_shares_the_whole_view_check_and_keeps_evidence_after_a_v
     platform.infer = AsyncMock(wraps=platform.infer)
     async with running_engine(platform, [30]) as (engine, events):
         await engine.request({"cmd": "monitor.add", "monitor": {"camera_id": engine.cameras.values()[0].id}})
-        assert engine.settings["model"] == "standard" and not engine.settings["alert_window"]
+        assert engine.settings["model"] == "standard"
         assert all(m["standard_vote"] and m["threshold"] == 0.85 for m in engine.monitors.values())
         ready.set()
         await asyncio.wait_for(skipped.wait(), 2)
@@ -898,34 +897,32 @@ async def test_switching_to_standard_preserves_stored_streaks_and_their_threshol
         assert monitor["threshold"] == 0.7 and monitor["consecutive"] == 4 and not engine.watchdog.uses_vote(monitor)
         await engine.request({"cmd": "monitor.update", "id": "m", "patch": {"standard_vote": True}})
         assert engine.watchdog.uses_vote(engine.monitors["m"])
-        await engine.request({"cmd": "settings.update", "patch": {"alert_window": True}})
+        await engine.request({"cmd": "settings.update", "patch": {"model": "light"}})
         assert not engine.watchdog.uses_vote(engine.monitors["m"])
-        await engine.request({"cmd": "settings.update", "patch": {"alert_window": False}})
+        await engine.request({"cmd": "settings.update", "patch": {"model": "standard"}})
         assert engine.watchdog.uses_vote(engine.monitors["m"])
         await engine.request({"cmd": "monitor.update", "id": "m", "patch": {"consecutive": 2}})
         assert not engine.watchdog.uses_vote(engine.monitors["m"])
 
 
-@pytest.mark.parametrize("alert_window", [False, True])
-async def test_the_alert_window_beta_alerts_on_half_the_frames_flagged_where_a_streak_never_builds(monkeypatch, alert_window: bool) -> None:
-    platform = FakePlatform(infer_s=0.02)
-    flagged = itertools.cycle([True, False])
-
-    async def alternating(rgb) -> dict[str, object]:
-        return {"prediction": "failure", "defect_score": 1.0} if next(flagged) else {"prediction": "success", "defect_score": 0.0}
-
-    monkeypatch.setattr(platform, "infer", alternating)
-    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
-        await engine.handle({"cmd": "settings.update", "patch": {"model": "light", "feedback": "off", "alert_window": alert_window}})
-        await asyncio.sleep(1.2)
-
-    assert bool(_of(events, "alert")) is alert_window, "only the time window counts every other frame flagged as a sustained defect"
-
-
-async def test_only_frames_under_the_current_rule_and_threshold_can_trigger_the_window() -> None:
+@pytest.mark.parametrize("model", ["light", "legacy"])
+async def test_light_and_legacy_require_consecutive_detections(monkeypatch, model: str) -> None:
+    monkeypatch.setattr(FakeSource, "grab", AsyncMock(return_value=None))
     platform = FakePlatform()
-    platform.inference_blocked = True
-    async with running_engine(platform, [15]) as (engine, events):
+    platform.state = {"settings": {"model": model}}
+    async with running_engine(platform, [15]) as (engine, _):
+        monitor = next(iter(engine.monitors.values()))
+        frame = Frame(rgb=np.zeros((48, 64, 3), np.uint8), seq=0.0, ts=time.time())
+        for risk in (0.9, 0.0, 0.9, 0.0, 0.9, 0.9):
+            _, fired = await engine.watchdog.on_score(monitor, frame, risk, confirmed=True)
+            assert not fired
+        assert await engine.watchdog.on_score(monitor, frame, 0.9, confirmed=True) == (3, True)
+
+
+async def test_only_frames_under_the_current_model_rule_and_threshold_can_support_a_vote(monkeypatch) -> None:
+    monkeypatch.setattr(FakeSource, "grab", AsyncMock(return_value=None))
+    platform = FakePlatform()
+    async with running_engine(platform, [15]) as (engine, _):
         mid = next(iter(engine.monitors))
         frame = Frame(rgb=np.zeros((48, 64, 3), np.uint8), seq=0.0, ts=time.time())
 
@@ -935,12 +932,18 @@ async def test_only_frames_under_the_current_rule_and_threshold_can_trigger_the_
 
         assert not await score(0.88)
         assert not await score(0.88)
-        await engine.request({"cmd": "settings.update", "patch": {"alert_window": True}})
+        await engine.request({"cmd": "settings.update", "patch": {"model": "light"}})
+        assert not await score(0.88)
+        await engine.request({"cmd": "settings.update", "patch": {"model": "standard"}})
+        assert not await score(0.88)
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"standard_vote": False}})
+        assert not await score(0.88)
+        assert not await score(0.88)
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"standard_vote": True}})
         assert not await score(0.88)
         assert not await score(0.88)
         await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"threshold": 0.9}})
         assert not await score(0.99)
-        assert not await score(0.88)
         assert not await score(0.88)
         assert await score(0.99)
 
@@ -3662,7 +3665,7 @@ async def _review(engine: Engine, review_id: str) -> dict:
 
 def _scoring(streak: int = 0) -> reviews.Scoring:
     """What a frame scored by a monitor with the default alert rule and no printer is kept with."""
-    return reviews.Scoring(model="standard", alert_window=False, runtime="onnx", tiled=False, streak=streak, status=None, progress=None, threshold=0.75, consecutive=3, cooldown_s=60, on_defect="none")
+    return reviews.Scoring(model="standard", runtime="onnx", tiled=False, streak=streak, status=None, progress=None, threshold=0.75, consecutive=3, cooldown_s=60, on_defect="none")
 
 
 def _recording_files(platform: FakePlatform) -> list[str]:
@@ -3875,7 +3878,7 @@ async def test_the_score_trace_counts_every_scored_frame_in_5_second_buckets_and
     trace = json.loads(gzip.decompress(await library.trace(review)))
 
     assert trace["v"] == 1 and trace["bucket_s"] == 5 and trace["started"] == round(base, 1)
-    assert trace["settings"] == {"threshold": 0.75, "consecutive": 3, "cooldown_s": 60, "on_defect": "none", "model": "standard", "alert_window": False, "standard_vote": False}
+    assert trace["settings"] == {"threshold": 0.75, "consecutive": 3, "cooldown_s": 60, "on_defect": "none", "model": "standard", "standard_vote": False}
     assert trace["alerts"] == []
     assert len(trace["buckets"]) == 61 and trace["buckets"][12] == [60, 0.8, 1, 1, "printing", 12.0]
     assert [bucket[0] for bucket in trace["buckets"]] == list(range(0, 305, 5)), "the last bucket, still open when the print ended, was left out"

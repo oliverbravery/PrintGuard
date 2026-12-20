@@ -58,7 +58,7 @@ If you're using the macOS or Windows desktop app, you don't need to pick a varia
 
 ## Detection models
 
-I recommend Standard. New installs start on it. An upgrade keeps your model selection and monitor settings. If you're already using Standard, 3.2.0 loads the new weights. To use the settings I tested, choose Standard in **Settings** → **Detection**, leave the 10 second window off, then choose **Use 0.85 and two out of three** in each monitor's **Tune** tab if those settings differ.
+I recommend Standard. New installs start on it. An upgrade keeps your model selection and monitor settings. If you're already using Standard, 3.2.0 loads the new weights. To use the settings I tested, choose Standard in **Settings** → **Detection**, then choose **Use 0.85 and two out of three** in each monitor's **Tune** tab if those settings differ.
 
 I replayed 4,691 saved frames from 268 prints on 52 test hubs. A catch needs an alert on a frame showing a verified failure. A good print counts once if it triggered any alert. In **Progress**, both lines start on Legacy. Light changed in 3.1 and Standard in 3.2. I drew Obico 2023 and 2025 as horizontal lines so you can see where Light and Standard overtook each one. **Bars** shows each model separately. **Latency** uses a logarithmic scale to fit them all.
 
@@ -72,7 +72,7 @@ I replayed 4,691 saved frames from 268 prints on 52 test hubs. A catch needs an 
 | Obico 2023 | 193 MiB | 375.9 ms | 13 | 2 |
 | Obico 2025 | 193 MiB | 377.4 ms | 7 | 0 |
 
-I timed each model on one M1 Max CPU thread with ONNX Runtime. I included preprocessing after decoding and, for Obico, box filtering. I timed all 4,691 frames for PrintGuard and the middle frame of each of the 268 prints for Obico. The accuracy figures use all the frames for both. Standard 3.2 skips work on quiet frames and does more when it suspects a failure. Its 95th percentile was 61.4 ms and its slowest frame took 95.5 ms. The other PrintGuard models need three consecutive scores of at least 0.75. I used separate validation thresholds for Obico. Saved frames can be far apart, so these figures don't measure live alert times or the [10 second window](monitoring.md#the-10-second-alert-window-beta).
+I timed each model on one M1 Max CPU thread with ONNX Runtime. I included preprocessing after decoding and, for Obico, box filtering. I timed all 4,691 frames for PrintGuard and the middle frame of each of the 268 prints for Obico. The accuracy figures use all the frames for both. Standard 3.2 skips work on quiet frames and does more when it suspects a failure. Its 95th percentile was 61.4 ms and its slowest frame took 95.5 ms. The other PrintGuard models need three consecutive scores of at least 0.75. I used separate validation thresholds for Obico. Saved frames can be far apart, so these figures don't measure live alert times.
 
 | Model | Spaghetti frames flagged (287) | First-layer frames flagged (68) | Detachment frames flagged (21) |
 |---|---:|---:|---:|

@@ -183,16 +183,16 @@ Payload shapes for manage routes (every field is optional on `PATCH`):
 
 | Resource | Fields |
 |---|---|
-| Monitor | `name`, `camera_id`, `printer_id` (send `""` to unlink), `enabled` (Auto-detect), `threshold`, `consecutive`, `standard_vote` (boolean, used by Standard unless the alert window is on), `cooldown_s`, `on_defect`, `notify`, `pause_on_camera_loss`. Defaults and ranges in [Monitoring](monitoring.md#monitor-settings) |
+| Monitor | `name`, `camera_id`, `printer_id` (send `""` to unlink), `enabled` (Auto-detect), `threshold`, `consecutive`, `standard_vote` (boolean, used by Standard), `cooldown_s`, `on_defect`, `notify`, `pause_on_camera_loss`. Defaults and ranges in [Monitoring](monitoring.md#monitor-settings) |
 | New camera | `name` and `source` (`{"kind": "url", "url"}` for streams, or an object returned by `/cameras/discover`) |
 | Camera update | `name`, `brightness`, `contrast`, `sharpness`, `rotation` (`0`, `90`, `180` or `270`), `detect_fps`, `crop` (`{"x", "y", "w", "h"}` as fractions 0 to 1; full frame clears it) |
 | Printer | `name`, `provider`, `model`, `config` |
 | Print file update | `name`, `printer_ids` |
-| Settings | `notifiers` (keyed by channel ID), [`mqtt`](#home-assistant), `model` (`standard` by default, `light`, `legacy`), `alert_window` (boolean, off by default), `inference_runtime` (`auto`, `litert`, `onnx`), `preheat` (list of `{"name", "nozzle", "bed"}`), `fault_grace_s` (30 to 900, clamped), `update_check` (boolean), `feedback` (`ask` or `off`) |
+| Settings | `notifiers` (keyed by channel ID), [`mqtt`](#home-assistant), `model` (`standard` by default, `light`, `legacy`), `inference_runtime` (`auto`, `litert`, `onnx`), `preheat` (list of `{"name", "nozzle", "bed"}`), `fault_grace_s` (30 to 900, clamped), `update_check` (boolean), `feedback` (`ask` or `off`) |
 
 Monitor thresholds/streaks/cooldown and camera brightness/contrast/sharpness/detect_fps/crop clamp out-of-range numbers and still return `200`; invalid `rotation` and out-of-range heater targets are rejected.
 
-A new monitor starts at 0.85 on Standard and 0.75 otherwise. Sending `consecutive` selects the streak rule unless the same request sets `standard_vote: true`. The 10 second window takes precedence over both. Standard checks the whole view under all three rules.
+A new monitor starts at 0.85 on Standard and 0.75 otherwise. Sending `consecutive` selects the streak rule unless the same request sets `standard_vote: true`. Standard checks the whole view under either rule.
 
 Check `integrations` and `notifiers` inside `GET /state` for the exact schema of every printer service and alert channel.
 

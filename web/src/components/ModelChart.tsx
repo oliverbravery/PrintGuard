@@ -270,7 +270,7 @@ function Benchmarks({ selected }: { selected: ModelId }) {
         </table>
       </div>
       <p className="mt-2 leading-relaxed text-text-2">
-        I replayed the same frames in order with the 10 second window off. Standard in v3.2 needs the current frame and one
+        I replayed the same frames in order for each model. Standard in v3.2 needs the current frame and one
         of the previous two to score at least 0.85, then a full-frame check at 0.75. Frame scores come from the detector
         before that check. Skipped frames score zero. Earlier models and Light need three in a row at 0.75. I matched
         Obico's thresholds on separate validation frames. Fault names come from the test labels. A print can show more

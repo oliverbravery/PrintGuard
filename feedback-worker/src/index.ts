@@ -41,7 +41,6 @@ const FrameDetails = z.object({
   streak: z.number().int().min(0).optional(),
   status: z.enum(["printing", "preparing", "paused", "idle", "error", "offline", "unknown"]).optional(),
   progress: z.number().min(0).max(100).optional(),
-  alert_window: z.boolean().optional(),
   standard_vote: z.boolean().optional(),
   consecutive: z.number().int().min(1).max(30).optional(),
   cooldown_s: z.number().int().min(0).max(600).optional(),

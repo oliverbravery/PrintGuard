@@ -14,13 +14,12 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - I added **Second opinion**. You can choose a vision language model or a decision model to check alert-only pushes. A dismissal skips that push and leaves the alert in History. Pause, cancel and fault warnings go ahead as usual.
 - You can ask for a suspected failure type in History, MQTT and alert-only pushes without letting the model silence notifications.
 - Plugins can compare a camera picture with the expected shape of the current layer on supported prints started from the library. You can pair a layer plugin with a verifier in Configure.
-- You can try a 10 second alert window in Settings, Detection. It cut false alarms on good prints from 16 to 5 out of 48 in my tests, but caught 3 of 5 failures instead of 4. It's off by default.
 - Settings, Detection now shows how Standard and Light have changed since Legacy. You can compare them with Obico 2023 and 2025 on the same prints, switch between lines and bars, and check each defect type.
 
 ### Changed
 
 - I recommend the new Standard and made it the default on new installs. In a replay of 268 prints it caught 26 of 47 failures, up from 18 with the previous Standard. False alarms fell from 25 good prints to 7 out of 221.
-- Standard can now alert when the latest frame and one of the previous two cross the threshold. It checks the whole view before acting. Upgrades keep your model choice, threshold and consecutive count. To match my test, pick Standard, leave the window off and choose “Use 0.85 and two out of three” under Tune.
+- Standard can now alert when the latest frame and one of the previous two cross the threshold. It checks the whole view before acting. Upgrades keep your model choice, threshold and consecutive count. To match my test, pick Standard and choose “Use 0.85 and two out of three” under Tune.
 
 ### Security
 
