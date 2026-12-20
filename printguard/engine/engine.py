@@ -25,6 +25,7 @@ import numpy as np
 
 from . import credentials, feedback, gcode, logs, oauth, plugins, reports, updates, urls, verification, vision
 from .adapters import Adapter
+from .bed_photos import BedPhotos
 from .cameras import declared_camera_id, same_stream, sanitise_camera, sanitise_source, stored_camera, tidy_stream_url
 from .history import MonitorHistory
 from .integrations import INTEGRATIONS, DeviceAction, DeviceStatus, integrations_meta
@@ -148,6 +149,7 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "fault_grace_s": GRACE_DEFAULT_S,
     "preheat": PREHEAT_DEFAULTS,
     "feedback": "ask",
+    "bed_photos": False,
     "recording_days": 7,
     "alert_window": False,
 }
@@ -178,6 +180,7 @@ class Engine:
         self.monitors: dict[str, dict[str, Any]] = {}
         self.history: dict[str, MonitorHistory] = {}
         self.reviews = ReviewLibrary(platform)
+        self.bed_photos = BedPhotos(self)
         self.feedback_token: str | None = None
         self._sends: dict[str, asyncio.Task[None]] = {}
         self._send_requests: dict[str, list[Any]] = {}
@@ -247,6 +250,7 @@ class Engine:
             "review.dismiss": self._cmd_review_dismiss,
             "review.delete": self._cmd_review_delete,
             "review.add": self._cmd_review_add,
+            "review.bed": self._cmd_review_bed,
             "recording.frame": self._cmd_recording_frame,
             "recording.delete": self._cmd_recording_delete,
             "snapshot.get": self._cmd_snapshot_get,
@@ -829,7 +833,7 @@ class Engine:
 
     def sync_cameras(self) -> None:
         """Recomputes which cameras are inferred on and which keep capturing."""
-        self.cameras.sync_in_use(self.monitors, self.printers, self.watchdog.awaited_cameras())
+        self.cameras.sync_in_use(self.monitors, self.printers, self.watchdog.awaited_cameras() | self.bed_photos.waking.keys())
 
     def settle_overrides(self) -> bool:
         """Hands every monitor started or stopped by hand back to Auto-detect once its print has moved on, returning whether any did."""
@@ -871,7 +875,7 @@ class Engine:
     def _attach_source(self, camera: Camera, source: FrameSource) -> None:
         """Hands a camera the frame source that was opened for it."""
         camera.frame_source = source
-        source.set_monitoring(camera.in_use or camera.id in self.watchdog.awaited_cameras())
+        source.set_monitoring(camera.in_use or camera.id in self.watchdog.awaited_cameras() or camera.id in self.bed_photos.waking)
         if source.fps > 0:
             camera.max_fps = source.fps
 
@@ -948,7 +952,8 @@ class Engine:
                     self._schedule_attach(camera)
             elif camera.frame_source.fps > 0:
                 camera.max_fps = camera.frame_source.fps
-        if self.settle_reviews() or self._stores_unsaved:
+        self.bed_photos.expire()
+        if self.settle_reviews() or self._stores_unsaved or await self.reviews.expire_beds(time.time()):
             self.save()
         await self._tidy_up("delete a print's recording", self.reviews.tidy_recordings(time.time(), self.settings["recording_days"]))
         if self.settings["feedback"] == "ask":
@@ -1096,7 +1101,10 @@ class Engine:
                     **{key: monitor[key] for key in ALERT_RULE},
                 )
                 try:
-                    if await self.reviews.sample(monitor, frame, score, ts, scoring, fired, recording=self.settings["recording_days"] > 0, answered=printer is None or printer.reported_status is not None):
+                    changed = await self.reviews.sample(monitor, frame, score, ts, scoring, fired, recording=self.settings["recording_days"] > 0, answered=printer is None or printer.reported_status is not None)
+                    if monitor_id in self.bed_photos.pending and printer and scoring.status == "printing":
+                        changed |= await self.bed_photos.attach(monitor, printer)
+                    if changed:
                         self.save()
                 except Exception as exc:
                     self.report_failure(f"keeping a frame of '{monitor['name']}' for review", exc)
@@ -1199,33 +1207,38 @@ class Engine:
             printer = self.printers.get(monitor.get("printer_id") or "")
             print_details = {
                 "print": review.id,
-                **{key: monitor[key] for key in ALERT_RULE},
                 "version": self.platform.version,
                 "provider": printer.provider if printer else "none",
                 "printer": submission["printer"],
-                "outcome": review.outcome,
             }
             submission["code"] = submission["retry_at"] = None
-            trace = await self.reviews.trace(review) if not submission["sent"] else None
-            for frame in review.unsent():
-                frame_details = {
-                    **{key: frame.get(key) for key in SCORED_KEYS},
-                    "frame": frame["id"],
-                    "label": submission["labels"][frame["id"]],
-                    "kind": frame["kind"],
-                    "score": frame["score"],
-                    "ts": frame["ts"],
-                    "alert": frame.get("alert"),
-                    "action": frame.get("action"),
-                    "resumed": frame["pause"] == "resumed" if "pause" in frame else None,
-                }
-                details = {key: value for part in (print_details, frame_details) for key, value in part.items() if value is not None}
-                context = await self.reviews.read_context(review.id, submission["context"].get(frame["id"], []))
-                if context:
-                    details["context_offsets"] = [round(frame["ts"] - ts, 1) for ts, _ in context]
-                taken = await self._send_frame(frame_key(review.id, frame["id"]), details, [jpeg for _, jpeg in context], trace)
-                if taken:
-                    trace = None
+            unsent = sorted(review.unsent(), key=lambda frame: frame["kind"] == "bed")
+            with_trace = not submission["sent"] and any(frame["kind"] != "bed" for frame in unsent)
+            trace = await self.reviews.trace(review) if with_trace else None
+            for frame in unsent:
+                details = {**print_details, "frame": frame["id"], "kind": frame["kind"], "ts": frame["ts"]}
+                label = submission["labels"][frame["id"]]
+                if frame["kind"] == "bed":
+                    details.update(bed_state=label, capture_stage=frame["capture_stage"])
+                    taken = await self._send_frame(frame_key(review.id, frame["id"]), details, [], None)
+                else:
+                    frame_details = {
+                        **{key: monitor[key] for key in ALERT_RULE},
+                        **{key: frame.get(key) for key in SCORED_KEYS if frame.get(key) is not None},
+                        "outcome": review.outcome,
+                        "label": label,
+                        "score": frame["score"],
+                        "alert": frame.get("alert"),
+                        "action": frame.get("action"),
+                        "resumed": frame["pause"] == "resumed" if "pause" in frame else None,
+                    }
+                    details.update({key: value for key, value in frame_details.items() if value is not None})
+                    context = await self.reviews.read_context(review.id, submission["context"].get(frame["id"], []))
+                    if context:
+                        details["context_offsets"] = [round(frame["ts"] - ts, 1) for ts, _ in context]
+                    taken = await self._send_frame(frame_key(review.id, frame["id"]), details, [jpeg for _, jpeg in context], trace)
+                    if taken:
+                        trace = None
                 chosen = review.submission
                 if chosen is not None and frame["id"] in chosen["labels"]:
                     if taken:
@@ -1900,6 +1913,7 @@ class Engine:
                 raise RuntimeError(f"print {record.id!r} has lost its file") from None
             filename = printer_filename(record.name, record.ext)
             config = printer.config
+            self.bed_photos.before_start(printer, record)
             await adapter.print_file(self.service_http, config, filename, data)
             if printer.config is config and self.prints.get(record.id) is record:
                 printer.track_print(record, filename)
@@ -1945,6 +1959,8 @@ class Engine:
         rebound = any(updated[key] != existing[key] for key in ("camera_id", "printer_id"))
         if rebound:
             verification.clear(updated)
+        if rebound or not monitor_on(updated):
+            self.bed_photos.pending.pop(message["id"], None)
         self.monitors[message["id"]] = updated
         if rebound or updated["threshold"] != existing["threshold"] or not monitor_watching(updated, self.printers):
             self.watchdog.drop_streak(updated["id"])
@@ -1974,6 +1990,7 @@ class Engine:
             raise LookupError(f"no monitor {message['id']}")
         logger.info("monitor %s removed", message["id"])
         self.watchdog.forget(message["id"])
+        self.bed_photos.pending.pop(message["id"], None)
         self.history.pop(message["id"], None)
         await self._tidy_up("delete the kept frames of a removed monitor", self.reviews.forget(message["id"]))
         self._results.pop(message["id"], None)
@@ -1994,8 +2011,8 @@ class Engine:
         review = self.reviews.get(message["id"])
         if review is None:
             raise LookupError(f"no review {message['id']}")
-        frames = [{**frame, "context": self.reviews.context(review, frame)} for frame in review.frames]
-        self._reply({"event": "review", **review.public(), "frames": frames, "timeline": self.reviews.timeline(review.id), "req_id": message.get("req_id")})
+        frames = [{**frame, "context": self.reviews.context(review, frame)} for frame in review.frames if frame["kind"] != "bed"]
+        self._reply({"event": "review", **review.public(), "bed": review.bed, "frames": frames, "timeline": self.reviews.timeline(review.id), "req_id": message.get("req_id")})
 
     async def _cmd_review_send(self, message: dict[str, Any]) -> None:
         """Records the frames a reviewer chose and starts uploading them.
@@ -2018,6 +2035,7 @@ class Engine:
             failures=set(message.get("failures") or []),
             removed=set(message.get("removed") or []),
             printer=printer.model if printer else "",
+            bed=message.get("bed"),
         )
         self._start_send(review, message.get("req_id"))
 
@@ -2043,6 +2061,27 @@ class Engine:
         """
         self._require_feedback_on()
         await self.reviews.add(message["id"], message["index"], message["label"])
+        await self._cmd_review_get(message)
+
+    async def _cmd_review_bed(self, message: dict[str, Any]) -> None:
+        """Previews a new bed photo on a finished review, or discards the current one."""
+        self._require_feedback_on()
+        review = self.reviews.get(message["id"])
+        if not review or review.status not in ("ready", "skipped", "dismissed"):
+            raise ValueError("choose a finished, unsent print")
+        if message.get("remove"):
+            await self.reviews.set_bed(review, "manual", 0, None)
+        elif "index" in message:
+            ts, _, jpeg = await self.reviews.recorded_frame(review.id, message["index"])
+            self._require_feedback_on()
+            await self.reviews.set_bed(review, "recording", ts, jpeg)
+        else:
+            monitor = self.monitors[review.monitor_id]
+            frame = await self.bed_photos.fresh(monitor["camera_id"])
+            self._require_feedback_on()
+            if not frame or self.monitors.get(review.monitor_id) is not monitor:
+                raise ValueError("could not get a fresh bed photo from this camera")
+            await self.reviews.set_bed(review, "manual", frame.ts, frame)
         await self._cmd_review_get(message)
 
     async def _cmd_recording_frame(self, message: dict[str, Any]) -> None:
@@ -2154,6 +2193,8 @@ class Engine:
         self.settings = {**self.settings, **{key: settings[key] for key in patch}}
         if switched_on and settings["update_check"]:
             self._hold("the update check", self._update_now())
+        if not self.bed_photos.automatic:
+            self.bed_photos.pending.clear()
         if patch.get("feedback") == "off":
             await self._tidy_up("delete the frames kept for review", self.reviews.stop_asking())
         logger.info("settings updated: %s", sorted(patch))
