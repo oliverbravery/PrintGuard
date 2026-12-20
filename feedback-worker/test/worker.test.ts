@@ -177,6 +177,19 @@ describe("registration", () => {
 });
 
 describe("uploading a frame", () => {
+  it("takes a single bed photo without defect labels, scores or a bundle", async () => {
+    const token = await issueToken(env.TOKEN_SECRET);
+    const bed = { kind: "bed", bed_state: "clear", capture_stage: "before", label: undefined, score: undefined, threshold: undefined };
+    const put = (changes = {}) => upload(token, "203.0.113.10", frameId(2), JPEG, { ...bed, ...changes });
+    expect((await put({ label: "good" })).status).toBe(400);
+    expect((await put({ bed_state: "empty" })).status).toBe(400);
+    expect((await put({ capture_stage: undefined })).status).toBe(400);
+    expect((await upload(token, "203.0.113.10", frameId(2), bundleOf(part("frame", JPEG), part("trace", GZIP)), bed, BUNDLE)).status).toBe(400);
+    expect((await put()).status).toBe(201);
+    const stored = await env.FRAMES.get(token.split(".")[0] + "/aaaaaaaaaaaa/" + frameId(2) + ".jpg");
+    expect(stored!.customMetadata).toMatchObject({ kind: "bed", bed_state: "clear", capture_stage: "before" });
+  });
+
   it("stores the JPEG under the hub and print with its labels", async () => {
     const token = await issueToken(env.TOKEN_SECRET);
     const response = await upload(token, "203.0.113.10", frameId(2), JPEG, { label: "failure", kind: "alert", printer: "Prusa MK4" });
