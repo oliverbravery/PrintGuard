@@ -38,7 +38,8 @@ const FRAME_METRICS: Metric[] = [
 ];
 const METRICS = [...PRINT_METRICS, ...FRAME_METRICS];
 const SERIES = ["standard", "light"] as const;
-const TIMED = BENCHMARKS.filter((model) => model.ms !== null);
+const OBICO = BENCHMARKS.filter((model) => model.family === "obico");
+const linePattern = (model: Benchmark) => model.id === "obico-2025" ? "10 4" : "2 4";
 const VIEWS = [
   { value: "progress", label: "Progress" },
   { value: "bars", label: "Bars" },
@@ -50,18 +51,22 @@ function reading(metric: Metric, model: Benchmark) {
   return metric.total ? `${value} of ${metric.total}` : value;
 }
 
+function colour(model: Benchmark) {
+  return model.id === "obico-2023" ? "color-mix(in srgb, var(--color-series-blue) 48%, var(--color-text-0))" : COLOUR[model.family];
+}
+
 function Marker({ model }: { model: Benchmark }) {
   return (
     <span
       className={`inline-block size-2.5 shrink-0 border-2 ${model.family === "standard" ? "rounded-full" : ""} ${model.family === "legacy" ? "rotate-45" : ""}`}
-      style={{ borderColor: COLOUR[model.family], background: model.id === model.family ? COLOUR[model.family] : "var(--color-ink-1)" }}
+      style={{ borderColor: colour(model), background: model.id === model.family || model.id === "obico-2025" ? colour(model) : "var(--color-ink-1)" }}
     />
   );
 }
 
 const PRINT_TICKS = [0, 10, 20, 30];
 const FRAME_TICKS = [0, 0.25, 0.5, 0.75, 1];
-const LATENCY_TICKS = [0, 8, 16, 24, 32];
+const LATENCY_TICKS = [4, 16, 64, 256, 1024];
 function ticks({ total }: Metric) {
   if (!total) return FRAME_TICKS;
   return total < 30 ? FRAME_TICKS.map((t) => t * total) : PRINT_TICKS;
@@ -90,6 +95,17 @@ function Progress({ metric }: { metric: Metric }) {
     <>
       <Plot metric={metric}>
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute size-full overflow-visible">
+          {OBICO.map((model) => (
+            <line
+              key={model.id}
+              x1="0" x2="100"
+              y1={100 - position(metric, model)} y2={100 - position(metric, model)}
+              stroke={colour(model)}
+              strokeWidth={1.75}
+              strokeDasharray={linePattern(model)}
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
           {SERIES.map((series) => (
             <polyline
               key={series}
@@ -136,7 +152,18 @@ function Progress({ metric }: { metric: Metric }) {
           ))}
         </tbody>
       </table>
-      <p className="text-xs text-text-2">Both lines start at Legacy. I updated Light in v3.1 and Standard in v3.2.</p>
+      <div role="group" aria-label="Obico reference scores" className="flex flex-wrap gap-x-6 gap-y-2 border-t border-line-0 pt-3 text-xs">
+        {OBICO.map((model) => (
+          <span key={model.id} className="inline-flex items-center gap-2">
+            <svg aria-hidden width="28" height="8">
+              <line y1="4" y2="4" x2="28" stroke={colour(model)} strokeWidth={2} strokeDasharray={linePattern(model)} />
+            </svg>
+            {model.name}{" "}
+            <span className="mono text-text-1">{reading(metric, model)}</span>
+          </span>
+        ))}
+      </div>
+      <p className="text-xs text-text-2">Standard and Light start at Legacy. The horizontal lines show Obico on the same prints.</p>
     </>
   );
 }
@@ -161,7 +188,7 @@ function Bars({ metric, selected }: { metric: Metric; selected: ModelId }) {
             <th scope="row" className="py-2 text-left font-medium whitespace-nowrap">{model.name}</th>
             <td className="w-full px-3">
               <div className="h-2.5 bg-line-0">
-                <div className="h-full" style={{ width: `${position(metric, model)}%`, background: COLOUR[model.family] }} />
+                <div className="h-full" style={{ width: `${position(metric, model)}%`, background: colour(model) }} />
               </div>
             </td>
             <td className="mono text-right whitespace-nowrap">{reading(metric, model)}</td>
@@ -176,26 +203,27 @@ function Latency({ metric, selected }: { metric: Metric; selected: ModelId }) {
   const [pinned, setPinned] = useState<Benchmark["id"]>(selected);
   const [preview, setPreview] = useState<Benchmark["id"]>();
   const active = preview ?? pinned;
-  const x = (ms: number) => `${(ms / LATENCY_TICKS.at(-1)!) * 100}%`;
+  const [min] = LATENCY_TICKS;
+  const x = (ms: number) => `${(Math.log(ms / min) / Math.log(LATENCY_TICKS.at(-1)! / min)) * 100}%`;
   return (
     <div role="group" aria-label={`${metric.label} against latency`}>
       <Plot metric={metric}>
         <div className="mono absolute top-full mt-2 flex w-full justify-between text-[11px] text-text-2">
           {LATENCY_TICKS.map((ms) => <span key={ms}>{ms}</span>)}
         </div>
-        {TIMED.map((model) => (
+        {BENCHMARKS.map((model) => (
           <span
             key={model.id}
             className={`absolute flex -translate-x-1/2 translate-y-1/2 rounded-full p-1 ${model.id === active ? "z-10 ring-1 ring-text-0" : ""}`}
-            style={{ left: x(model.ms!), bottom: `${position(metric, model)}%` }}
+            style={{ left: x(model.ms), bottom: `${position(metric, model)}%` }}
           >
             <Marker model={model} />
           </span>
         ))}
       </Plot>
-      <p className="mt-7 ml-18 text-center text-xs text-text-2">Mean ms per frame on one M1 Max CPU thread</p>
+      <p className="mt-7 ml-18 text-center text-xs text-text-2">Mean ms per frame on one M1 Max CPU thread · log scale</p>
       <div className="mt-3 flex flex-wrap justify-center gap-1.5">
-        {TIMED.map((model) => (
+        {BENCHMARKS.map((model) => (
           <button
             key={model.id}
             type="button"
@@ -234,7 +262,7 @@ function Benchmarks({ selected }: { selected: ModelId }) {
               <tr key={model.id} className={`mono border-t border-line-0 ${model.id === selected ? "font-semibold" : "text-text-1"}`}>
                 <th scope="row" className="sticky left-0 bg-ink-1 px-2 py-1.5 text-left font-body font-medium">{model.name}</th>
                 <td className="px-2">{model.mib} MiB</td>
-                <td className="px-2">{model.ms === null ? "Untimed" : `${model.ms} ms`}</td>
+                <td className="px-2">{model.ms} ms</td>
                 {METRICS.map((m) => <td key={m.label} className="px-2">{reading(m, model)}</td>)}
               </tr>
             ))}
@@ -246,7 +274,8 @@ function Benchmarks({ selected }: { selected: ModelId }) {
         of the previous two to score at least 0.85, then a full-frame check at 0.75. Frame scores come from the detector
         before that check. Skipped frames score zero. Earlier models and Light need three in a row at 0.75. I matched
         Obico's thresholds on separate validation frames. Fault names come from the test labels. A print can show more
-        than one fault. I timed PrintGuard on one M1 Max CPU thread, including image preparation.{" "}
+        than one fault. I timed each model on one M1 Max CPU thread after decoding. PrintGuard timings cover all 4,691
+        frames. For Obico I timed the middle frame of each of the 268 prints, including image preparation and box filtering.{" "}
         <a className="text-accent underline hover:opacity-80" href="https://oliverbravery.uk/blog/rebuilding-printguards-brain" target="_blank" rel="noreferrer">
           How I trained the original v3 models <NewTab />
         </a>

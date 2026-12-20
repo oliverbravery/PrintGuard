@@ -105,7 +105,12 @@ test("the model chart compares the same prints across releases, bars and latency
   await expect(history.getByRole("row", { name: /Light/ }).getByRole("cell")).toHaveText(["0", "13", "17", "17"]);
 
   const metric = page.getByRole("combobox", { name: "Comparison metric" });
+  const references = page.getByRole("group", { name: "Obico reference scores" });
+  await expect(references).toContainText("Obico 2025 7 of 47");
+  await expect(references).toContainText("Obico 2023 13 of 47");
   await metric.selectOption({ label: "False alarms" });
+  await expect(references).toContainText("Obico 2025 0 of 221");
+  await expect(references).toContainText("Obico 2023 2 of 221");
   await page.getByRole("radio", { name: "Bars" }).check();
   const bars = page.getByRole("table", { name: "False alarms by model" });
   await expect(bars.getByRole("row", { name: /^Standard 7 of 221/ })).toBeVisible();
@@ -113,7 +118,11 @@ test("the model chart compares the same prints across releases, bars and latency
 
   await metric.selectOption({ label: "First layer flagged" });
   await page.getByRole("radio", { name: "Latency" }).check();
-  await expect(page.getByRole("group", { name: "First layer flagged against latency" })).toBeVisible();
+  const latency = page.getByRole("group", { name: "First layer flagged against latency" });
+  await expect(latency.getByRole("button", { name: /^Obico 2023/ })).toBeVisible();
+  const obico = latency.getByRole("button", { name: /^Obico 2025/ });
+  await obico.click();
+  await expect(obico).toHaveAttribute("aria-pressed", "true");
   await page.getByText("All benchmarks", { exact: true }).click();
   await expect(page.getByRole("table", { name: "All benchmarks" }).getByRole("row", { name: /^Standard 49.1/ })).toContainText("26.1 ms");
 });

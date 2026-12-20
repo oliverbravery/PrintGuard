@@ -7,7 +7,7 @@ export interface Benchmark {
   name: string;
   family: ModelId | "obico";
   mib: number;
-  ms: number | null;
+  ms: number;
   pr: number;
   roc: number;
   r80: number;
@@ -39,8 +39,8 @@ export const BENCHMARKS: Benchmark[] = [
   { id: "light", name: "Light", family: "light", mib: 9.5, ms: 13.7, pr: 0.431, roc: 0.785, r80: 0.205, r90: 0.176, caught: 17, alarmed: 13, caughtByType: { spaghetti: 16, first_layer: 1, detachment: 0 }, flagged: { spaghetti: 0.491, first_layer: 0.103, detachment: 0.381 } },
   { id: "light-3.0", name: "Light 3.0", family: "light", mib: 9.5, ms: 14.4, pr: 0.427, roc: 0.773, r80: 0.217, r90: 0.024, caught: 13, alarmed: 17, caughtByType: { spaghetti: 12, first_layer: 1, detachment: 0 }, flagged: { spaghetti: 0.526, first_layer: 0.118, detachment: 0.286 } },
   { id: "legacy", name: "Legacy", family: "legacy", mib: 4.8, ms: 8.4, pr: 0.159, roc: 0.666, r80: 0, r90: 0, caught: 0, alarmed: 4, caughtByType: { spaghetti: 0, first_layer: 0, detachment: 0 }, flagged: { spaghetti: 0.038, first_layer: 0, detachment: 0 } },
-  { id: "obico-2025", name: "Obico 2025", family: "obico", mib: 193, ms: null, pr: 0.536, roc: 0.789, r80: 0.328, r90: 0.284, caught: 7, alarmed: 0, caughtByType: { spaghetti: 7, first_layer: 0, detachment: 0 }, flagged: { spaghetti: 0.293, first_layer: 0, detachment: 0 } },
-  { id: "obico-2023", name: "Obico 2023", family: "obico", mib: 193, ms: null, pr: 0.498, roc: 0.789, r80: 0.308, r90: 0.159, caught: 13, alarmed: 2, caughtByType: { spaghetti: 13, first_layer: 0, detachment: 0 }, flagged: { spaghetti: 0.404, first_layer: 0.015, detachment: 0.048 } },
+  { id: "obico-2025", name: "Obico 2025", family: "obico", mib: 193, ms: 377.4, pr: 0.536, roc: 0.789, r80: 0.328, r90: 0.284, caught: 7, alarmed: 0, caughtByType: { spaghetti: 7, first_layer: 0, detachment: 0 }, flagged: { spaghetti: 0.293, first_layer: 0, detachment: 0 } },
+  { id: "obico-2023", name: "Obico 2023", family: "obico", mib: 193, ms: 375.9, pr: 0.498, roc: 0.789, r80: 0.308, r90: 0.159, caught: 13, alarmed: 2, caughtByType: { spaghetti: 13, first_layer: 0, detachment: 0 }, flagged: { spaghetti: 0.404, first_layer: 0.015, detachment: 0.048 } },
 ];
 
 export function benchmark(id: Benchmark["id"]): Benchmark {

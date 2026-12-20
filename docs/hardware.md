@@ -20,7 +20,7 @@ What hardware you actually need, which Docker image to pull, how the three detec
 
 ## How much hardware you need
 
-Not much. Even the largest detection model is under 13 MB, so a Raspberry Pi 4 can run all three models on its CPU, and a cheap x86 mini PC handles multiple cameras easily. On my Raspberry Pi 5 inside Docker with camera adjustments enabled, Standard runs at around 40 fps and Light around 60 fps, peaking at about 500 MB of RAM. Usually video decoding is heavier than running the model itself, so high camera resolutions and frame rates matter more than raw model speed.
+I start with Standard and check the frame rate with all my cameras running. On a smaller computer like a Raspberry Pi, try Light if the feeds are slow. The new Standard uses 49.1 MiB of ONNX weights. Its memory use also depends on the runtime, number of workers, video resolution and camera adjustments. I haven't measured this version on a Pi yet.
 
 PrintGuard doesn't require a fixed frame rate. The scheduler measures how fast your machine can actually run inference and splits that budget fairly across active cameras, so adding another camera just lowers each camera's detection rate smoothly instead of letting a queue pile up. See [scheduling inference](architecture.md#scheduling-inference) for how that works.
 
@@ -58,31 +58,34 @@ If you're using the macOS or Windows desktop app, you don't need to pick a varia
 
 ## Detection models
 
-PrintGuard 3.0 bundles three detection models. You pick one during the first-run walkthrough and can switch any time under **Settings** -> **Detection**, right alongside an interactive benchmark chart comparing them against Obico's open models.
+I recommend Standard. New installs start on it. An upgrade keeps your model selection and monitor settings. If you're already using Standard, 3.2.0 loads the new weights. To use the settings I tested, choose Standard in **Settings** → **Detection**, leave the 10 second window off, then choose **Use 0.85 and two out of three** in each monitor's **Tune** tab if those settings differ.
 
-| Model | Architecture | Size | Latency | Failed prints caught | Good prints alarmed |
-|---|---|---|---|---|---|
-| **Standard** | ConvNeXt-Atto, distilled | 12.9 MB | 28.7 ms | 10 of 20 | 1 of 70 |
-| **Light** | MobileNetV4-Conv-Small, distilled (default) | 9.5 MB | 10.8 ms | 10 of 20 | 0 of 70 |
-| **Legacy** | ShuffleNetV2 prototype network (used before 3.0.0) | 4.8 MB | 5.3 ms | 1 of 20 | 1 of 70 |
-| Obico, Dec 2025 | Obico's YOLOv2 Spaghetti Detective (for comparison) | 193 MB | 360 ms | 3 of 20 | 0 of 70 |
+I replayed 4,691 saved frames from 268 prints on 52 test hubs. A catch needs an alert on a frame showing a verified failure. A good print counts once if it triggered any alert. In **Progress**, both lines start on Legacy. Light changed in 3.1 and Standard in 3.2. I drew Obico 2023 and 2025 as horizontal lines so you can see where Light and Standard overtook each one. **Bars** shows each model separately. **Latency** uses a logarithmic scale to fit them all.
 
-These numbers come from 1,534 curated frames across 30 PrintGuard hubs that none of the models had seen during training, using PrintGuard's default alert rule (0.75 for 3 frames in a row). Because Obico's outputs aren't calibrated probabilities, its threshold was tuned on a separate validation set to match precision. Latency was measured on a single M1 Max CPU thread using ONNX Runtime 1.32, so expect higher milliseconds on a Pi and lower numbers with a GPU or NPU. For the full breakdown of how Standard and Light were curated, trained, distilled and benchmarked, see [this blog post](https://oliverbravery.uk/blog/rebuilding-printguards-brain).
+| Model | ONNX size | Mean per frame | Caught out of 47 failures | Flagged out of 221 good prints |
+|---|---:|---:|---:|---:|
+| Legacy | 4.8 MiB | 8.4 ms | 0 | 4 |
+| Light 3.0 | 9.5 MiB | 14.4 ms | 13 | 17 |
+| Light 3.1 and 3.2 | 9.5 MiB | 13.7 ms | 17 | 13 |
+| Standard 3.0 and 3.1 | 12.9 MiB | 30.3 ms | 18 | 25 |
+| Standard 3.2 | 49.1 MiB | 26.1 ms | 26 | 7 |
+| Obico 2023 | 193 MiB | 375.9 ms | 13 | 2 |
+| Obico 2025 | 193 MiB | 377.4 ms | 7 | 0 |
 
-Each model is better at some failures than others. This is the share of each kind of failure's frames it flags at 0.75:
+I timed each model on one M1 Max CPU thread with ONNX Runtime. I included preprocessing after decoding and, for Obico, box filtering. I timed all 4,691 frames for PrintGuard and the middle frame of each of the 268 prints for Obico. The accuracy figures use all the frames for both. Standard 3.2 skips work on quiet frames and does more when it suspects a failure. Its 95th percentile was 61.4 ms and its slowest frame took 95.5 ms. The other PrintGuard models need three consecutive scores of at least 0.75. I used separate validation thresholds for Obico. Saved frames can be far apart, so these figures don't measure live alert times or the [10 second window](monitoring.md#the-10-second-alert-window-beta).
 
-| Model | Spaghetti (84 frames) | First layer (18 frames) | Detachment (8 frames) |
-|---|---|---|---|
-| **Standard** | 73% | 50% | 38% |
-| **Light** | 74% | 17% | 62% |
-| **Legacy** | 12% | 0% | 0% |
-| Obico, Dec 2025 | 23% | 0% | 0% |
+| Model | Spaghetti frames flagged (287) | First-layer frames flagged (68) | Detachment frames flagged (21) |
+|---|---:|---:|---:|
+| Standard 3.2 | 68% | 19% | 57% |
+| Standard 3.1 | 62% | 31% | 29% |
+| Light 3.2 | 49% | 10% | 38% |
+| Legacy | 4% | 0% | 0% |
 
-First-layer and detachment frames each come from 5 prints, so treat those columns as a rough guide. None of the models flag blobs yet.
+These percentages count frames over the threshold before confirmation. A skipped frame scores zero. For example, the new Standard flagged fewer first-layer frames but caught 3 of 12 first-layer prints, up from 2. It caught 4 of 8 detachments, up from 0. The samples are small. The labels tell me which faults were visible. The detector itself returns a risk score.
 
-![Detection in Settings, with the three models charted against Obico's](assets/settings-detection.png)
+![Model progression and benchmarks in Detection settings](assets/settings-detection.png)
 
-All three models output a calibrated probability from 0 to 1 with 0.5 as the boundary, so your existing monitor thresholds behave consistently whichever one you pick. Switching models finishes any frames already in flight, loads the new weights and re-runs the startup benchmark. **Standard** scores each frame more accurately at about 2.5x the cost, so switch to it if your **Capacity** readout has room to spare.
+Standard uses MobileNetV4 to decide when to run a TinyViT detector. A second TinyViT checks the whole view before an alert. Light uses MobileNetV4 alone. Legacy uses ShuffleNetV2. Switching models finishes frames in flight, loads the new weights and benchmarks the main detector again. Check **Latency** while printing to see the cost of all the stages your cameras actually use.
 
 The **Standard** and **Light** weights are dual-licensed under `AGPL-3.0-only` and a commercial licence (see [models/LICENSE.md](../models/LICENSE.md)), with an exception allowing self-hosted PrintGuard to bundle and run them under `GPL-2.0-only`. **Legacy** remains under PrintGuard's root `GPL-2.0-only` licence ([LICENSE.md](../LICENSE.md)).
 
