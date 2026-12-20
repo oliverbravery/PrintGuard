@@ -94,10 +94,28 @@ test("picking a detection model in Settings sends it and marks it in use", async
   await light.click();
   await expect.poll(() => commands.filter((c) => c.cmd === "settings.update").map((c) => c.patch)).toEqual([{ model: "light" }]);
   await expect(light).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("group", { name: "Failed prints caught against latency for each model" })).toBeVisible();
-  await expect(page.getByRole("group", { name: "Detection model" }).getByRole("button", { name: /^Standard/ })).toContainText("First layer50%");
-  await page.getByRole("button", { name: "First layer flagged" }).click();
-  await expect(page.getByRole("group", { name: "First layer flagged against latency for each model" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Detection model" }).getByRole("button", { name: /^Standard/ })).toContainText("First layer19%");
+});
+
+test("the model chart compares the same prints across releases, bars and latency", async ({ page }) => {
+  await dashboard(page, { engine: engine() }, "/settings/detection");
+  const history = page.getByRole("table", { name: "Failed prints caught by release" });
+  await expect(history.getByRole("columnheader")).toHaveText(["Model", "Legacy", "v3.0", "v3.1", "v3.2"]);
+  await expect(history.getByRole("row", { name: /Standard/ }).getByRole("cell")).toHaveText(["0", "18", "18", "26"]);
+  await expect(history.getByRole("row", { name: /Light/ }).getByRole("cell")).toHaveText(["0", "13", "17", "17"]);
+
+  const metric = page.getByRole("combobox", { name: "Comparison metric" });
+  await metric.selectOption({ label: "False alarms" });
+  await page.getByRole("radio", { name: "Bars" }).check();
+  const bars = page.getByRole("table", { name: "False alarms by model" });
+  await expect(bars.getByRole("row", { name: /^Standard 7 of 221/ })).toBeVisible();
+  await expect(bars.getByRole("row", { name: /^Obico 2025 0 of 221/ })).toBeVisible();
+
+  await metric.selectOption({ label: "First layer flagged" });
+  await page.getByRole("radio", { name: "Latency" }).check();
+  await expect(page.getByRole("group", { name: "First layer flagged against latency" })).toBeVisible();
+  await page.getByText("All benchmarks", { exact: true }).click();
+  await expect(page.getByRole("table", { name: "All benchmarks" }).getByRole("row", { name: /^Standard 49.1/ })).toContainText("26.1 ms");
 });
 
 test("the alert window beta is off until switched on in Settings, and the consecutive slider says it isn't used while it's on", async ({ page }) => {
