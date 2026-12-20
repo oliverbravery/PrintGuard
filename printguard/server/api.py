@@ -128,6 +128,7 @@ class MonitorFields(_FiniteNumbers):
     enabled: bool | None = None
     threshold: float | None = None
     consecutive: int | None = None
+    standard_vote: bool | None = None
     notify: bool | None = None
     on_defect: Literal["none", "pause", "cancel"] | None = None
     cooldown_s: int | None = None
@@ -165,6 +166,7 @@ class SettingsPatch(_FiniteNumbers):
     notifiers: dict[str, FiniteObject] | None = None
     mqtt: FiniteObject | None = None
     model: Literal["legacy", "light", "standard"] | None = None
+    alert_window: bool | None = None
     inference_runtime: Literal["auto", "litert", "onnx"] | None = None
     preheat: list[FiniteObject] | None = None
     fault_grace_s: float | None = None
@@ -271,6 +273,7 @@ class MonitorOut(_ReadModel):
     override: bool | None = None
     threshold: float | None = None
     consecutive: int | None = None
+    standard_vote: bool | None = None
     notify: bool | None = None
     on_defect: Literal["none", "pause", "cancel"] | None = None
     cooldown_s: int | None = None

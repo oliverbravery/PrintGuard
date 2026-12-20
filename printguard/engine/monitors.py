@@ -21,6 +21,7 @@ MONITOR_DEFAULTS: dict[str, Any] = {
     "override": None,
     "threshold": 0.75,
     "consecutive": 3,
+    "standard_vote": True,
     "notify": False,
     "on_defect": "none",
     "cooldown_s": 60,
@@ -120,10 +121,12 @@ def sanitise_monitor(monitor_id: str, patch: dict[str, Any], base: dict[str, Any
     if unknown:
         raise ValueError(f"a monitor has no {unknown[0]} setting")
     record = {**(base or MONITOR_DEFAULTS), **patch, "id": monitor_id}
+    if "consecutive" in patch and "standard_vote" not in patch:
+        record["standard_vote"] = False
     for key in ("name", "camera_id", "printer_id"):
         if not isinstance(record[key], str):
             raise ValueError(f"a monitor's {key} is text")
-    for key in ("enabled", "notify", "pause_on_camera_loss"):
+    for key in ("enabled", "notify", "pause_on_camera_loss", "standard_vote"):
         if not isinstance(record[key], bool):
             raise ValueError(f"a monitor's {key} is true or false")
     if record["override"] is not None and not isinstance(record["override"], bool):

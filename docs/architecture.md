@@ -87,6 +87,8 @@ All routes enforce [host and origin checking](deployment.md#host-and-origin-chec
 | `files` | `FileStore` implementation |
 | `configure(settings)` | Loads `settings.model` on LiteRT, ONNX Runtime or whichever benchmarks faster, measuring worker concurrency. Previous runtimes close cleanly once in-flight frames (including `/classify`) finish |
 | `take_notices()` | Drains `Notice` events raised by background hub threads (e.g. skipped GPU accelerator, unavailable/recovered live view). Polled by the engine ticker as `warning` events and read at boot into `startup_warnings` |
+| `screen(rgb)` | Checks whether Standard should score this view with the main detector |
+| `confirm(rgb)` | Tests the whole prepared view for a possible Standard alert |
 | `infer(rgb)` | Runs `vision.preprocess`, executes the active runtime, and returns `vision.classify` |
 | `discover_cameras()` | Enumerates V4L2/AVFoundation/DirectShow devices plus pushed MediaMTX paths |
 | `open_camera(id, source)` | Returns a `FrameSource` once a first frame arrives (up to `OPEN_WAIT_S` = 25 s). RTSP/RTMP/WHEP pull through MediaMTX; HTTP MJPEG and local devices open via PyAV; `path` reads MediaMTX directly; `bambu` reads A1/P1 port-6000 streams. Unplayable non-video returns `no decoder for this stream`, MediaMTX rejections return `PrintGuard can't use that address`, and errors scrub credentials |
@@ -201,7 +203,8 @@ Cameras and printers are independent registries; monitors bind one camera and an
 |---|---|---|
 | `enabled` | `true` | Auto-detect with a printer, or whether it watches without one |
 | `override` | `null` | `true` or `false` while started or stopped by hand, with a printer only |
-| `threshold` | `0.75` | `0.05` to `0.95` |
+| `threshold` | `0.85` for Standard, otherwise `0.75` | `0.05` to `0.95` |
+| `standard_vote` | `true` for new monitors unless given a consecutive count | Boolean, only used by Standard |
 | `consecutive` | `3` | `1` to `30` |
 | `cooldown_s` | `60` | `0` to `600` |
 | `on_defect` | `"none"` | `"none"`, `"pause"`, `"cancel"` |
@@ -263,11 +266,13 @@ sequenceDiagram
 
     S->>P: grab the camera's freshest frame
     S->>V: transform (rotate, crop, adjust)
-    S->>P: infer()
-    P-->>S: classification result
-    S->>E: _on_result(camera, frame, result)
+    S->>E: _infer_camera(camera, rgb)
+    E->>P: Score the view, screening and confirming for Standard
+    P-->>E: classification and any confirmation
+    E-->>S: result, confirmed
+    S->>E: _on_result(camera, frame, result, confirmed)
     E-->>E: defect_score, record in history, emit result (up to 5 Hz)
-    E->>W: on_score(monitor, frame, score), answering the streak and whether it fired
+    E->>W: on_score(monitor, frame, score, confirmed), answering the streak and whether it fired
     alt sustained defect under the selected rule, outside the cooldown
         W-->>W: start the cooldown
         W->>I: pause / cancel the linked printer (retried on failure)
@@ -299,7 +304,9 @@ Standard and Light end with a temperature-scaled sigmoid so their output is dire
 
 `_on_result` fans out each inference to all watching monitors on that camera, recording into in-memory [`engine/history.py`](../printguard/engine/history.py) (1,440 one-minute rollup buckets = 24 hours of watching, plus the latest 50 alerts). Alert snapshots persist on disk via [Print reviews](#print-reviews).
 
-The default rule counts consecutive detections. Only the [alert window beta](monitoring.md#the-10-second-alert-window-beta) keeps a rolling 10 seconds of flags per monitor. Switching rules or changing the threshold, model, camera or printer clears the count.
+On a new install, Standard screens each view with MobileNetV4 unless a monitor on that camera had a hit in the last two observations. A skipped view scores zero. The main TinyViT scores the remaining views and the highest score wins. The watchdog keeps two flags per monitor. It needs a full three observations, with the latest and one previous score at or above the threshold. A second TinyViT checks the whole transformed frame, resized directly to 224 × 224. A score below 0.75 vetoes an alert without consuming the cooldown or losing earlier evidence. Monitors on one camera share inference, including the final check. The startup benchmark times the main detector. Live latency includes all stages.
+
+Saved consecutive counts keep the streak rule, as do Light and Legacy. The [alert window beta](monitoring.md#the-10-second-alert-window-beta) replaces either rule with 10 seconds of flags per monitor. Standard still needs whole-view confirmation. Changing the rule, threshold, model, camera view or linked printer clears the history used for alerts. Single-image classification runs only the main detector.
 
 The dashboard sends `monitor.verification` with `id`, `verifier`, `context_plugin` (empty strings turn them off) and independent `verify` and `identify` switches. Neither ordinary monitor patches nor plugin commands can select a worker. Removing or replacing the selected plugin from another source, or changing the monitor's camera or printer, clears the selection. The last verdict is transient. An optional suspected cause and its fixed description stay with the saved alert frame.
 
@@ -316,17 +323,17 @@ Disk writes always run *after* print protection: inference and watchdog alerts h
 | Kind | Limit | Selection rule |
 |---|---|---|
 | `alert` | Last 40 | Alert trigger frames (also shown in risk history). Dropping one drops its streak |
-| `streak` | 60 | The `consecutive - 1` frames behind the first alert of a streak, naming it in `alert`. Over the cap the oldest alert's whole streak goes |
+| `streak` | 60 | The flagged frames supporting an alert, including the earlier hit in a Standard vote over a gap, naming it in `alert`. Over the cap the oldest alert's whole streak goes |
 | `spike` | Top 5 | Frames at or over the threshold that fired nothing, at least 1 minute apart |
 | `near` | Top 5 | Highest sub-threshold scores at least 1 minute apart |
 | `spaced` | Up to 19 | Reservoir-style thinning (halves and doubles interval at 20) |
 | `added` | Up to 60 | Manually added from the print recording |
 
-`sample` holds frames over the threshold in memory as JPEGs, at most `consecutive - 1` per monitor. When `on_score` says a frame fired, the held frames are kept as `streak` and the alert frame's id is reserved before anything is awaited, since `keep_alert` runs in the already scheduled response. A held frame that falls out of the window, or whose streak breaks first, competes as a `spike`. A streak that has fired holds nothing more, so an alert-only monitor re-alerting on a lasting defect keeps only the alert frames. A spaced frame that turns out to be in a streak stays `spaced` and gains the `alert` link, and the frame that fires is never also kept as spaced.
+`sample` holds frames over the threshold in memory as JPEGs, at most two with the Standard vote or `consecutive - 1` otherwise. When `on_score` says a frame fired, the held frames are kept as `streak` and the alert frame's id is reserved before anything is awaited, since `keep_alert` runs in the already scheduled response. A held frame that falls out of the window, or whose streak breaks first, competes as a `spike`. A streak that has fired holds nothing more, so an alert-only monitor re-alerting on a lasting defect keeps only the alert frames. A spaced frame that turns out to be in a streak stays `spaced` and gains the `alert` link, and the frame that fires is never also kept as spaced.
 
 `spaced` and `near` wait until `Review.underway`, set once the printer reports printing past 0%, so heating and levelling (an empty bed) aren't kept. A monitor with no printer, or one whose printer hasn't answered, can't tell and starts at once.
 
-Every frame kept by `sample` or `keep_alert` carries its `Scoring`: `model`, `alert_window`, `runtime`, `tiled` (the camera has a crop), `streak`, the printer's `status` and `progress`, and the monitor's `threshold`, `consecutive`, `cooldown_s` and `on_defect` at that moment. Frames added from the recording have none of it, since the index holds only time and score. An alert whose action is `pause` follows `pause` from `sent` to `held` once `settle` sees the printer paused, then `resumed` once it prints or prepares again, so a poll landing before the pause takes effect never reads as a resume. `settle` also records `Review.outcome` from the printer's `device_state.outcome` on the read that ends the print.
+Every frame kept by `sample` or `keep_alert` carries its `Scoring`: `model`, `alert_window`, `standard_vote`, `runtime`, `tiled` (the camera has a crop), `streak`, the printer's `status` and `progress`, and the monitor's `threshold`, `consecutive`, `cooldown_s` and `on_defect` at that moment. Frames added from the recording have none of it, since the index holds only time and score. An alert whose action is `pause` follows `pause` from `sent` to `held` once `settle` sees the printer paused, then `resumed` once it prints or prepares again, so a poll landing before the pause takes effect never reads as a resume. `settle` also records `Review.outcome` from the printer's `device_state.outcome` on the read that ends the print.
 
 Storage caps at 20 prints or 200 MB across monitors (pruning oldest finished prints first, excluding `queued` prints; empty prints end `dismissed` and prune first).
 

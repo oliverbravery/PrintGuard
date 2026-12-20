@@ -20,7 +20,7 @@ PrintGuard keeps a handful of frames locally on your hub from each print. Once a
 | Frame type | Kept per print |
 |---|---|
 | Frames that triggered a defect alert | Up to the last 40 |
-| The frames in a row that built up to an alert | All of them for the first alert of each streak, up to 60, dropping the oldest alert's first |
+| The flagged frames that built up to an alert, including a hit before a one-frame gap with Standard | All of them for the first alert of each streak, up to 60, dropping the oldest alert's first |
 | Spikes, the highest-scoring frames at or over the alert threshold that didn't trigger an alert (at least a minute apart) | Up to 5 |
 | Near misses, the highest-scoring frames that stayed below the alert threshold (at least a minute apart) | Up to 5 |
 | Regular frames spread evenly across the print | Up to 19, starting at one per minute |
@@ -59,7 +59,7 @@ When you press **Send**, PrintGuard uploads:
 - With the first frame, the print's score trace described under [What's kept on your hub](#whats-kept-on-your-hub), plus the alert settings and model and the IDs of the alert frames you sent. A long print's trace uses wider buckets to stay under 32 KB.
 - Each frame's risk score, timestamp and kind (alert, built up to an alert, spike, near miss, regular, or added from the recording).
 - The detection model and runtime that scored each frame, how many frames in a row had scored at or over the threshold, the printer's status and progress at the time, and whether the camera has a crop (so the frame was scored square by square).
-- The monitor's alert threshold, frames in a row, cooldown and defect action when each frame was scored, and whether the 10 second alert window was on. Frames added from the recording only have a score and timestamp, so they go with the monitor's settings at the time of sending and without the rest of the line above.
+- The monitor's alert threshold, frames in a row, cooldown and defect action when each frame was scored, and whether Standard used Two out of three or the 10 second alert window was on. Frames added from the recording only have a score and timestamp, so they go with the monitor's settings at the time of sending and without the rest of the line above.
 - For an alert, what PrintGuard did to the printer and, after a pause, whether the print was resumed. Frames that built up to an alert carry that alert's ID.
 - How the print ended (finished, cancelled or an error), where the printer says. [Printers](printers.md#how-a-print-ended) lists what each one can tell.
 - A random ID for the print and for each frame.

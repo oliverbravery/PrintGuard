@@ -82,6 +82,7 @@ class Watchdog:
 
     def __init__(self, engine: "Engine") -> None:
         self._engine = engine
+        self._recent: dict[str, deque[bool]] = {}
         self._streaks: dict[str, int] = {}
         self._windows: dict[str, deque[tuple[float, bool]]] = {}
         self.responding: set[str] = set()
@@ -271,6 +272,7 @@ class Watchdog:
 
     def drop_streak(self, monitor_id: str) -> None:
         """Forgets the defect frames a monitor has counted towards an alert."""
+        self._recent.pop(monitor_id, None)
         self._streaks.pop(monitor_id, None)
         self._windows.pop(monitor_id, None)
 
@@ -560,13 +562,21 @@ class Watchdog:
             window.popleft()
         return over and len(window) >= ALERT_WINDOW_MIN_FRAMES and 2 * sum(flagged for _, flagged in window) >= len(window)
 
-    async def on_score(self, monitor: dict[str, Any], frame: Frame, score: float) -> tuple[int, bool]:
+    def supported(self, mid: str, *, complete: bool = False) -> bool:
+        """Checks for a hit in the previous two frames, requiring both observations for a vote."""
+        recent = self._recent.get(mid, ())
+        return (not complete or len(recent) == 2) and any(recent)
+
+    def uses_vote(self, monitor: dict[str, Any]) -> bool:
+        """Whether this monitor uses the two-of-three rule in place of a streak."""
+        settings = self._engine.settings
+        return settings["model"] == "standard" and monitor["standard_vote"] and not settings["alert_window"]
+
+    async def on_score(self, monitor: dict[str, Any], frame: Frame, score: float, confirmed: bool) -> tuple[int, bool]:
         """Advances the defect streak for a monitor and triggers responses.
 
-        A defect is sustained once the monitor's consecutive frames in a row
-        score at or over its threshold or, with the ``alert_window`` beta on,
-        once half or more of the frames scored in the last ALERT_WINDOW_S did,
-        counting at least ALERT_WINDOW_MIN_FRAMES. Only a flagged frame can fire.
+        Apply one rule per monitor. Standard's second view can veto a response
+        without losing the score as evidence for later frames or starting a cooldown.
 
         A response still in flight is the only one a monitor has, so a defect
         frame that arrives before the printer has answered sends no second
@@ -577,6 +587,7 @@ class Watchdog:
             monitor: The monitor record the score belongs to.
             frame: The frame that produced the score, used for snapshots.
             score: Defect score in [0, 1].
+            confirmed: Whether the whole view allows a response.
 
         Returns:
             The monitor's defect streak with this frame counted, 0 for one under
@@ -588,8 +599,15 @@ class Watchdog:
         streak = self._streaks[mid] = self._streaks.get(mid, 0) + 1 if over else 0
         if not over:
             monitor["alert"] = None
-        sustained = self._window_triggered(mid, now, over) if self._engine.settings["alert_window"] else streak >= monitor["consecutive"]
-        if not sustained or mid in self.responding or now < self._cooldown_until.get(mid, 0.0):
+        if self._engine.settings["alert_window"]:
+            sustained = self._window_triggered(mid, now, over)
+        elif self.uses_vote(monitor):
+            sustained = over and self.supported(mid, complete=True)
+        else:
+            sustained = streak >= monitor["consecutive"]
+        if self._engine.settings["model"] == "standard":
+            self._recent.setdefault(mid, deque(maxlen=2)).append(over)
+        if not sustained or not confirmed or mid in self.responding or now < self._cooldown_until.get(mid, 0.0):
             return streak, False
         self._cooldown_until[mid] = now + monitor["cooldown_s"]
         self.responding.add(mid)
