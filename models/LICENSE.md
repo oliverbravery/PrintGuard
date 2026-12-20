@@ -43,4 +43,4 @@ To request a commercial licence, contact Oliver Bravery at `dev@oliverbravery.uk
 
 ## Upstream notices
 
-The `Standard` and `Light` weights are fine-tuned from Apache-2.0 ImageNet-1k pretrained weights published in `timm` (`convnext_atto.d2_in1k` and `mobilenetv4_conv_small.e3600_r256_in1k`). See [../THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#detection-model-weights) for full third-party notices and the Apache-2.0 licence text.
+The `Standard` and `Light` weights are fine-tuned from Apache-2.0 weights published in `timm` (`tiny_vit_5m_224.dist_in22k_ft_in1k` and `mobilenetv4_conv_small.e3600_r256_in1k`). See [../THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#detection-model-weights) for full third-party notices and the Apache-2.0 licence text.

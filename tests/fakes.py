@@ -211,7 +211,7 @@ class FakePlatform:
         self.devices: list[dict[str, Any]] = []
         self.state: dict[str, Any] = {}
         self.inference_runtime = "onnx"
-        self.model = "light"
+        self.model = "standard"
         self.files = FakeFileStore()
         self.notices: list[Notice] = []
 
@@ -223,6 +223,14 @@ class FakePlatform:
     def take_notices(self) -> list[Notice]:
         notices, self.notices = self.notices, []
         return notices
+
+    async def screen(self, rgb: np.ndarray) -> bool:
+        """Checks whether the frame needs Standard’s main detector."""
+        return True
+
+    async def confirm(self, rgb: np.ndarray) -> bool:
+        """Confirms a possible Standard alert against the whole view."""
+        return True
 
     async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
         self.inference_started.set()

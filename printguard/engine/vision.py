@@ -68,7 +68,7 @@ def assets_from_dicts(meta: dict[str, Any], protos: dict[str, list[float]] | Non
     )
 
 
-def preprocess(rgb: np.ndarray, assets: Assets) -> np.ndarray:
+def preprocess(rgb: np.ndarray, assets: Assets, *, whole: bool = False) -> np.ndarray:
     """Converts an RGB frame into the model's normalised NCHW input tensor.
 
     Follows the torchvision eval transforms each model was trained with:
@@ -84,16 +84,20 @@ def preprocess(rgb: np.ndarray, assets: Assets) -> np.ndarray:
     Args:
         rgb: HxWx3 uint8 frame in RGB channel order.
         assets: The model's input size and normalisation constants.
+        whole: Resize the entire frame to the input square for Standard verification.
 
     Returns:
         Float32 tensor of shape (1, 3, size, size).
     """
     image = Image.fromarray(rgb)
-    short = min(image.size)
-    width, height = (min(side, short * LONGEST_RATIO) for side in image.size)
-    left, top = (image.width - width) // 2, (image.height - height) // 2
-    resized = tuple(assets.resize_shortest if side == short else int(assets.resize_shortest * side / short) for side in (width, height))
-    image = image.resize(resized, Image.Resampling.BILINEAR, box=(left, top, left + width, top + height))
+    if whole:
+        image = image.resize((assets.size, assets.size), Image.Resampling.BILINEAR)
+    else:
+        short = min(image.size)
+        width, height = (min(side, short * LONGEST_RATIO) for side in image.size)
+        left, top = (image.width - width) // 2, (image.height - height) // 2
+        resized = tuple(assets.resize_shortest if side == short else int(assets.resize_shortest * side / short) for side in (width, height))
+        image = image.resize(resized, Image.Resampling.BILINEAR, box=(left, top, left + width, top + height))
     if assets.grey:
         image = image.convert("L")
     left, top = (int(round((side - assets.size) / 2.0)) for side in image.size)

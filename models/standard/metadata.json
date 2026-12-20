@@ -1,11 +1,11 @@
 {
   "name": "Standard",
-  "architecture": "ConvNeXt-Atto (convnext_atto.d2_in1k), distilled weight soup",
+  "architecture": "TinyViT-5M with MobileNetV4-Conv-Small screen and whole-frame TinyViT-5M verification",
   "source": "https://github.com/oliverbravery/Edge-FDM-Fault-Detection",
   "license": "AGPL-3.0-only OR LicenseRef-PrintGuard-Commercial",
-  "run_id": "S1b_convnext_atto_kd_soup_d1d3",
+  "run_id": "P10_pair",
   "calibration": {
-    "temperature": 1.074974
+    "temperature": 1.289727
   },
   "output": "probability",
   "input": {
@@ -32,5 +32,16 @@
       0.224,
       0.225
     ]
+  },
+  "screen": {
+    "run_id": "P9_light_onset0_s137",
+    "resize_shortest_edge_px": 293,
+    "center_crop_px": 256,
+    "margin": -0.9619061088562012
+  },
+  "verify": {
+    "run_id": "P9_tinyvit5_types_s137",
+    "framing": "whole",
+    "threshold": 0.75
   }
 }

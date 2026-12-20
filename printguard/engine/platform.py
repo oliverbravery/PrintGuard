@@ -274,6 +274,14 @@ class Platform(Protocol):
         """
         ...
 
+    async def screen(self, rgb: np.ndarray) -> bool:
+        """Checks whether the frame needs Standard’s main detector."""
+        ...
+
+    async def confirm(self, rgb: np.ndarray) -> bool:
+        """Confirms a possible Standard alert against the whole view."""
+        ...
+
     async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
         """Runs the model on an RGB frame and returns a classify() result."""
         ...
