@@ -115,6 +115,7 @@ export interface Monitor {
   override: boolean | null;
   threshold: number;
   consecutive: number;
+  standard_vote?: boolean;
   notify: boolean;
   on_defect: "none" | "pause" | "cancel";
   cooldown_s: number;
@@ -157,6 +158,7 @@ export interface ReviewFrame extends Omit<Snapshot, "action"> {
   label?: "good" | "failure";
   alert?: string;
   alert_window?: boolean;
+  standard_vote?: boolean;
   streak?: number;
   consecutive?: number;
   size: number;

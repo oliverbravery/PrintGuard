@@ -118,7 +118,24 @@ test("the model chart compares the same prints across releases, bars and latency
   await expect(page.getByRole("table", { name: "All benchmarks" }).getByRole("row", { name: /^Standard 49.1/ })).toContainText("26.1 ms");
 });
 
-test("the alert window beta is off until switched on in Settings, and the consecutive slider says it isn't used while it's on", async ({ page }) => {
+test("Standard can use two out of three or the monitor's saved consecutive count", async ({ page }) => {
+  const state = engine({ settings: { ...engine().settings, model: "standard" }, monitors: [monitor({ standard_vote: true, threshold: 0.85 })] });
+  const { commands } = await hub(page, () => {}, state, "/monitors/m1");
+  await page.getByRole("tab", { name: "Tune" }).click();
+  const vote = page.getByRole("switch", { name: "Two out of three" });
+  await expect(vote).toBeChecked();
+  await expect(page.getByText("Consecutive detections to alert")).toHaveCount(0);
+  await vote.click();
+  await expect(page.getByText("Consecutive detections to alert")).toBeVisible();
+  await expect.poll(() => commands.filter((c) => c.cmd === "monitor.update").map((c) => c.patch)).toEqual([{ standard_vote: false }]);
+  const recommended = page.getByRole("button", { name: "Use 0.85 and two out of three" });
+  await recommended.click();
+  await expect.poll(() => commands.filter((c) => c.cmd === "monitor.update").at(-1)?.patch).toEqual({ threshold: 0.85, standard_vote: true });
+  await expect(vote).toBeChecked();
+  await expect(recommended).toHaveCount(0);
+});
+
+test("the alert window beta is off until switched on in Settings, and it replaces the monitor rule while on", async ({ page }) => {
   const { commands } = await hub(page, () => {}, engine(), "/settings/detection");
   const toggle = page.getByRole("switch", { name: "Alert on a 10 second window (beta)" });
   await expect(toggle).toHaveAttribute("aria-checked", "false");
@@ -127,7 +144,9 @@ test("the alert window beta is off until switched on in Settings, and the consec
 
   await dashboard(page, { engine: engine({ settings: { ...engine().settings, alert_window: true } }) }, "/monitors/m1");
   await page.getByRole("tab", { name: "Tune" }).click();
-  await expect(page.getByText("Not used while the 10 second alert window beta is on in Settings, Detection.")).toBeVisible();
+  await expect(page.getByText(/The 10 second window replaces the frame count/)).toBeVisible();
+  await expect(page.getByRole("slider", { name: "Consecutive detections to alert" })).toHaveCount(0);
+  await expect(page.getByRole("switch", { name: "Two out of three" })).toHaveCount(0);
 });
 
 test("a rename still waiting to send is dropped when its monitor or camera is deleted", async ({ page }) => {
@@ -2098,11 +2117,17 @@ test("what's new shows every release a hub missed once, newest first, before the
   await expect(page.getByRole("dialog", { name: "Update available" })).toBeVisible();
 });
 
-test("the 3.2.0 highlights link to the plugin catalogue", async ({ page }) => {
+test("the 3.2.0 highlights recommend Standard before the window beta and plugin catalogue", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("pg.intro.seen", "1"));
   await dashboard(page, { phase: "booting", engine: null });
-  await emit(page, { event: "state", ...engine({ version: "3.2.0", settings: { ...engine().settings, whats_new_seen: "3.1.1" } }) });
+  await emit(page, { event: "state", ...engine({ version: "3.2.0", settings: { ...engine().settings, model: "light", whats_new_seen: "3.1.1" } }) });
   const dialog = page.getByRole("dialog", { name: "What's new" });
+  await expect(dialog.getByRole("heading", { name: "Standard is now the default" })).toBeVisible();
+  expect((await lastSent(page, "settings.update"))?.patch).toEqual({ whats_new_seen: "3.2.0" });
+  await dialog.getByRole("button", { name: "Switch to the new Standard" }).click();
+  await expect(dialog.getByRole("button", { name: "Using the new Standard" })).toBeDisabled();
+  await expect.poll(async () => (await lastSent(page, "settings.update"))?.patch).toEqual({ model: "standard" });
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
   await expect(dialog.getByRole("switch", { name: /10 second window/ })).not.toBeChecked();
   await dialog.getByRole("button", { name: "Next", exact: true }).click();
   await dialog.getByText("Browse plugins").click();

@@ -148,6 +148,8 @@ function ControlPane({ monitor }: { monitor: Monitor }) {
 function TunePane({ monitor }: { monitor: Monitor }) {
   const updateMonitor = useStore((s) => s.updateMonitor);
   const alertWindow = useStore((s) => Boolean(s.engine?.settings.alert_window));
+  const standard = useStore((s) => s.engine?.settings.model === "standard");
+  const vote = standard && !alertWindow && Boolean(monitor.standard_vote);
   return (
     <>
       <Block>
@@ -161,22 +163,40 @@ function TunePane({ monitor }: { monitor: Monitor }) {
           onChange={(v) => updateMonitor(monitor.id, { threshold: v })}
         />
       </Block>
-      <Block>
-        <Slider
-          label="Consecutive detections to alert"
-          value={monitor.consecutive}
-          min={1}
-          max={30}
-          step={1}
-          format={String}
-          hint={
-            alertWindow
-              ? "Not used while the 10 second alert window beta is on in Settings, Detection."
-              : "How many flagged frames in a row it takes before PrintGuard acts. Raise it to ignore brief blips, or lower it to react faster."
-          }
-          onChange={(v) => updateMonitor(monitor.id, { consecutive: v })}
-        />
-      </Block>
+      {standard && !alertWindow && (
+        <Block>
+          <Toggle
+            label="Two out of three"
+            on={vote}
+            hint="Recommended for Standard at 0.85. The latest frame and one of the previous two must be flagged. Standard then checks the whole view."
+            onChange={(v) => updateMonitor(monitor.id, { standard_vote: v })}
+          />
+          {(!vote || monitor.threshold !== 0.85) && (
+            <button type="button" className="btn-inline mt-2" onClick={() => updateMonitor(monitor.id, { threshold: 0.85, standard_vote: true })}>
+              Use 0.85 and two out of three
+            </button>
+          )}
+        </Block>
+      )}
+      {alertWindow && (
+        <p className="border-b border-line-0 px-4 py-3 text-sm text-text-2">
+          The 10 second window replaces the frame count. Turn it off in Settings, Detection to change the rule here.
+        </p>
+      )}
+      {!alertWindow && !vote && (
+        <Block>
+          <Slider
+            label="Consecutive detections to alert"
+            value={monitor.consecutive}
+            min={1}
+            max={30}
+            step={1}
+            format={String}
+            hint="How many flagged frames in a row it takes before PrintGuard acts. Raise it to ignore brief blips, or lower it to react faster."
+            onChange={(v) => updateMonitor(monitor.id, { consecutive: v })}
+          />
+        </Block>
+      )}
       <Block>
         <Segmented label="On sustained defect" options={RESPONSES} value={monitor.on_defect} onChange={(v) => updateMonitor(monitor.id, { on_defect: v })} />
       </Block>

@@ -54,6 +54,7 @@ function verdict(frame: ReviewFrame, failure: boolean): string {
 function pickedAs(frame: ReviewFrame, frames: ReviewFrame[]): string | null {
   if (frame.kind === "streak") {
     if (frame.alert_window) return "10 second window";
+    if (frame.standard_vote) return "Two out of three";
     const lastBeforeAlert = Math.max(...frames.filter((member) => member.alert === frame.alert).map((member) => member.streak!));
     return `${frame.consecutive! - 1 - lastBeforeAlert + frame.streak!} of ${frame.consecutive}`;
   }
