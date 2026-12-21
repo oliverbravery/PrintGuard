@@ -7,7 +7,7 @@
 Every object is downloaded, decoded with Pillow and written back out as a fresh
 JPEG, so nothing a stranger uploaded is ever opened by anything else. The clean
 copy lands in ``<out>/<hub>/<print>/<frame>.jpg`` beside a row in
-``<out>/frames.jsonl`` carrying its labels, and the object is then deleted from
+``<out>/frames.jsonl`` carrying its labels (bed.jsonl for bed photos), and the object is then deleted from
 the bucket. Grouping by hub and print is what lets a train and test split keep
 a whole print on one side.
 
@@ -246,7 +246,7 @@ def pull(client: Any, out: Path) -> tuple[int, int]:
     """
     kept = discarded = 0
     out.mkdir(parents=True, exist_ok=True)
-    with (out / "frames.jsonl").open("a") as rows:
+    with (out / "frames.jsonl").open("a") as frames:
         for key in list(inbox(client)):
             try:
                 stored = client.get_object(Bucket=BUCKET, Key=key)
@@ -280,11 +280,18 @@ def pull(client: Any, out: Path) -> tuple[int, int]:
                     "context": context_rows or None,
                     "trace": str(trace_path.relative_to(out)) if trace is not None else None,
                 }
-                rows.write(json.dumps({field: value for field, value in row.items() if value is not None}) + "\n")
-                rows.flush()
+                line = json.dumps({field: value for field, value in row.items() if value is not None}) + "\n"
+                if meta.get("kind") == "bed":
+                    with (out / "bed.jsonl").open("a") as beds:
+                        beds.write(line)
+                else:
+                    frames.write(line)
+                    frames.flush()
                 kept += 1
             client.delete_object(Bucket=BUCKET, Key=key)
     _keep_latest_rows(out / "frames.jsonl")
+    if (out / "bed.jsonl").exists():
+        _keep_latest_rows(out / "bed.jsonl")
     return kept, discarded
 
 

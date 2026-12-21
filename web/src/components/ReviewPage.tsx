@@ -21,6 +21,7 @@ import {
 import { useLazySnapshot } from "../snapshot";
 import { useStore } from "../store";
 import type { ContextFrame, Monitor, ReviewFrame, ReviewSummary } from "../types";
+import { BedPhoto, type BedChoice } from "./BedPhoto";
 import { Dialog } from "./Dialog";
 import { DetailHead, ListHead, Page, Split } from "./Page";
 import { RecordingScrubber } from "./RecordingScrubber";
@@ -191,13 +192,15 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
     useShallow((s) => ({
       switchedOff: s.engine?.settings.feedback === "off",
       send: s.send,
-      submitting: s.isPending("review.send", review.id),
+      submitting: s.isPending("review.send", review.id) || s.isPending("review.bed", review.id),
       deleting: s.isPending("review.delete", review.id),
       fetchReview: s.fetchReview,
       detail: s.reviewData[review.id],
       reconnecting: s.reconnecting,
     })),
   );
+  const [choice, chooseBed] = useState<BedChoice>();
+  const bed = !switchedOff && choice?.id === detail?.bed?.id ? choice : undefined;
   const [flagged, setFlagged] = useState<Set<string>>(new Set());
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   const [ignoring, setIgnoring] = useState(false);
@@ -210,12 +213,20 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
 
   const loaded = detail?.frames;
   const frames = loaded ?? [];
-  const kept = frames.filter((frame) => !removed.has(frame.id));
+  const recordingBed = bed && detail?.bed?.capture_stage === "recording" ? detail.bed.ts : undefined;
+  const kept = frames.filter((frame) => !removed.has(frame.id) && frame.ts !== recordingBed);
   const removedTimes = frames.filter((frame) => removed.has(frame.id)).map((frame) => frame.ts);
-  const over = kept.length - FRAMES_PER_DAY;
+  if (detail?.bed) removedTimes.push(detail.bed.ts);
+  const count = kept.length + (bed ? 1 : 0);
+  const over = count - FRAMES_PER_DAY;
   const showsFailure = (frame: ReviewFrame) => (frame.kind === "added" && frame.label === "failure") !== flagged.has(frame.id);
   const list = `/monitors/${monitor.id}/review`;
   const scrubber = detail && detail.timeline.length > 1 && !switchedOff;
+
+  const clearAll = () => {
+    setRemoved(new Set(frames.map((frame) => frame.id)));
+    chooseBed(undefined);
+  };
 
   const submit = () =>
     send({
@@ -223,6 +234,7 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
       id: review.id,
       failures: kept.filter(showsFailure).map((frame) => frame.id),
       removed: [...removed],
+      ...(bed && { bed }),
     });
 
   const picked = (
@@ -230,18 +242,18 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
       <ListHead title="Frames to send">
         {loaded && (
           <span className={`mono text-sm font-semibold ${over > 0 ? "text-warn" : ""}`}>
-            {kept.length} of {FRAMES_PER_DAY}
+            {count} of {FRAMES_PER_DAY}
           </span>
         )}
-        {kept.length > 1 && (
-          <button className="btn-inline" onClick={() => setRemoved(new Set(frames.map((frame) => frame.id)))}>
+        {count > 1 && (
+          <button className="btn-inline" onClick={clearAll}>
             Clear all
           </button>
         )}
       </ListHead>
       {loaded && (
         <div aria-hidden className="h-1 bg-line-0">
-          <div className={`h-full ${over > 0 ? "bg-warn" : "bg-accent"}`} style={{ width: `${Math.min(100, (kept.length / FRAMES_PER_DAY) * 100)}%` }} />
+          <div className={`h-full ${over > 0 ? "bg-warn" : "bg-accent"}`} style={{ width: `${Math.min(100, (count / FRAMES_PER_DAY) * 100)}%` }} />
         </div>
       )}
       {loaded && over >= 0 && (
@@ -254,24 +266,27 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
           loading the frames
         </p>
       )}
-      {loaded && kept.length === 0 && <p className="px-4 py-6 text-sm text-text-2">No frames picked. Add some from the recording.</p>}
-      <ul className="relative grid min-h-0 flex-1 grid-cols-2 content-start overflow-y-auto xl:grid-cols-3">
-        {kept.map((frame, index) => (
-          <FrameCard
-            key={frame.id}
-            monitorId={monitor.id}
-            reviewId={review.id}
-            frame={frame}
-            context={contextSent(frame, removedTimes)}
-            position={`Frame ${index + 1} of ${kept.length}`}
-            pickedAs={pickedAs(frame, frames)}
-            failure={showsFailure(frame)}
-            onFlag={() => setFlagged((current) => flaggedWithItsStreak(current, frames, frame))}
-            onRemove={() => setRemoved((current) => toggled(current, frame.id))}
-            onEnlarge={() => setEnlarged(frame)}
-          />
-        ))}
-      </ul>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        {detail && !switchedOff && <BedPhoto review={detail} selected={bed} choose={chooseBed} />}
+        {loaded && count === 0 && !detail?.bed && <p className="px-4 py-6 text-sm text-text-2">No frames picked. Add some from the recording.</p>}
+        <ul className="relative grid grid-cols-2 xl:grid-cols-3">
+          {kept.map((frame, index) => (
+            <FrameCard
+              key={frame.id}
+              monitorId={monitor.id}
+              reviewId={review.id}
+              frame={frame}
+              context={contextSent(frame, removedTimes)}
+              position={`Frame ${index + 1} of ${kept.length}`}
+              pickedAs={pickedAs(frame, frames)}
+              failure={showsFailure(frame)}
+              onFlag={() => setFlagged((current) => flaggedWithItsStreak(current, frames, frame))}
+              onRemove={() => setRemoved((current) => toggled(current, frame.id))}
+              onEnlarge={() => setEnlarged(frame)}
+            />
+          ))}
+        </ul>
+      </div>
     </section>
   );
 
@@ -279,7 +294,15 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
     <section aria-label="Whole print recording" className="flex min-w-0 flex-col">
       <ListHead title="Whole print" />
       {scrubber ? (
-        <RecordingScrubber review={detail} full={over >= 0} onAdd={(index, label) => send({ cmd: "review.add", id: review.id, index, label })} />
+        <RecordingScrubber
+          review={detail}
+          full={over >= 0}
+          onAdd={(index, label) => send({ cmd: "review.add", id: review.id, index, label })}
+          onBed={(index) => {
+            send({ cmd: "review.bed", id: review.id, index });
+            setColumn("picked");
+          }}
+        />
       ) : (
         <p className="px-4 py-4 text-sm text-text-2">{switchedOff ? "The end-of-print review is switched off in Settings." : "This print has no recording to scrub."}</p>
       )}
@@ -287,7 +310,8 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
         <details className="text-sm text-text-2">
           <summary className="cursor-pointer py-1 hover:text-text-1 pointer-coarse:py-3">What's sent</summary>
           <p className="mt-1.5 leading-relaxed">
-            The frames shown here with the labels you gave them. With each frame goes its risk score, timestamp and why it
+            A bed photo only goes if you label it. It carries your label, when and how it was captured, the printer integration and model,
+            PrintGuard version and random hub, print and frame IDs. With each print frame goes its risk score, timestamp and why it
             was picked, the detection model and runtime that scored it, how many frames in a row were over the threshold,
             the printer's status and progress at the time and whether the camera was cropped. Each frame bar an alert's
             streak goes with up to two smaller frames from the recording about 15 and 60 seconds earlier, shown beside it,
@@ -331,7 +355,7 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
               label="Review sections"
               cells
               tabs={[
-                { id: "picked", label: `Picked · ${kept.length}` },
+                { id: "picked", label: `Picked · ${count}` },
                 { id: "scrubber", label: "Recording" },
               ]}
               value={column}
@@ -355,8 +379,8 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
             ) : (
               <span />
             )}
-            <button className="cell-action cell-action-primary" disabled={switchedOff || kept.length === 0 || over > 0 || submitting} onClick={submit}>
-              Send {framesLabel(loaded ? kept.length : review.frames)}
+            <button className="cell-action cell-action-primary" disabled={switchedOff || count === 0 || over > 0 || submitting} onClick={submit}>
+              Send {framesLabel(loaded ? count : review.frames)}{bed && <span className="block">Includes bed photo</span>}
             </button>
           </div>
         </>

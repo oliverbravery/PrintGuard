@@ -11,6 +11,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Added
 
+- You can include a labelled build plate photo in a print review. Take one after removing the print, pick one from the recording or turn on automatic suggestions in Settings, under Storage.
 - I added **Second opinion**. You can choose a vision language model or a decision model to check alert-only pushes. A dismissal skips that push and leaves the alert in History. Pause, cancel and fault warnings go ahead as usual.
 - You can ask for a suspected failure type in History, MQTT and alert-only pushes without letting the model silence notifications.
 - Plugins can compare a camera picture with the expected shape of the current layer on supported prints started from the library. You can pair a layer plugin with a verifier in Configure.
@@ -20,9 +21,11 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 - I recommend the new Standard and made it the default on new installs. In a replay of 268 prints it caught 26 of 47 failures, up from 18 with the previous Standard. False alarms fell from 25 good prints to 7 out of 221.
 - Standard can now alert when the latest frame and one of the previous two cross the threshold. It checks the whole view before acting. Upgrades keep your model choice, threshold and consecutive count. To match my test, pick Standard and choose “Use 0.85 and two out of three” under Tune.
+- I capped the feedback inbox's storage requests over a rolling month. If it hits a limit, your hub keeps the frames and tries again after midnight UTC.
 
 ### Security
 
+- I updated parse5 to 8.1.1 to fix a crash when the plugin linter reads malformed HTML.
 - I updated Vite in the dashboard and feedback worker and patched semver in the feedback worker.
 
 ## [3.1.1] - 2026-12-09

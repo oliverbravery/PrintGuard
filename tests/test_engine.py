@@ -8191,3 +8191,169 @@ async def test_a_store_write_goes_over_what_the_plugin_holds_by_now() -> None:
 
     assert held == {"beat": 7, "url": "http://x"}
     assert engine.plugins.get("demo").config == held
+
+
+async def test_review_bed_photo_is_excluded_without_an_explicit_choice(monkeypatch) -> None:
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine, 0.4)
+        command = {"cmd": "review.bed", "id": review["id"]}
+        await engine.request(command)
+        photo = (await _review(engine, review["id"]))["bed"]
+        assert photo["capture_stage"] == "manual" and not uploads
+        assert not engine.cameras.schedulable()
+        await engine.request({**command, "remove": True})
+        assert not (await _review(engine, review["id"]))["bed"]
+        await engine.request(command)
+        await engine.request({"cmd": "review.send", "id": review["id"]})
+        await _sent(events)
+        assert {row["frame"] for row in uploads} == {frame["id"] for frame in review["frames"]}
+        assert not (await _review(engine, review["id"]))["bed"]
+
+
+async def test_only_the_current_bed_photo_can_be_sent_and_it_can_go_alone(monkeypatch) -> None:
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine, 0.4)
+        command = {"cmd": "review.bed", "id": review["id"]}
+        await engine.request(command)
+        first = (await _review(engine, review["id"]))["bed"]
+        await engine.request({**command, "index": 0})
+        changed = await _review(engine, review["id"])
+        photo = changed["bed"]
+        assert photo["id"] != first["id"] and changed["frames"] == review["frames"]
+        assert reviews.frame_key(review["id"], first["id"]) not in platform.files.blobs
+        submit = {"cmd": "review.send", "id": review["id"], "removed": [frame["id"] for frame in review["frames"]]}
+        for invalid in [{"id": first["id"], "state": "clear"}, {"id": photo["id"], "state": "good"}]:
+            with pytest.raises(RuntimeError, match="current bed photo"):
+                await engine.request({**submit, "bed": invalid})
+        await engine.request({**submit, "bed": {"id": photo["id"], "state": "purge_only"}})
+        assert (await _sent(events))["sent"] == 1
+        [sent] = uploads
+        assert (sent["kind"], sent["bed_state"], sent["capture_stage"]) == ("bed", "purge_only", "recording")
+        assert sent["frame"] == photo["id"] and sent["context"] == [] and sent["trace"] is None
+        assert not {"score", "label", "threshold", "model", "action"} & sent.keys()
+        assert reviews.frame_key(review["id"], photo["id"]) not in platform.files.blobs
+
+
+@pytest.mark.parametrize(("enabled", "start", "expected"), [(True, "idle", "preparing"), (False, "idle", None), (True, "printing", None)])
+async def test_only_an_observed_start_can_suggest_a_preparing_bed(monkeypatch, enabled, start, expected) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    platform = FakePlatform(infer_s=0.02)
+    _reporting(monkeypatch, platform)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        if enabled:
+            await engine.request({"cmd": "settings.update", "patch": {"bed_photos": True}})
+        await _linked_monitor(engine, platform, start)
+        if start == "idle":
+            platform.device_status = "preparing"
+            await asyncio.sleep(0.25)
+            assert not engine.cameras.schedulable()
+            platform.device_status = "printing"
+            await asyncio.sleep(0.3)
+        review = engine.state_event()["reviews"][-1]
+        assert ((await _review(engine, review["id"]))["bed"] or {}).get("capture_stage") == expected
+        await engine.request({"cmd": "settings.update", "patch": {"feedback": "off"}})
+        assert not (await _review(engine, review["id"]))["bed"]
+        with pytest.raises(RuntimeError, match="switched off"):
+            await engine.request({"cmd": "review.bed", "id": review["id"]})
+
+
+async def test_a_library_bed_check_goes_with_the_confirmed_job_without_a_preparing_stage(monkeypatch) -> None:
+    from test_gcode import PRUSA
+
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    platform = FakePlatform(infer_s=0.02)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        await _linked_monitor(engine, platform, "Operational")
+        await engine.request({"cmd": "settings.update", "patch": {"bed_photos": True}})
+        printer_id = next(iter(engine.printers.items))
+        await platform.files.store("abcd1234.gcode", _chunks(PRUSA))
+        await engine.request({"cmd": "print.add", "id": "abcd1234", "filename": "benchy.gcode", "printer_ids": [printer_id]})
+        camera = next(iter(engine.cameras.values()))
+        preview = await camera.frame_source.grab()
+
+        async def live():
+            return preview
+
+        with monkeypatch.context() as patch:
+            patch.setattr(camera.frame_source, "grab", live)
+            await engine.request({"cmd": "print.start", "id": "abcd1234", "printer_id": printer_id})
+            await asyncio.sleep(0.1)
+        platform.device_status = "Printing"
+        await asyncio.sleep(0.35)
+        photo = (await _review(engine, engine.state_event()["reviews"][-1]["id"]))["bed"]
+        assert photo["capture_stage"] == "before" and photo["ts"] == preview.ts
+
+
+async def test_confirmed_finish_can_suggest_a_photo_after_a_mid_print_join(monkeypatch) -> None:
+    from printguard.engine.integrations import PrintOutcome
+
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    platform = FakePlatform(infer_s=0.02)
+
+    async def fetch_state(http, config):
+        return DeviceState(DeviceStatus(platform.device_status), 55, outcome=PrintOutcome.FINISHED if platform.device_status == "idle" else None)
+
+    monkeypatch.setattr(INTEGRATIONS["octoprint"], "fetch_state", fetch_state)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        await engine.request({"cmd": "settings.update", "patch": {"bed_photos": True}})
+        await _linked_monitor(engine, platform, "printing")
+        platform.device_status = "idle"
+        await asyncio.sleep(0.35)
+        review = engine.state_event()["reviews"][-1]
+        assert review["status"] == "ready" and (await _review(engine, review["id"]))["bed"]["capture_stage"] == "finished"
+        assert not engine.cameras.schedulable()
+
+
+async def test_a_bed_photo_shares_the_limit_and_retries_after_the_print_frame(monkeypatch) -> None:
+    platform = FakePlatform(infer_s=0.02)
+    limited = True
+    uploads = _inbox(platform, monkeypatch, lambda sent: (429, {"code": "hub_daily", "retry_at": time.time() + 3600}) if limited and sent else None)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine, 0.4)
+        await engine.request({"cmd": "review.bed", "id": review["id"]})
+        bed = (await _review(engine, review["id"]))["bed"]
+        submit = {"cmd": "review.send", "id": review["id"], "removed": [frame["id"] for frame in review["frames"][1:]], "bed": {"id": bed["id"], "state": "debris"}}
+        with monkeypatch.context() as patch:
+            patch.setattr(reviews, "FRAMES_PER_DAY", 1)
+            with pytest.raises(RuntimeError, match="at most 1"):
+                await engine.request(submit)
+        await engine.request(submit)
+        assert (await _sent(events))["status"] == "queued"
+        assert uploads[0]["trace"] and len(uploads) == 1
+        assert reviews.stored_review(platform.state["reviews"][0])["submission"]["labels"][bed["id"]] == "debris"
+        limited = False
+        events.clear()
+        await engine.request({"cmd": "review.retry", "id": review["id"]})
+        assert (await _sent(events))["sent"] == 2
+        assert uploads[1]["bed_state"] == "debris" and uploads[1]["trace"] is None
+
+
+async def test_a_recorded_bed_photo_does_not_also_go_as_a_good_print_frame(monkeypatch) -> None:
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine, 0.4)
+        await engine.request({"cmd": "review.bed", "id": review["id"], "index": 0})
+        bed = (await _review(engine, review["id"]))["bed"]
+        assert any(frame["ts"] == bed["ts"] for frame in review["frames"])
+        await engine.request({"cmd": "review.send", "id": review["id"], "bed": {"id": bed["id"], "state": "clear"}})
+        await _sent(events)
+        assert [row["kind"] for row in uploads if row["ts"] == bed["ts"]] == ["bed"]
+
+
+async def test_an_unused_bed_photo_expires_without_deleting_the_print(monkeypatch) -> None:
+    monkeypatch.setattr(engine_module, "STATE_TICK_S", 0.05)
+    platform = FakePlatform(infer_s=0.02)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        review = await _finished_review(engine, 0.4)
+        await engine.request({"cmd": "review.bed", "id": review["id"]})
+        photo = (await _review(engine, review["id"]))["bed"]
+        monkeypatch.setattr(reviews, "DAY_S", 0.01)
+        await asyncio.sleep(0.3)
+        after = await _review(engine, review["id"])
+        assert after["bed"] is None and after["frames"] == review["frames"]
+        assert reviews.frame_key(review["id"], photo["id"]) not in platform.files.blobs

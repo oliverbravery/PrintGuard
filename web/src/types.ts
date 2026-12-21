@@ -186,6 +186,7 @@ export interface ReviewSummary {
 }
 
 export interface Review extends Omit<ReviewSummary, "frames"> {
+  bed?: { id: string; ts: number; capture_stage: "before" | "preparing" | "finished" | "recording" | "manual" } | null;
   frames: ReviewFrame[];
   timeline: [number, number][];
 }
@@ -459,6 +460,7 @@ export interface EngineState {
     fault_grace_s: number;
     preheat: PreheatPreset[];
     feedback: "ask" | "off";
+    bed_photos?: boolean;
     recording_days: 0 | 3 | 7 | 14;
   };
   secrets_set?: { notifiers: Record<string, string[]>; mqtt: string[] };

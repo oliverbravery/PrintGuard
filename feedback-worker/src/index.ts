@@ -24,17 +24,28 @@ const frameId = z.string().regex(/^[0-9a-f]{12}$/);
 const label = (maxLength: number) =>
   z.string().max(maxLength).regex(/^\P{Cc}*$/u).refine((value) => !/=\?.*\?=/s.test(value));
 
-const FrameDetails = z.object({
+const common = {
   print: frameId,
   frame: frameId,
-  label: z.enum(["good", "failure"]),
-  kind: z.enum(["alert", "streak", "spike", "near", "spaced", "added"]),
-  score: z.number().min(0).max(1),
-  threshold: z.number().min(0).max(1),
   ts: z.number(),
   version: label(20),
   provider: label(40),
   printer: label(80),
+};
+
+const BedPhoto = z.strictObject({
+  ...common,
+  kind: z.literal("bed"),
+  bed_state: z.enum(["clear", "occupied", "debris", "purge_only", "plate_missing", "unclear"]),
+  capture_stage: z.enum(["before", "preparing", "finished", "recording", "manual"]),
+});
+
+const PrintFrame = z.object({
+  ...common,
+  label: z.enum(["good", "failure"]),
+  kind: z.enum(["alert", "streak", "spike", "near", "spaced", "added"]),
+  score: z.number().min(0).max(1),
+  threshold: z.number().min(0).max(1),
   model: label(20).optional(),
   runtime: label(20).optional(),
   tiled: z.boolean().optional(),
@@ -51,6 +62,8 @@ const FrameDetails = z.object({
   resumed: z.boolean().optional(),
   context_offsets: z.array(z.number().positive().max(120)).min(1).max(CONTEXT_MAX).optional(),
 });
+
+const FrameDetails = z.discriminatedUnion("kind", [PrintFrame, BedPhoto]);
 
 const BUNDLE_TYPE = /^multipart\/form-data; boundary=[0-9A-Za-z_-]{1,70}$/;
 const BAD_BUNDLE: Refusal = { status: 400, code: "bad_bundle" };
@@ -113,7 +126,8 @@ async function storeFrame(request: Request, env: Env, context: ExecutionContext)
   if (!details.success) return refuse({ status: 400, code: "details" });
   const body = new Uint8Array(await request.arrayBuffer());
   if (body.byteLength > bytesMax) return refuse(TOO_LARGE);
-  const contexts = details.data.context_offsets?.length ?? 0;
+  if (details.data.kind === "bed" && bundled) return refuse(BAD_BUNDLE);
+  const contexts = details.data.kind === "bed" ? 0 : details.data.context_offsets?.length ?? 0;
   const refusal = bundled ? await bundleRefusal(body, contentType, contexts) : contexts ? BAD_BUNDLE : isJpeg(body) ? null : NOT_JPEG;
   if (refusal) return refuse(refusal);
 
@@ -195,6 +209,7 @@ async function recountBucket(env: Env, minimumGapMs: number): Promise<{ bytes: n
   if (!listing) return null;
   const now = Date.now();
   for (let pages = 0; pages < RECOUNT_PAGES_PER_RUN; pages += 1) {
+    if (!(await gate.takeOperation("A"))) return null;
     const page = await env.FRAMES.list({ cursor: listing.cursor });
     for (const object of page.objects) {
       listing.bytes += object.size;

@@ -3806,3 +3806,43 @@ test("a monitor with a printer starts and stops detection by hand beside its Aut
   await emit(page, { event: "state", ...linked({}, { enabled: false, override: true }) });
   await expect(panel).toContainText("Auto-detect is off, so stop detection when the print ends.");
 });
+
+test("a bed photo needs its own label and replacing it clears the choice", async ({ page }) => {
+  const picture = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+  await dashboard(page, { engine: engine({ reviews: [recorded()] }), snapshotCache: { b1: picture, b2: picture, "r1:39": picture } }, "/monitors/m1/review/r1");
+  const show = async (id: string) => emit(page, { event: "review", req_id: (await sent(page, "review.bed"))?.req_id, ...recorded(), frames: picked, timeline, bed: { id, ts: 1, capture_stage: "before" } });
+  await show("b1");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect(button("Send 3 frames")).toBeEnabled();
+  await button("Yes, include as clear").click();
+  await expect(button("Send 4 frames Includes bed photo")).toBeEnabled();
+  await button("Leave out").click();
+  await expect(button("Send 3 frames")).toBeEnabled();
+  await button("Yes, include as clear").click();
+  await button("Use as bed photo").click();
+  expect(await sent(page, "review.bed")).toMatchObject({ id: "r1", index: 39 });
+  await show("b2");
+  await expect(button("Send 3 frames")).toBeEnabled();
+  await button("Clear all").click();
+  await button("Other label").click();
+  await button("Occupied").click();
+  await button("Change label").click();
+  await button("Purge only").click();
+  await button("Send 1 frame Includes bed photo").click();
+  expect(await sent(page, "review.send")).toMatchObject({ removed: ["a1", "s1", "s2"], bed: { id: "b2", state: "purge_only" } });
+});
+
+test("a phone can take or discard a bed photo and send the usual feedback without one", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 720 });
+  await dashboard(page, { engine: engine({ reviews: [review()] }) }, "/monitors/m1/review/r1");
+  await emit(page, { event: "review", ...review(), frames: picked, timeline: [] });
+  await page.getByRole("button", { name: "Take photo" }).click();
+  expect(await sent(page, "review.bed")).toMatchObject({ id: "r1" });
+  await emit(page, { event: "review", req_id: (await sent(page, "review.bed")).req_id, ...review(), frames: picked, timeline: [], bed: { id: "b1", ts: 60, capture_stage: "manual" } });
+  await page.getByRole("button", { name: "Discard bed photo" }).click();
+  const remove = await lastSent(page, "review.bed");
+  expect(remove).toMatchObject({ id: "r1", remove: true });
+  await emit(page, { event: "review", req_id: remove.req_id, ...review(), frames: picked, timeline: [] });
+  await page.getByRole("button", { name: "Send 3 frames" }).click();
+  expect((await sent(page, "review.send")).bed).toBeUndefined();
+});
