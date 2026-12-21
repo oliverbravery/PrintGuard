@@ -44,6 +44,12 @@ export function StorageTab() {
       </span>
       {reviewing && (
         <>
+          <Toggle
+            label="Suggest a build plate photo for review"
+            hint="Keep one photo on this hub before a print, during preparation or when it finishes. Only a photo you label goes with Send."
+            on={engine?.settings.bed_photos ?? false}
+            onChange={(bed_photos) => updateSettings({ bed_photos }, "storage")}
+          />
           <label className="label block pt-2" htmlFor="recording-days">
             Recordings
           </label>

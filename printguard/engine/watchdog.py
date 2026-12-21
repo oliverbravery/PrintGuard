@@ -218,7 +218,9 @@ class Watchdog:
         if failure is None and printer.id in self._cameras_unchecked:
             self._cameras_unchecked.discard(printer.id)
             self._schedule(f"listing the cameras of '{printer.name}'", self._engine.reconcile_printer_cameras(printer, keep_working=True))
+        previous = (printer.device_state or {}).get("status")
         changed = printer.observe(snapshot)
+        self._engine.bed_photos.transition(printer, previous, snapshot["status"], snapshot.get("outcome"))
         if changed:
             if failure:
                 logger.warning("printer '%s' could not be read: %s", printer.name, logs.describe(failure))

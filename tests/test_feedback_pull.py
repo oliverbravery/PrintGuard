@@ -249,3 +249,12 @@ def test_a_bundle_with_any_part_amiss_is_discarded_whole(pull: types.ModuleType,
 
     assert bucket.objects == {}
     assert [path for path in tmp_path.rglob("*") if path.is_file() and path.name != "frames.jsonl"] == []
+
+
+def test_bed_photos_stay_out_of_the_defect_dataset(pull, tmp_path) -> None:
+    bed = {"kind": "bed", "bed_state": "purge_only", "capture_stage": "manual"}
+    bucket = Bucket({key(1): (jpeg(), bed), key(2): (jpeg(), labels())})
+    assert pull.pull(bucket, tmp_path) == (2, 0)
+    assert json.loads((tmp_path / "frames.jsonl").read_text())["file"] == key(2)
+    row = json.loads((tmp_path / "bed.jsonl").read_text())
+    assert row["file"] == key(1) and row["bed_state"] == "purge_only" and "label" not in row
