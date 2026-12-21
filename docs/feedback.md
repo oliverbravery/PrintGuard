@@ -104,6 +104,7 @@ Because I run the inbox on Cloudflare's free tier out of pocket, there are a few
 | Per hub | 60 frames a day | "You've sent as many frames as one PrintGuard can in a day." |
 | Per network | 120 frames a day, 3 new hubs | "Your network has sent as many frames as it can today." |
 | Global (everyone) | 1,000 frames a day | "PrintGuard has had all the frames it can take today." |
+| Inbox operations over 32 UTC days | 800,000 writes and listing pages combined, 8 million duplicate checks | Same global message. The hub tries again after midnight UTC |
 | Total bucket size | 5 GB | "The inbox for training frames is full." The Worker re-measures the bucket at most once an hour, so it reopens within an hour after I pull frames down |
 | Single frame size | 150 KB | Silent. The hub shrinks the frame once and skips it if it's still over the cap |
 | Context frames | 2 per frame, 60 KB each | Silent. One over the cap is left out |
@@ -112,7 +113,7 @@ Because I run the inbox on Cloudflare's free tier out of pocket, there are a few
 
 A frame goes in one upload with its context frames and the trace, so it counts once towards the daily limits and at its full size towards the 5 GB cap. Daily counters reset at midnight UTC, and the review page shows that time converted to your local time zone. Queued prints have **Try now** and **Cancel sending** buttons on their review page. Skipped frames don't count as sent. If a frame gets uploaded twice, the Worker acknowledges it without storing a duplicate (keeping the labels from the first upload). A resend on the same day isn't counted again, but one on a later day counts towards that day's limit. If zero frames from a print could be sent, the print returns to waiting for review. The hub strips control characters from printer models, and the Worker rejects frames with control characters or RFC 2047 encoded words (like `=?utf-8?q?x?=`) in labels, incomplete JPEGs, or images larger than 4096×4096.
 
-Since the 1,000-frame global daily cap is shared across all users, a few busy days can fill it up; your queued frames just sit safely on your hub and go out once it resets.
+I count each R2 request the Worker attempts, including failed writes and each page of a bucket recount. A same-day retry uses a duplicate check even though it takes no extra upload slot. I keep only the totals for today and the previous 31 UTC dates so the window covers a full billing month even when it starts partway through a day. At midnight the oldest day drops out. Downloads through my pull script and any other use of the Cloudflare account sit outside these limits.
 
 ## Having your frames deleted
 

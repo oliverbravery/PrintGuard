@@ -17,6 +17,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - Plugins can compare a camera picture with the expected shape of the current layer on supported prints started from the library. You can pair a layer plugin with a verifier in Configure.
 - You can try a 10 second alert window in Settings, Detection. It cut false alarms on good prints from 16 to 5 out of 48 in my tests, but caught 3 of 5 failures instead of 4. It's off by default.
 
+### Changed
+
+- I capped the feedback inbox's storage requests over a rolling month. If it hits a limit, your hub keeps the frames and tries again after midnight UTC.
+
 ### Security
 
 - I updated Vite in the dashboard and feedback worker and patched semver in the feedback worker.

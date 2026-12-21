@@ -209,6 +209,7 @@ async function recountBucket(env: Env, minimumGapMs: number): Promise<{ bytes: n
   if (!listing) return null;
   const now = Date.now();
   for (let pages = 0; pages < RECOUNT_PAGES_PER_RUN; pages += 1) {
+    if (!(await gate.takeOperation("A"))) return null;
     const page = await env.FRAMES.list({ cursor: listing.cursor });
     for (const object of page.objects) {
       listing.bytes += object.size;
