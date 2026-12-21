@@ -45,6 +45,7 @@ CORE_ML_PROVIDERS = [
     ("CoreMLExecutionProvider", {"ModelFormat": "MLProgram", "MLComputeUnits": "ALL", "RequireStaticInputShapes": "1"}),
     DEFAULT_CPU_PROVIDER,
 ]
+CORE_ML_SKIPPED_OPTIMIZERS = ["MatMulAddFusion"]
 DEVICE_PRIORITY = ("GPU", "NPU", "CPU")
 SOFTWARE_ADAPTER = (0x1414, 0x8C)
 REGISTERED_LIBRARIES: set[str] = set()
@@ -174,7 +175,9 @@ class OnnxInference:
     nil for any path holding a space, so a cache under `~/Library/Application
     Support` fails every session it is meant to speed up - and the desktop app,
     which is where that path is used, could not start at all. Compiling costs
-    about 0.2s per session.
+    up to 1s per session. ONNX Runtime's MatMulAddFusion is left out there,
+    since the reshapes it adds take Core ML 10s to compile in each of
+    Standard's TinyViT models, and the hub is frozen while a session builds.
 
     Attributes:
         device: Name of the hardware the model runs on.
@@ -197,7 +200,7 @@ class OnnxInference:
         if devices:
             logger.info("execution providers offer: %s", ", ".join(label for label, _ in accelerated))
         elif "CoreMLExecutionProvider" in ort.get_available_providers():
-            accelerated = [("Apple Core ML", partial(self._session_on, [], CORE_ML_PROVIDERS))]
+            accelerated = [("Apple Core ML", partial(self._session_on, [], CORE_ML_PROVIDERS, CORE_ML_SKIPPED_OPTIMIZERS))]
         for label, build in accelerated:
             self.device = label
             try:
@@ -209,14 +212,19 @@ class OnnxInference:
         self._benchmark(self._session_on([], [DEFAULT_CPU_PROVIDER]))
 
     def _session_on(
-        self, devices: list[ort.OrtEpDevice], providers: list[str | tuple[str, dict[str, str]]] | None = None
+        self,
+        devices: list[ort.OrtEpDevice],
+        providers: list[str | tuple[str, dict[str, str]]] | None = None,
+        skipped_optimizers: list[str] | None = None,
     ) -> dict[str, ort.InferenceSession]:
         options = ort.SessionOptions()
         options.intra_op_num_threads = 1
         if devices:
             options.add_provider_for_devices(devices, {})
         return {
-            stage: ort.InferenceSession(str(path), sess_options=options, providers=providers, enable_fallback=0)
+            stage: ort.InferenceSession(
+                str(path), sess_options=options, providers=providers, enable_fallback=0, disabled_optimizers=skipped_optimizers
+            )
             for stage, path in self._paths.items()
         }
 

@@ -324,6 +324,24 @@ async def test_an_accelerator_that_cannot_run_the_model_loses_to_the_cpu(
     assert inference.skipped == [f"Intel GPU cannot run the model, so detection is not using it: the GPU {reason}"]
 
 
+def test_core_ml_builds_without_the_fusion_that_froze_the_hub(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fused, each of Standard's TinyViT models took Core ML 10s to compile with the whole hub stopped behind it."""
+    skipped: dict[str, object] = {}
+    real_session = ort.InferenceSession
+
+    def session(path: str, providers: list, disabled_optimizers: object, **kwargs: object) -> object:
+        name = providers[0] if isinstance(providers[0], str) else providers[0][0]
+        skipped[name] = disabled_optimizers
+        return real_session(path, providers=["CPUExecutionProvider"], **kwargs)
+
+    monkeypatch.setattr(ort, "get_ep_devices", lambda: [])
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"])
+    monkeypatch.setattr(ort, "InferenceSession", session)
+
+    assert OnnxInference(Path("models/standard/model.onnx")).device == "Apple Core ML"
+    assert skipped == {"CoreMLExecutionProvider": ["MatMulAddFusion"]}
+
+
 def test_a_windows_provider_that_cannot_be_installed_is_left_out(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
