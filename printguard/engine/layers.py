@@ -106,7 +106,7 @@ def _index(data: bytes, ext: str, thumbnail: bytes | None) -> LayerIndex:
                 continue
             cmd = match[1]
             if cmd in (b"G90", b"G91"):
-                relative = relative_e = cmd == b"G91"
+                relative = cmd == b"G91"
                 continue
             if cmd in (b"M82", b"M83"):
                 relative_e = cmd == b"M83"
@@ -118,7 +118,7 @@ def _index(data: bytes, ext: str, thumbnail: bytes | None) -> LayerIndex:
             old_x, old_y, old_e = x, y, e
             x = x + axis.get(b"X", 0) if relative else axis.get(b"X", x)
             y = y + axis.get(b"Y", 0) if relative else axis.get(b"Y", y)
-            e = e + axis.get(b"E", 0) if relative_e else axis.get(b"E", e)
+            e = e + axis.get(b"E", 0) if relative or relative_e else axis.get(b"E", e)
             if not offsets or e <= old_e:
                 continue
             if cmd.endswith((b"2", b"3")) or len(lines) >= MAX_SEGMENTS * 4:

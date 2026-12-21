@@ -106,6 +106,13 @@ async def test_layer_preview_uses_extrusions_through_the_requested_layer_and_onl
     assert printer.layer_index is None
 
 
+async def test_absolute_moves_keep_extrusion_relative_as_klipper_and_bambu_do() -> None:
+    platform, printer, _ = started(b"G90\nM83\n;LAYER_CHANGE\nG1 X20 E5\nG91\nG1 Y20 E5\nG90\nG1 X0 E1\nG1 Y0 E1\n")
+    printer.observe(printing())
+    assert await layers.current(platform, printer, raw=False)
+    assert list(printer.layer_index.lines) == [0, 0, 20, 0, 20, 0, 20, 20, 20, 20, 0, 20, 0, 20, 0, 0]
+
+
 async def test_bambu_subtask_uses_the_stem_and_first_3mf_plate() -> None:
     data = PART.replace(b";LAYER_CHANGE", b"; CHANGE_LAYER")
     platform, printer, record = started(plate(data), "3mf")
