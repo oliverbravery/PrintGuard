@@ -205,7 +205,7 @@ async function openReview(page: Page): Promise<void> {
   await page.getByRole("button", { name: /^Something went wrong in/ }).nth(-2).click();
 }
 
-const HISTORY_SNAPS = [0.86, 0.91, 0.78].map((score, index) => ({ id: `h${index}`, ts: NOW / 1000 - 120 - index * 1500, score, action: index === 2 ? "none" : "pause" }));
+const HISTORY_SNAPS = [0.86, 0.91, 0.88].map((score, index) => ({ id: `h${index}`, ts: NOW / 1000 - 120 - index * 1500, score, action: index === 2 ? "none" : "pause" }));
 const HISTORY = {
   now: NOW / 1000,
   buckets: Array.from({ length: 60 }, (_, minute) => minute)
