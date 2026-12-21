@@ -23,6 +23,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 ### Security
 
+- I updated parse5 to 8.1.1 to fix a crash when the plugin linter reads malformed HTML.
 - I updated Vite in the dashboard and feedback worker and patched semver in the feedback worker.
 
 ## [3.1.1] - 2026-12-09
