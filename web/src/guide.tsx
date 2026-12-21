@@ -51,7 +51,7 @@ function StandardSwitch() {
       </button>
       <p className="text-sm text-text-2">
         Your monitors keep their settings. To match my test, choose
-        “Use 0.85 and two out of three” in each monitor’s Tune tab.
+        "Use 0.85 and two out of three" in each monitor's Tune tab.
       </p>
     </div>
   );
@@ -289,8 +289,8 @@ export const GUIDE: GuideSection[] = [
       <>
         PrintGuard watches your printer cameras with a local vision model, pauses or cancels the print if a failure
         holds, and sends a snapshot to your phone. There's no cloud account or subscription, and your camera frames stay
-        on your own hardware unless they're going to your alert channels, your MQTT broker, or frames you manually send
-        in to help train future models.
+        on your own hardware unless they're going to your alert channels, your MQTT broker or a plugin you've let send
+        them, or you share them after a print to help train future models.
       </>
     ),
   },

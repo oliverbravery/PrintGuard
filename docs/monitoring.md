@@ -33,7 +33,7 @@ On a new install I use **Standard** at 0.85 with **Two out of three** on. The la
 
 A small model lets Standard skip the main detector on quiet frames. A skipped frame counts as a zero. After a high score, the next two frames go straight to the detector. The final check runs locally and is separate from the optional Second opinion plugin.
 
-You can use consecutive detections instead under **Tune**. This is the rule Light and Legacy use. An upgrade keeps your selected model, threshold and consecutive count. If you used Standard, you get the new weights. To match the [new benchmark](hardware.md#detection-models), choose Standard and select **Use 0.85 and two out of three** in each monitor’s **Tune** tab. The shortcut only appears when a setting differs. It leaves the cooldown and printer action alone.
+You can use consecutive detections instead under **Tune**. This is the rule Light and Legacy use. An upgrade keeps your selected model, threshold and consecutive count. If you used Standard, you get the new weights. To match the [new benchmark](hardware.md#detection-models), choose Standard and select **Use 0.85 and two out of three** in each monitor's **Tune** tab. The shortcut only appears when a setting differs. It leaves the cooldown and printer action alone.
 
 Changing the rule, threshold, model, camera view or linked printer starts the count again.
 

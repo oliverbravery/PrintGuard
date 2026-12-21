@@ -2,7 +2,7 @@
 
 I use this example to tell a verifier when the slicer has marked supports on the current layer. A camera can make thin supports look like loose strands of filament.
 
-1. In Settings → Plugins, install `oliverbravery/PrintGuard/docs/examples/layer-supports` and enable it.
+1. In Settings -> Plugins, install `oliverbravery/PrintGuard/docs/examples/layer-supports` and enable it.
 2. In the monitor's Configure tab, choose a verifier that accepts print previews, then select Layer supports under Layer context plugin.
 3. Start a supported print from the PrintGuard library. The hub needs to match the running job and read the current layer from the printer.
 
