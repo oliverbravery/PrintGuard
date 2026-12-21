@@ -115,6 +115,7 @@ export interface Monitor {
   override: boolean | null;
   threshold: number;
   consecutive: number;
+  standard_vote?: boolean;
   notify: boolean;
   on_defect: "none" | "pause" | "cancel";
   cooldown_s: number;
@@ -156,7 +157,7 @@ export interface ReviewFrame extends Omit<Snapshot, "action"> {
   kind: "alert" | "streak" | "spike" | "near" | "spaced" | "added";
   label?: "good" | "failure";
   alert?: string;
-  alert_window?: boolean;
+  standard_vote?: boolean;
   streak?: number;
   consecutive?: number;
   size: number;
@@ -461,7 +462,6 @@ export interface EngineState {
     feedback: "ask" | "off";
     bed_photos?: boolean;
     recording_days: 0 | 3 | 7 | 14;
-    alert_window: boolean;
   };
   secrets_set?: { notifiers: Record<string, string[]>; mqtt: string[] };
   tokens: ApiToken[];

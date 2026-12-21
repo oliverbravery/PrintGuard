@@ -69,7 +69,7 @@ CONTEXT_EXCLUSION_S = 15.0
 """How close to a frame the reviewer removed a context frame may not be."""
 CONTEXT_SHORTEST_PX = 320
 TRACE_BUCKET_S = 5
-TRACE_SETTINGS = (*ALERT_RULE, "model", "alert_window")
+TRACE_SETTINGS = (*ALERT_RULE, "model", "standard_vote")
 STATUSES = ("running", "ready", "dismissed", "skipped", "queued", "sent")
 RECORDED_STATUSES = ("running", "ready")
 FRAME_KINDS = ("alert", "streak", "spike", "near", "spaced", "added", "bed")
@@ -87,8 +87,6 @@ class Scoring:
 
     Attributes:
         model: The detection model that scored it, as ``settings.model`` names it.
-        alert_window: Whether the monitor alerted on the ``alert_window`` beta's
-            time window rather than its consecutive frames.
         runtime: The runtime the model ran on.
         tiled: Whether its camera has a crop, so it was scored square by square
             and took the worst, rather than by its middle square.
@@ -99,13 +97,13 @@ class Scoring:
         progress: How far through the print the printer said it was, or None
             when the printer could not be read.
         threshold: The score the monitor alerts at.
-        consecutive: How many frames in a row it alerts after.
+        consecutive: The configured streak length.
+        standard_vote: Whether Standard used its two-out-of-three rule.
         cooldown_s: How long it waits before alerting again.
         on_defect: What it does to the printer when it alerts.
     """
 
     model: str
-    alert_window: bool
     runtime: str
     tiled: bool
     streak: int
@@ -115,6 +113,7 @@ class Scoring:
     consecutive: int
     cooldown_s: int
     on_defect: str
+    standard_vote: bool = False
 
 
 SCORED_KEYS = tuple(scored.name for scored in fields(Scoring))
@@ -128,10 +127,12 @@ class _Run:
         held: The last of them, each with its JPEG, or with None for one already
             kept as spaced, waiting to learn whether they build an alert.
         fired: Whether the streak has fired an alert.
+        gap: Whether the last hit could still support a vote across one clean frame.
     """
 
     held: deque[tuple[dict[str, Any], bytes | None]] = field(default_factory=deque)
     fired: bool = False
+    gap: bool = False
 
 
 @dataclass
@@ -711,8 +712,8 @@ class ReviewLibrary:
         the near misses already held.
 
         A frame at or over the threshold is held until it is known whether it
-        builds an alert. The ``consecutive - 1`` held last are the streak behind
-        the frame that fires, and are kept with it. One that drops out of that
+        builds an alert. Keep the preceding ``consecutive - 1`` hits, or the
+        hits in the last two observations for Standard. One that drops out of that
         window, or whose streak breaks first, is a spike, kept as near misses
         are. One whose streak already fired is neither, since an alert-only
         monitor re-alerts on a lasting defect every cooldown. The frame that
@@ -753,8 +754,13 @@ class ReviewLibrary:
         review.underway = review.underway or changed
         printing = review.underway or not monitor.get("printer_id") or not answered
         over = score >= monitor["threshold"]
-        if monitor_id in self._runs and (not over or scoring.streak == 1):
-            changed = await self._end_run(review, monitor_id, stops) or changed
+        run = self._runs.get(monitor_id)
+        if run and (not over or scoring.streak == 1):
+            if scoring.standard_vote and not over and run.held and not run.gap:
+                run.gap = True
+                changed = await self._trim_run(review, run, 1, stops) or changed
+            elif not (scoring.standard_vote and fired and run.gap):
+                changed = await self._end_run(review, monitor_id, stops) or changed
         if fired:
             await self._promote(review, monitor_id, alert_id, stops)
             return True
@@ -796,8 +802,12 @@ class ReviewLibrary:
         if run.fired:
             return False
         run.held.append((spaced, None) if spaced else (record, await self.jpeg(frame)))
+        limit = 2 if record["standard_vote"] else monitor["consecutive"] - 1
+        return await self._trim_run(review, run, limit, stops)
+
+    async def _trim_run(self, review: Review, run: _Run, limit: int, stops: int) -> bool:
         changed = False
-        while len(run.held) >= monitor["consecutive"]:
+        while len(run.held) > limit:
             earliest, jpeg = run.held.popleft()
             if jpeg:
                 changed = await self._contend(review, "spike", earliest, jpeg, stops) or changed

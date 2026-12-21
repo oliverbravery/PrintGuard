@@ -48,8 +48,6 @@ ACT_ATTEMPTS = 3
 ACT_RETRY_S = 1.0
 ACT_FAILED_COOLDOWN_S = 30.0
 ACT_DEADLINE_S = 45.0
-ALERT_WINDOW_S = 10.0
-ALERT_WINDOW_MIN_FRAMES = 3
 
 
 def clamp_grace(seconds: Any) -> float:
@@ -82,8 +80,8 @@ class Watchdog:
 
     def __init__(self, engine: "Engine") -> None:
         self._engine = engine
+        self._recent: dict[str, deque[bool]] = {}
         self._streaks: dict[str, int] = {}
-        self._windows: dict[str, deque[tuple[float, bool]]] = {}
         self.responding: set[str] = set()
         self._cooldown_until: dict[str, float] = {}
         self._last_notified: dict[tuple[str, str], float] = {}
@@ -273,8 +271,8 @@ class Watchdog:
 
     def drop_streak(self, monitor_id: str) -> None:
         """Forgets the defect frames a monitor has counted towards an alert."""
+        self._recent.pop(monitor_id, None)
         self._streaks.pop(monitor_id, None)
-        self._windows.pop(monitor_id, None)
 
     async def watch_health(self) -> float:
         """Warns when a watched camera drops out or a printer stops reporting.
@@ -555,20 +553,20 @@ class Watchdog:
         if monitor.get("notify"):
             self._schedule(f"the warning for '{monitor['name']}'", self._engine.send_alerts(f"PrintGuard {'recovered' if recovered else 'warning'}", message, None, urgent=not recovered))
 
-    def _window_triggered(self, mid: str, now: float, over: bool) -> bool:
-        window = self._windows.setdefault(mid, deque())
-        window.append((now, over))
-        while now - window[0][0] > ALERT_WINDOW_S:
-            window.popleft()
-        return over and len(window) >= ALERT_WINDOW_MIN_FRAMES and 2 * sum(flagged for _, flagged in window) >= len(window)
+    def supported(self, mid: str, *, complete: bool = False) -> bool:
+        """Checks for a hit in the previous two frames, requiring both observations for a vote."""
+        recent = self._recent.get(mid, ())
+        return (not complete or len(recent) == 2) and any(recent)
 
-    async def on_score(self, monitor: dict[str, Any], frame: Frame, score: float) -> tuple[int, bool]:
+    def uses_vote(self, monitor: dict[str, Any]) -> bool:
+        """Whether this monitor uses the two-of-three rule in place of a streak."""
+        return self._engine.settings["model"] == "standard" and monitor["standard_vote"]
+
+    async def on_score(self, monitor: dict[str, Any], frame: Frame, score: float, confirmed: bool) -> tuple[int, bool]:
         """Advances the defect streak for a monitor and triggers responses.
 
-        A defect is sustained once the monitor's consecutive frames in a row
-        score at or over its threshold or, with the ``alert_window`` beta on,
-        once half or more of the frames scored in the last ALERT_WINDOW_S did,
-        counting at least ALERT_WINDOW_MIN_FRAMES. Only a flagged frame can fire.
+        Apply one rule per monitor. Standard's second view can veto a response
+        without losing the score as evidence for later frames or starting a cooldown.
 
         A response still in flight is the only one a monitor has, so a defect
         frame that arrives before the printer has answered sends no second
@@ -579,6 +577,7 @@ class Watchdog:
             monitor: The monitor record the score belongs to.
             frame: The frame that produced the score, used for snapshots.
             score: Defect score in [0, 1].
+            confirmed: Whether the whole view allows a response.
 
         Returns:
             The monitor's defect streak with this frame counted, 0 for one under
@@ -590,8 +589,13 @@ class Watchdog:
         streak = self._streaks[mid] = self._streaks.get(mid, 0) + 1 if over else 0
         if not over:
             monitor["alert"] = None
-        sustained = self._window_triggered(mid, now, over) if self._engine.settings["alert_window"] else streak >= monitor["consecutive"]
-        if not sustained or mid in self.responding or now < self._cooldown_until.get(mid, 0.0):
+        if self.uses_vote(monitor):
+            sustained = over and self.supported(mid, complete=True)
+        else:
+            sustained = streak >= monitor["consecutive"]
+        if self._engine.settings["model"] == "standard":
+            self._recent.setdefault(mid, deque(maxlen=2)).append(over)
+        if not sustained or not confirmed or mid in self.responding or now < self._cooldown_until.get(mid, 0.0):
             return streak, False
         self._cooldown_until[mid] = now + monitor["cooldown_s"]
         self.responding.add(mid)

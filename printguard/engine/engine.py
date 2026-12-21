@@ -143,7 +143,7 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "themes": [],
     "glass": {"opacity": 0.0, "tone": 0.0},
     "layout": {},
-    "model": "light",
+    "model": "standard",
     "inference_runtime": "auto",
     "catalogue_url": plugins.CATALOGUE_URL,
     "fault_grace_s": GRACE_DEFAULT_S,
@@ -151,7 +151,6 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "feedback": "ask",
     "bed_photos": False,
     "recording_days": 7,
-    "alert_window": False,
 }
 
 
@@ -196,7 +195,7 @@ class Engine:
         self._install_update_after = 0.0
         self._installing_update = False
         self.releases: list[dict[str, Any]] = []
-        self.scheduler = Scheduler(platform, self.cameras, self._on_result, self._on_pipeline_error)
+        self.scheduler = Scheduler(platform, self.cameras, self._infer_camera, self._on_result, self._on_pipeline_error)
         self.watchdog = Watchdog(self)
         self.sockets = SocketBroker(platform.open_socket, self.emit)
         self.oauth = oauth.OAuthFlows(platform.http)
@@ -789,15 +788,7 @@ class Engine:
         frame = await camera.frame_source.grab()
         if frame is None or frame.seq == after:
             return None
-        rgb = await asyncio.to_thread(
-            vision.transform,
-            frame.rgb,
-            rotation=camera.rotation,
-            crop=camera.crop,
-            brightness=camera.brightness,
-            contrast=camera.contrast,
-            sharpness=camera.sharpness,
-        )
+        rgb = await asyncio.to_thread(vision.transform, frame.rgb, **camera.view())
         return Frame(rgb=rgb, seq=frame.seq, ts=frame.ts)
 
     async def classify(self, data: bytes) -> dict[str, Any]:
@@ -1057,7 +1048,21 @@ class Engine:
     def _on_pipeline_error(self, message: str) -> None:
         self.emit({"event": "error", "message": message})
 
-    async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any]) -> None:
+    async def _infer_camera(self, camera: Camera, rgb: np.ndarray) -> tuple[dict[str, Any], bool]:
+        frames = vision.squares(rgb) if camera.crop else [rgb]
+        if self.settings["model"] != "standard":
+            return await infer_squares(self.platform, frames), True
+        watching = [m for mid in self.monitors if (m := self._watching_through(mid, camera))]
+        screen = not any(self.watchdog.supported(m["id"]) for m in watching)
+        result = await infer_squares(self.platform, frames, screen=screen)
+        needs_check = any(
+            result["defect_score"] >= m["threshold"]
+            and (not self.watchdog.uses_vote(m) or self.watchdog.supported(m["id"], complete=True))
+            for m in watching
+        )
+        return result, needs_check and await self.platform.confirm(rgb)
+
+    async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any], confirmed: bool) -> None:
         """Scores a frame for every monitor watching through its camera.
 
         Each monitor is read afresh when its turn comes and again after
@@ -1086,13 +1091,13 @@ class Engine:
                         "ms": self.scheduler.stats()["infer_ms"],
                     }
                 )
-            streak, fired = await self.watchdog.on_score(monitor, frame, score)
+            streak, fired = await self.watchdog.on_score(monitor, frame, score, confirmed)
             monitor = self._watching_through(monitor_id, camera)
             if monitor is not None and self.settings["feedback"] == "ask":
                 printer = self.printers.get(monitor["printer_id"])
                 scoring = Scoring(
                     model=self.settings["model"],
-                    alert_window=self.settings["alert_window"],
+                    standard_vote=self.watchdog.uses_vote(monitor),
                     runtime=self.platform.inference_runtime,
                     tiled=bool(camera.crop),
                     streak=streak,
@@ -1422,17 +1427,14 @@ class Engine:
         settings = sanitise_camera(
             camera.id,
             message.get("patch", {}),
-            {
-                "brightness": camera.brightness,
-                "contrast": camera.contrast,
-                "sharpness": camera.sharpness,
-                "crop": camera.crop,
-                "rotation": camera.rotation,
-                "detect_fps": camera.detect_fps,
-            },
+            {**camera.view(), "detect_fps": camera.detect_fps},
         )
         if "name" in message.get("patch", {}):
             camera.name = settings["name"]
+        if any(settings[key] != value for key, value in camera.view().items()):
+            for monitor in self.monitors.values():
+                if monitor["camera_id"] == camera.id:
+                    self.watchdog.drop_streak(monitor["id"])
         camera.brightness = settings["brightness"]
         camera.contrast = settings["contrast"]
         camera.sharpness = settings["sharpness"]
@@ -1928,7 +1930,8 @@ class Engine:
 
     async def _cmd_monitor_add(self, message: dict[str, Any]) -> None:
         monitor_id = uuid.uuid4().hex[:8]
-        monitor = sanitise_monitor(monitor_id, message.get("monitor", {}))
+        defaults = {"threshold": 0.85} if self.settings["model"] == "standard" else {}
+        monitor = sanitise_monitor(monitor_id, {**defaults, **message.get("monitor", {})})
         self._require_bound(monitor, MONITOR_DEFAULTS)
         self.monitors[monitor_id] = monitor
         logger.info("monitor %s registered", monitor_id)
@@ -1962,7 +1965,9 @@ class Engine:
         if rebound or not monitor_on(updated):
             self.bed_photos.pending.pop(message["id"], None)
         self.monitors[message["id"]] = updated
-        if rebound or updated["threshold"] != existing["threshold"] or not monitor_watching(updated, self.printers):
+        vote = self.watchdog.uses_vote(updated)
+        rule_changed = vote != self.watchdog.uses_vote(existing) or (not vote and updated["consecutive"] != existing["consecutive"])
+        if rebound or rule_changed or updated["threshold"] != existing["threshold"] or not monitor_watching(updated, self.printers):
             self.watchdog.drop_streak(updated["id"])
         if not monitor_on(updated):
             updated["alert"] = None
@@ -2186,7 +2191,7 @@ class Engine:
             NOTIFIERS[provider].require(config)
         if any(settings[key] != self.settings[key] for key in INFERENCE_SETTINGS):
             await self._switch_inference(settings)
-        if any(key in patch and settings[key] != self.settings[key] for key in ("alert_window", "model")):
+        if settings["model"] != self.settings["model"]:
             for mid in self.monitors:
                 self.watchdog.drop_streak(mid)
         switched_on = any(settings[key] and not self.settings[key] for key in ("update_check", "auto_update"))

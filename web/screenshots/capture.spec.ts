@@ -46,7 +46,7 @@ const PREHEAT = [
 ];
 
 const monitor = (id: string, name: string, camera_id: string, printer_id: string, alerting = false): Monitor => ({
-  id, name, camera_id, printer_id, enabled: true, override: null, threshold: 0.6, consecutive: 3,
+  id, name, camera_id, printer_id, enabled: true, override: null, threshold: 0.85, consecutive: 3, standard_vote: true,
   notify: true, on_defect: "pause", cooldown_s: 90, pause_on_camera_loss: false, detecting: !alerting, watching: true,
   alert: alerting ? { score: 0.86, action: "pause", ts: NOW } : null,
 });
@@ -80,7 +80,7 @@ function engine(): EngineState {
       monitor("m2", "Ender 3 V3", "c2", "p2", true),
       monitor("m3", "Bambu X1C", "c3", ""),
     ],
-    settings: { notifiers: {}, update_check: true, auto_update: false, skipped_version: "", whats_new_seen: VERSION, theme: "dark", themes: [], glass: { opacity: 0, tone: 0 }, model: "light", inference_runtime: "auto", catalogue_url: "", fault_grace_s: 120, preheat: PREHEAT, feedback: "ask", recording_days: 7, alert_window: false },
+    settings: { notifiers: {}, update_check: true, auto_update: false, skipped_version: "", whats_new_seen: VERSION, theme: "dark", themes: [], glass: { opacity: 0, tone: 0 }, model: "standard", inference_runtime: "auto", catalogue_url: "", fault_grace_s: 120, preheat: PREHEAT, feedback: "ask", recording_days: 7 },
     tokens: [], stats: { inference_device: "CPU", infer_ms: 18, capacity_fps: 1783 }, integrations: INTEGRATIONS, notifiers: [],
     plugins: [], plugin_permissions: PERMISSIONS, plugin_events: {}, plugin_platforms: PLATFORMS,
     plugin_event_permissions: { state: "state:read", frame: "camera:frames", history: "history:read" },
@@ -238,7 +238,7 @@ const SCENES: Scene[] = [
   { name: "history", width: 1360, height: 860, theme: "dark", route: "/monitors/m2/history", mutate: (e) => void (e.reviews = PRINTS_KEPT), prepare: openHistory },
   { name: "camera-editor", width: 1360, height: 760, theme: "dark", route: "/cameras/c1" },
   { name: "settings-storage", width: 1360, height: 860, theme: "dark", route: "/settings/storage", mutate: (e) => void (e.reviews = PRINTS_KEPT) },
-  { name: "settings-detection", width: 1360, height: 1240, theme: "dark", route: "/settings/detection" },
+  { name: "settings-detection", width: 1360, height: 1210, theme: "dark", route: "/settings/detection" },
 
   { name: "dashboard", width: 1360, height: 900, theme: "dark", route: "/monitors/m2" },
   { name: "dashboard-light", width: 1360, height: 900, theme: "light", route: "/monitors/m2" },

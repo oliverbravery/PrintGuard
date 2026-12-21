@@ -65,6 +65,9 @@ async def test_model_inference(tmp_path: Path, model: str, runtime: str) -> None
     image = np.arange(240 * 320 * 3, dtype=np.uint8).reshape(240, 320, 3)
 
     results = await asyncio.gather(platform.infer(image), platform.infer(image))
+    if model == "standard":
+        checks = await asyncio.gather(platform.screen(image), platform.confirm(image), platform.screen(image), platform.confirm(image))
+        assert checks[:2] == checks[2:] and all(isinstance(check, bool) for check in checks)
     await platform.close()
 
     assert all(0.0 <= result["defect_score"] <= 1.0 for result in results)
@@ -81,10 +84,10 @@ async def test_a_frame_in_flight_finishes_on_the_runtime_it_started_on_when_the_
     run = selected.run
     entered, release = threading.Event(), threading.Event()
 
-    def held(tensor: np.ndarray) -> np.ndarray:
+    def held(tensor: np.ndarray, stage: str) -> np.ndarray:
         entered.set()
         release.wait(10)
-        return run(tensor)
+        return run(tensor, stage)
 
     selected.run = held
     image = np.arange(240 * 320 * 3, dtype=np.uint8).reshape(240, 320, 3)

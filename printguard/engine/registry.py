@@ -173,6 +173,12 @@ class Camera:
             "declared": self.declared,
             "max_fps": self.max_fps,
             "detect_fps": self.detect_fps,
+            **self.view(),
+        }
+
+    def view(self) -> dict[str, Any]:
+        """Returns the settings that determine which pixels reach the detector."""
+        return {
             "brightness": self.brightness,
             "contrast": self.contrast,
             "sharpness": self.sharpness,

@@ -204,6 +204,8 @@ def test_a_bundle_is_unpacked_into_clean_context_frames_and_the_prints_trace(pul
 
 
 def test_a_trace_is_rebuilt_from_its_own_fields(pull: types.ModuleType) -> None:
+    scored = {**TRACE, "settings": {**TRACE["settings"], "standard_vote": True}}
+    assert pull.checked_trace(gzip.compress(json.dumps(scored).encode())) == scored
     assert pull.checked_trace(gzip.compress(json.dumps({**TRACE, "extra": "x", "settings": None}).encode(), mtime=0)) == {**TRACE, "settings": None}
 
 

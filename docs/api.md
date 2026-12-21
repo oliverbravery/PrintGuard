@@ -134,7 +134,7 @@ Like the dashboard, `/api/v1` and `/mcp` enforce [host and origin checking](depl
 | `GET` | `/cameras` | List cameras with FPS stats, health and latest classification |
 | `GET` | `/cameras/{id}` | Single camera |
 | `GET` | `/cameras/{id}/frame` | Latest camera frame as `image/jpeg` (`404` if camera is on standby or offline) |
-| `POST` | `/classify` | Score any supplied JPEG or PNG (up to 32 MB / 50 MP) without registering a camera. Wide images are tiled into overlapping squares and return the highest-risk score. Over 32 MB returns `413`; over 50 MP or non-JPEG/PNG returns `400`. Runs up to 2 concurrently (shared with MCP), queues 8 more, returns `503` past that |
+| `POST` | `/classify` | Score any supplied JPEG or PNG (up to 32 MB / 50 MP) without registering a camera. Wide images are tiled into overlapping squares and return the highest-risk score. Standard runs its main detector alone here, with no history or alert checks. Over 32 MB returns `413`; over 50 MP or non-JPEG/PNG returns `400`. Runs up to 2 concurrently (shared with MCP), queues 8 more, returns `503` past that |
 | `GET` | `/prints` | List print library files with format, size, printer tags and slicer metadata |
 | `GET` | `/prints/{id}` | Single print file |
 | `GET` | `/prints/{id}/file` | Download the raw stored print file |
@@ -183,14 +183,16 @@ Payload shapes for manage routes (every field is optional on `PATCH`):
 
 | Resource | Fields |
 |---|---|
-| Monitor | `name`, `camera_id`, `printer_id` (send `""` to unlink), `enabled` (Auto-detect), `threshold`, `consecutive`, `cooldown_s`, `on_defect`, `notify`, `pause_on_camera_loss`. Defaults and ranges in [Monitoring](monitoring.md#monitor-settings) |
+| Monitor | `name`, `camera_id`, `printer_id` (send `""` to unlink), `enabled` (Auto-detect), `threshold`, `consecutive`, `standard_vote` (boolean, used by Standard), `cooldown_s`, `on_defect`, `notify`, `pause_on_camera_loss`. Defaults and ranges in [Monitoring](monitoring.md#monitor-settings) |
 | New camera | `name` and `source` (`{"kind": "url", "url"}` for streams, or an object returned by `/cameras/discover`) |
 | Camera update | `name`, `brightness`, `contrast`, `sharpness`, `rotation` (`0`, `90`, `180` or `270`), `detect_fps`, `crop` (`{"x", "y", "w", "h"}` as fractions 0 to 1; full frame clears it) |
 | Printer | `name`, `provider`, `model`, `config` |
 | Print file update | `name`, `printer_ids` |
-| Settings | `notifiers` (keyed by channel ID), [`mqtt`](#home-assistant), `model` (`standard`, `light`, `legacy`), `inference_runtime` (`auto`, `litert`, `onnx`), `preheat` (list of `{"name", "nozzle", "bed"}`), `fault_grace_s` (30 to 900, clamped), `update_check` (boolean), `feedback` (`ask` or `off`) |
+| Settings | `notifiers` (keyed by channel ID), [`mqtt`](#home-assistant), `model` (`standard` by default, `light`, `legacy`), `inference_runtime` (`auto`, `litert`, `onnx`), `preheat` (list of `{"name", "nozzle", "bed"}`), `fault_grace_s` (30 to 900, clamped), `update_check` (boolean), `feedback` (`ask` or `off`) |
 
 Monitor thresholds/streaks/cooldown and camera brightness/contrast/sharpness/detect_fps/crop clamp out-of-range numbers and still return `200`; invalid `rotation` and out-of-range heater targets are rejected.
+
+A new monitor starts at 0.85 on Standard and 0.75 otherwise. Sending `consecutive` selects the streak rule unless the same request sets `standard_vote: true`. Standard checks the whole view under either rule.
 
 Check `integrations` and `notifiers` inside `GET /state` for the exact schema of every printer service and alert channel.
 
@@ -396,6 +398,7 @@ Monitor object (`GET /monitors` and `GET /monitors/{id}`):
   "enabled": true,             // Auto-detect, or whether a monitor without a printer watches
   "override": null,            // true or false while started or stopped by hand
   "threshold": 0.6,            // defect score cutoff for this monitor
+  "standard_vote": false,      // true uses the latest hit plus one of the previous two on Standard
   "consecutive": 3, "cooldown_s": 60,
   "on_defect": "pause",        // "none" | "pause" | "cancel"
   "notify": true,

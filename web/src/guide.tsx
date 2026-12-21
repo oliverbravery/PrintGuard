@@ -1,6 +1,5 @@
 import { Bug } from "lucide-react";
 import type { ReactNode } from "react";
-import { AlertWindowToggle } from "./components/AlertWindowToggle";
 import { AutoUpdateToggle } from "./components/AutoUpdateToggle";
 import { ModelPicker } from "./components/ModelPicker";
 import { NewTab } from "./components/NewTab";
@@ -8,6 +7,7 @@ import type { Target } from "./components/Page";
 import { ReviewOptIn } from "./components/ReviewOptIn";
 import { SaveStatus } from "./components/SaveStatus";
 import type { SHOT_SIZES } from "./guideShots";
+import { useStore } from "./store";
 import type { EngineState } from "./types";
 
 const REPO = "https://github.com/oliverbravery/PrintGuard";
@@ -41,8 +41,23 @@ function setting(scope: string, toggle: ReactNode) {
   );
 }
 
+function StandardSwitch() {
+  const active = useStore((s) => s.engine?.settings.model === "standard");
+  const updateSettings = useStore((s) => s.updateSettings);
+  return (
+    <div className="space-y-2">
+      <button className="btn btn-primary w-full" disabled={active} onClick={() => updateSettings({ model: "standard" }, "model")}>
+        {active ? "Using the new Standard" : "Switch to the new Standard"}
+      </button>
+      <p className="text-sm text-text-2">
+        Your monitors keep their settings. To match my test, choose
+        “Use 0.85 and two out of three” in each monitor’s Tune tab.
+      </p>
+    </div>
+  );
+}
+
 const AUTO_UPDATE = setting("settings:updates", <AutoUpdateToggle />);
-const ALERT_WINDOW = setting("settings:detection", <AlertWindowToggle />);
 
 export const INTRO: GuideSection[] = [
   {
@@ -115,9 +130,8 @@ export const INTRO: GuideSection[] = [
     title: "Pick a detection model",
     body: (
       <>
-        Light is the default and catches as many failed prints as Standard at around 2.5x the speed. Standard is the
-        most accurate frame by frame if your hardware has room for it. You can switch models any time under Settings, in
-        Detection.
+        I recommend Standard. It caught the most failed prints in my tests and it's the default on new installs.
+        Light is quicker if you're running several cameras or a slower computer. You can switch any time in Settings, Detection.
       </>
     ),
     visual: <ModelPicker />,
@@ -180,17 +194,17 @@ export const WHATS_NEW: Release[] = [
     version: "3.2.0",
     pages: [
       {
-        id: "alert-window",
-        led: "led-warn",
-        title: "Try fewer false alarms",
+        id: "standard",
+        led: "led-infer",
+        title: "Standard is now the default",
         body: (
           <>
-            I tried a new alert rule on the prints you've shared. It flagged 5 of 48 good prints, down from 16,
-            and caught 3 of 5 failed prints, down from 4. It's off by default. You can change it here or in Settings,
-            Detection.
+            I recommend switching to the new Standard. On the same 268 saved prints, it caught 26 of 47 failures,
+            up from 18 with the previous Standard. It raised false alarms on 7 of 221 good prints, down from 25.
+            If you're already using Standard, you've got the new model.
           </>
         ),
-        visual: ALERT_WINDOW,
+        visual: setting("settings:model", <StandardSwitch />),
       },
       {
         id: "second-opinion",
@@ -210,19 +224,6 @@ export const WHATS_NEW: Release[] = [
   {
     version: "3.1.0",
     pages: [
-      {
-        id: "light",
-        led: "led-infer",
-        title: "Light has been retrained",
-        body: (
-          <>
-            Light was retrained on the frames you've sent from your prints. It catches as many failed prints as Standard
-            in my tests, 10 of 20 where it used to catch 5, at the same size and speed. New installs start on it, and
-            you can switch to it here.
-          </>
-        ),
-        visual: <ModelPicker />,
-      },
       {
         id: "control",
         led: "led-on",
@@ -362,10 +363,9 @@ export const GUIDE: GuideSection[] = [
     shot: "tuning",
     body: (
       <>
-        Every frame gets a score for how likely the print is failing. <strong>Alert threshold</strong> sets how high
-        that score needs to go, and <strong>consecutive detections</strong> sets how many flagged frames in a row it
-        takes before PrintGuard acts. You can dial both in per monitor under Tune, or try the 10 second alert window
-        beta in Settings, which alerts once half the frames from the last 10 seconds are flagged.
+        <strong>Alert threshold</strong> sets the score a frame needs to count as a defect. Standard normally needs
+        the latest frame and at least one of the previous two to reach it, then checks the whole view. You can choose
+        consecutive detections instead in Tune.
       </>
     ),
   },
