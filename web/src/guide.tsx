@@ -7,6 +7,7 @@ import type { Target } from "./components/Page";
 import { ReviewOptIn } from "./components/ReviewOptIn";
 import { SaveStatus } from "./components/SaveStatus";
 import type { SHOT_SIZES } from "./guideShots";
+import { useStore } from "./store";
 import type { EngineState } from "./types";
 
 const REPO = "https://github.com/oliverbravery/PrintGuard";
@@ -29,14 +30,34 @@ const WATCH_STATES: { led: string; when: string; then: string }[] = [
   { led: "led-off", when: "Printer is preparing a print, idle, paused or errored", then: "On standby, saving CPU" },
 ];
 
-const AUTO_UPDATE = (
-  <div className="space-y-2 border border-line-0 px-3.5 py-3">
-    <AutoUpdateToggle />
-    <div className="flex justify-end empty:hidden">
-      <SaveStatus scope="settings:updates" />
+function setting(scope: string, toggle: ReactNode) {
+  return (
+    <div className="space-y-2 border border-line-0 px-3.5 py-3">
+      {toggle}
+      <div className="flex justify-end empty:hidden">
+        <SaveStatus scope={scope} />
+      </div>
     </div>
-  </div>
-);
+  );
+}
+
+function StandardSwitch() {
+  const active = useStore((s) => s.engine?.settings.model === "standard");
+  const updateSettings = useStore((s) => s.updateSettings);
+  return (
+    <div className="space-y-2">
+      <button className="btn btn-primary w-full" disabled={active} onClick={() => updateSettings({ model: "standard" }, "model")}>
+        {active ? "Using the new Standard" : "Switch to the new Standard"}
+      </button>
+      <p className="text-sm text-text-2">
+        Your monitors keep their settings. To match my test, choose
+        "Use 0.85 and two out of three" in each monitor's Tune tab.
+      </p>
+    </div>
+  );
+}
+
+const AUTO_UPDATE = setting("settings:updates", <AutoUpdateToggle />);
 
 export const INTRO: GuideSection[] = [
   {
@@ -48,8 +69,8 @@ export const INTRO: GuideSection[] = [
       <>
         PrintGuard runs a vision model locally on your own hardware to watch your printer cameras for failures. If a
         defect stays on screen for long enough, it pauses or cancels the print and sends you a snapshot alert. Your
-        frames stay on your network and nothing leaves unless it goes to your own alert channels, your MQTT broker, or
-        frames you choose to share for model training.
+        pictures stay on your network unless you set up external alerts or MQTT, allow a plugin to send them, or
+        share them for model training.
       </>
     ),
   },
@@ -109,9 +130,8 @@ export const INTRO: GuideSection[] = [
     title: "Pick a detection model",
     body: (
       <>
-        Light is the default and catches as many failed prints as Standard at around 2.5x the speed. Standard is the
-        most accurate frame by frame if your hardware has room for it. You can switch models any time under Settings, in
-        Detection.
+        I recommend Standard. It caught the most failed prints in my tests and it's the default on new installs.
+        Light is quicker if you're running several cameras or a slower computer. You can switch any time in Settings, Detection.
       </>
     ),
     visual: <ModelPicker />,
@@ -171,21 +191,39 @@ export interface GuidePage {
 
 export const WHATS_NEW: Release[] = [
   {
-    version: "3.1.0",
+    version: "3.2.0",
     pages: [
       {
-        id: "light",
+        id: "standard",
         led: "led-infer",
-        title: "Light has been retrained",
+        title: "Standard is now the default",
         body: (
           <>
-            Light was retrained on the frames you've sent from your prints. It catches as many failed prints as Standard
-            in my tests, 10 of 20 where it used to catch 5, at the same size and speed. New installs start on it, and
-            you can switch to it here.
+            I recommend switching to the new Standard. On the same 268 saved prints, it caught 26 of 47 failures,
+            up from 18 with the previous Standard. It raised false alarms on 7 of 221 good prints, down from 25.
+            If you're already using Standard, you've got the new model.
           </>
         ),
-        visual: <ModelPicker />,
+        visual: setting("settings:model", <StandardSwitch />),
       },
+      {
+        id: "second-opinion",
+        led: "led-infer",
+        title: "Get a second opinion",
+        body: (
+          <>
+            You can now ask a vision model to suggest what went wrong or check an alert before your phone goes off.
+            Install Second opinion in Settings, Plugins and choose it in the monitor's Configure tab. It sends pictures
+            to the service you choose. A model can miss a failure, so printer actions never wait for it.
+          </>
+        ),
+        action: { to: "/settings/plugins", label: "Browse plugins" },
+      },
+    ],
+  },
+  {
+    version: "3.1.0",
+    pages: [
       {
         id: "control",
         led: "led-on",
@@ -251,8 +289,8 @@ export const GUIDE: GuideSection[] = [
       <>
         PrintGuard watches your printer cameras with a local vision model, pauses or cancels the print if a failure
         holds, and sends a snapshot to your phone. There's no cloud account or subscription, and your camera frames stay
-        on your own hardware unless they're going to your alert channels, your MQTT broker, or frames you manually send
-        in to help train future models.
+        on your own hardware unless they're going to your alert channels, your MQTT broker or a plugin you've let send
+        them, or you share them after a print to help train future models.
       </>
     ),
   },
@@ -325,9 +363,9 @@ export const GUIDE: GuideSection[] = [
     shot: "tuning",
     body: (
       <>
-        Every frame gets a score for how likely the print is failing. <strong>Alert threshold</strong> sets how high
-        that score needs to go, and <strong>consecutive detections</strong> sets how many flagged frames in a row it
-        takes before PrintGuard acts. You can dial both in per monitor under Tune.
+        <strong>Alert threshold</strong> sets the score a frame needs to count as a defect. Standard normally needs
+        the latest frame and at least one of the previous two to reach it, then checks the whole view. You can choose
+        consecutive detections instead in Tune.
       </>
     ),
   },
@@ -417,7 +455,7 @@ export const GUIDE: GuideSection[] = [
       <>
         Extend the dashboard or hub with plugins from the catalogue, a GitHub repo or a zip file. Everything runs in a
         sandbox and can only touch what you approve. <strong>Picture in picture</strong>, <strong>Alert sounds</strong>,{" "}
-        <strong>Progress reports</strong> and <strong>Spotify</strong> are ready to install in the catalogue.{" "}
+        <strong>Progress reports</strong>, <strong>Second opinion</strong> and <strong>Spotify</strong> are ready to install in the catalogue.{" "}
         <a className={link} href={docs("plugin-development.md")} target="_blank" rel="noreferrer">
           Writing a plugin <NewTab />
         </a>

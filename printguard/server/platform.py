@@ -832,6 +832,14 @@ class ServerPlatform:
         notices, self._notices = self._notices, []
         return notices
 
+    async def screen(self, rgb: np.ndarray) -> bool:
+        """Checks whether the frame needs Standard’s main detector."""
+        return await self._inference.screen(rgb)
+
+    async def confirm(self, rgb: np.ndarray) -> bool:
+        """Confirms a possible Standard alert against the whole view."""
+        return await self._inference.confirm(rgb)
+
     async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
         """Scores a frame with the loaded model through the selected hardware provider."""
         return await self._inference.infer(rgb)

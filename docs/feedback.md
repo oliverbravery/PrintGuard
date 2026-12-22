@@ -10,6 +10,7 @@ PrintGuard keeps a handful of frames locally on your hub from each print. Once a
 
 - [What's kept on your hub](#whats-kept-on-your-hub)
 - [Reviewing a print](#reviewing-a-print)
+- [Build plate photos](#build-plate-photos)
 - [What's sent](#whats-sent)
 - [Limits](#limits)
 - [Having your frames deleted](#having-your-frames-deleted)
@@ -19,15 +20,16 @@ PrintGuard keeps a handful of frames locally on your hub from each print. Once a
 
 | Frame type | Kept per print |
 |---|---|
+| Optional build plate photo | One, kept separately from the failure labels |
 | Frames that triggered a defect alert | Up to the last 40 |
-| The frames in a row that built up to an alert | All of them for the first alert of each streak, up to 60, dropping the oldest alert's first |
+| The flagged frames that built up to an alert, including a hit before a one-frame gap with Standard | All of them for the first alert of each streak, up to 60, dropping the oldest alert's first |
 | Spikes, the highest-scoring frames at or over the alert threshold that didn't trigger an alert (at least a minute apart) | Up to 5 |
 | Near misses, the highest-scoring frames that stayed below the alert threshold (at least a minute apart) | Up to 5 |
 | Regular frames spread evenly across the print | Up to 19, starting at one per minute |
 
-Regular frames and near misses start once a linked printer reports it's printing and past 0%, so the empty bed while it heats and levels isn't kept. Monitors without a printer, or whose printer hasn't answered yet, start straight away. Each kept frame also notes what was true when it was scored, which is listed under [What's sent](#whats-sent).
+Regular frames and near misses start once a linked printer reports it's printing and past 0%, so these picks skip heating and levelling. Monitors without a printer, or whose printer hasn't answered yet, start straight away. Each kept frame also notes what was true when it was scored, which is listed under [What's sent](#whats-sent).
 
-Frames are saved exactly as the model saw them (after rotation, crop and brightness/contrast/sharpness adjustments), and anything larger than 512px on its shorter side is scaled down to 512px. Everything is stored inside the hub's data directory, so it survives restarts. Across all monitors, the hub keeps the last 20 prints or 200 MB (whichever hits first), pruning the oldest finished prints first. Any print currently queued to send is kept until it finishes uploading or you cancel it, and doesn't count against the 20-print cap. Alert frames are the same snapshots shown under **Risky moments** on the history page. Deleting a monitor removes all saved prints belonging to it, including any waiting to be reviewed or sent.
+Frames use the same camera settings as the model (after rotation, crop and brightness/contrast/sharpness adjustments), and anything larger than 512px on its shorter side is scaled down to 512px. Everything is stored inside the hub's data directory, so it survives restarts. Across all monitors, the hub keeps the last 20 prints or 200 MB (whichever hits first), pruning the oldest finished prints first. Any print currently queued to send is kept until it finishes uploading or you cancel it, and doesn't count against the 20-print cap. Alert frames are the same snapshots shown under **Risky moments** on the history page. Deleting a monitor removes all saved prints belonging to it, including any waiting to be reviewed or sent.
 
 PrintGuard also records one frame every 5 seconds during a print so you can scrub through the whole job during review and pull in moments PrintGuard didn't pick automatically. An 8-hour print takes around 100 MB. Recordings are deleted automatically once you send or ignore the print, or after 7 days (you can change that to 3 or 14 days, or turn recordings off entirely). Total recording storage is capped at 2 GB, dropping the oldest first. When you press **Send**, the recorded frames that go with your chosen frames are copied at 320px first, since the recording is deleted then.
 
@@ -50,16 +52,30 @@ Under each frame are the recorded frames that go with it, from about 15 and 60 s
 
 Clicking **Ignore** deletes the print's saved frames and recording from your hub (showing you how much disk space it'll free first) and removes its alert snapshots from risk history.
 
+## Build plate photos
+
+I'd like to train a model to spot what's left on the build plate. You can skip this section and send your usual print feedback.
+
+1. In **Review**, use **Take photo** when you've removed the print and put the plate back. You can also scrub through a recording and choose **Use as bed photo**. Both work without printer status.
+2. Tap the photo to see the whole picture. If the plate is fitted and you can see the entire printable area is clear, choose **Yes, include as clear**. Under **Other label**, choose **Occupied** for a part, brim or object, **Debris** for loose scraps, **Purge only** for a single purge line on an otherwise visibly clear bed, **Plate missing** for an exposed base or **Can't tell** if you're unsure. A partial view can show an object but can't establish that the bed is clear.
+3. **Change label** corrects your choice. **Leave out** keeps the photo out of the upload. The × deletes the bed photo from the review. Replacing it clears your label. Check the count before pressing **Send**. To send just the bed photo, clear the print frames first, then label the photo.
+
+If you turn on **Suggest a build plate photo for review** under **Settings** -> **Storage**, PrintGuard can keep one photo automatically. This is off by default. It uses a recent camera frame from before a confirmed library print, or takes one when a linked printer goes from idle to [preparing](printers.md#preparing-a-print). If neither is available, it can take one when the printer reports a successful finish. Joining midway, resuming or reconnecting won't count as a start. None of this controls the printer.
+
+The camera keeps its crop, rotation and adjustments. Check the background before sharing. A photo waits on the hub for up to seven days after the print ends or you take it, whichever is later, within the usual review storage limits. Sending or ignoring the review removes the photo. A queued photo stays until the upload completes or you cancel it. Switching off reviews deletes the photos too.
+
 ## What's sent
 
-When you press **Send**, PrintGuard uploads:
+A build plate photo only goes when you label it and press **Send**. It counts as one frame and carries your bed label, capture time and source, random hub, print and frame IDs, printer integration and model if set, and PrintGuard version. It goes without a defect score, recording context or score trace. If you pick a recording frame already in the grid, it goes once with the bed label. The original recording follows its usual retention rules.
+
+For ordinary print frames, pressing **Send** uploads the following.
 
 - The frames you chose to keep, along with your labels.
 - Up to two frames from the recording with each frame, except those that built up to an alert, the nearest to 15 and 60 seconds before it and how many seconds earlier each was. They're 320px on their shorter side, carry no label and never come from before a pause or from within 15 seconds of a frame you left out.
 - With the first frame, the print's score trace described under [What's kept on your hub](#whats-kept-on-your-hub), plus the alert settings and model and the IDs of the alert frames you sent. A long print's trace uses wider buckets to stay under 32 KB.
 - Each frame's risk score, timestamp and kind (alert, built up to an alert, spike, near miss, regular, or added from the recording).
 - The detection model and runtime that scored each frame, how many frames in a row had scored at or over the threshold, the printer's status and progress at the time, and whether the camera has a crop (so the frame was scored square by square).
-- The monitor's alert threshold, frames in a row, cooldown and defect action when each frame was scored. Frames added from the recording only have a score and timestamp, so they go with the monitor's settings at the time of sending and without the rest of the line above.
+- The monitor's alert threshold, frames in a row, cooldown and defect action when each frame was scored, and whether Standard used Two out of three. Frames added from the recording only have a score and timestamp, so they go with the monitor's settings at the time of sending and without the rest of the line above.
 - For an alert, what PrintGuard did to the printer and, after a pause, whether the print was resumed. Frames that built up to an alert carry that alert's ID.
 - How the print ended (finished, cancelled or an error), where the printer says. [Printers](printers.md#how-a-print-ended) lists what each one can tell.
 - A random ID for the print and for each frame.
@@ -88,6 +104,7 @@ Because I run the inbox on Cloudflare's free tier out of pocket, there are a few
 | Per hub | 60 frames a day | "You've sent as many frames as one PrintGuard can in a day." |
 | Per network | 120 frames a day, 3 new hubs | "Your network has sent as many frames as it can today." |
 | Global (everyone) | 1,000 frames a day | "PrintGuard has had all the frames it can take today." |
+| Inbox operations over 32 UTC days | 800,000 writes and listing pages combined, 8 million duplicate checks | Same global message. The hub tries again after midnight UTC |
 | Total bucket size | 5 GB | "The inbox for training frames is full." The Worker re-measures the bucket at most once an hour, so it reopens within an hour after I pull frames down |
 | Single frame size | 150 KB | Silent. The hub shrinks the frame once and skips it if it's still over the cap |
 | Context frames | 2 per frame, 60 KB each | Silent. One over the cap is left out |
@@ -96,7 +113,7 @@ Because I run the inbox on Cloudflare's free tier out of pocket, there are a few
 
 A frame goes in one upload with its context frames and the trace, so it counts once towards the daily limits and at its full size towards the 5 GB cap. Daily counters reset at midnight UTC, and the review page shows that time converted to your local time zone. Queued prints have **Try now** and **Cancel sending** buttons on their review page. Skipped frames don't count as sent. If a frame gets uploaded twice, the Worker acknowledges it without storing a duplicate (keeping the labels from the first upload). A resend on the same day isn't counted again, but one on a later day counts towards that day's limit. If zero frames from a print could be sent, the print returns to waiting for review. The hub strips control characters from printer models, and the Worker rejects frames with control characters or RFC 2047 encoded words (like `=?utf-8?q?x?=`) in labels, incomplete JPEGs, or images larger than 4096×4096.
 
-Since the 1,000-frame global daily cap is shared across all users, a few busy days can fill it up; your queued frames just sit safely on your hub and go out once it resets.
+I count each R2 request the Worker attempts, including failed writes and each page of a bucket recount. A same-day retry uses a duplicate check even though it takes no extra upload slot. I keep only the totals for today and the previous 31 UTC dates so the window covers a full billing month even when it starts partway through a day. At midnight the oldest day drops out. Downloads through my pull script and any other use of the Cloudflare account sit outside these limits.
 
 ## Having your frames deleted
 

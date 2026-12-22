@@ -23,8 +23,9 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine
 
 import numpy as np
 
-from . import credentials, feedback, gcode, logs, oauth, plugins, reports, updates, urls, vision
+from . import credentials, feedback, gcode, logs, oauth, plugins, reports, updates, urls, verification, vision
 from .adapters import Adapter
+from .bed_photos import BedPhotos
 from .cameras import declared_camera_id, same_stream, sanitise_camera, sanitise_source, stored_camera, tidy_stream_url
 from .history import MonitorHistory
 from .integrations import INTEGRATIONS, DeviceAction, DeviceStatus, integrations_meta
@@ -142,12 +143,13 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "themes": [],
     "glass": {"opacity": 0.0, "tone": 0.0},
     "layout": {},
-    "model": "light",
+    "model": "standard",
     "inference_runtime": "auto",
     "catalogue_url": plugins.CATALOGUE_URL,
     "fault_grace_s": GRACE_DEFAULT_S,
     "preheat": PREHEAT_DEFAULTS,
     "feedback": "ask",
+    "bed_photos": False,
     "recording_days": 7,
 }
 
@@ -177,6 +179,7 @@ class Engine:
         self.monitors: dict[str, dict[str, Any]] = {}
         self.history: dict[str, MonitorHistory] = {}
         self.reviews = ReviewLibrary(platform)
+        self.bed_photos = BedPhotos(self)
         self.feedback_token: str | None = None
         self._sends: dict[str, asyncio.Task[None]] = {}
         self._send_requests: dict[str, list[Any]] = {}
@@ -192,7 +195,7 @@ class Engine:
         self._install_update_after = 0.0
         self._installing_update = False
         self.releases: list[dict[str, Any]] = []
-        self.scheduler = Scheduler(platform, self.cameras, self._on_result, self._on_pipeline_error)
+        self.scheduler = Scheduler(platform, self.cameras, self._infer_camera, self._on_result, self._on_pipeline_error)
         self.watchdog = Watchdog(self)
         self.sockets = SocketBroker(platform.open_socket, self.emit)
         self.oauth = oauth.OAuthFlows(platform.http)
@@ -237,6 +240,7 @@ class Engine:
             "print.start": self._cmd_print_start,
             "monitor.add": self._cmd_monitor_add,
             "monitor.update": self._cmd_monitor_update,
+            "monitor.verification": self._cmd_monitor_verification,
             "monitor.remove": self._cmd_monitor_remove,
             "history.get": self._cmd_history_get,
             "review.get": self._cmd_review_get,
@@ -245,6 +249,7 @@ class Engine:
             "review.dismiss": self._cmd_review_dismiss,
             "review.delete": self._cmd_review_delete,
             "review.add": self._cmd_review_add,
+            "review.bed": self._cmd_review_bed,
             "recording.frame": self._cmd_recording_frame,
             "recording.delete": self._cmd_recording_delete,
             "snapshot.get": self._cmd_snapshot_get,
@@ -343,6 +348,7 @@ class Engine:
         for monitor in self.monitors.values():
             if monitor["printer_id"] and self.printers.get(monitor["printer_id"]) is None:
                 monitor["printer_id"] = ""
+                verification.clear(monitor)
                 self._warn_at_start(f"Monitor '{monitor['name']}' was bound to a printer that could not be read, so it is no longer linked to one and no longer pauses or cancels a print")
         try:
             await self.reviews.load_recordings()
@@ -763,22 +769,27 @@ class Engine:
         Applies the camera's image pipeline (rotation, crop, adjustments) so the
         snapshot matches the live view and the frame the model infers on.
         """
+        frame = await self.camera_frame(camera_id)
+        return await self.platform.encode_jpeg(frame.rgb) if frame is not None else None
+
+    async def camera_frame(self, camera_id: str, after: float | None = None) -> Frame | None:
+        """Gets the latest transformed frame with its identity intact.
+
+        Args:
+            camera_id: The registered camera.
+            after: A sequence already seen.
+
+        Returns:
+            A distinct frame, or None when unavailable.
+        """
         camera = self.cameras.get(camera_id)
         if camera is None or camera.frame_source is None:
             return None
         frame = await camera.frame_source.grab()
-        if frame is None:
+        if frame is None or frame.seq == after:
             return None
-        rgb = await asyncio.to_thread(
-            vision.transform,
-            frame.rgb,
-            rotation=camera.rotation,
-            crop=camera.crop,
-            brightness=camera.brightness,
-            contrast=camera.contrast,
-            sharpness=camera.sharpness,
-        )
-        return await self.platform.encode_jpeg(rgb)
+        rgb = await asyncio.to_thread(vision.transform, frame.rgb, **camera.view())
+        return Frame(rgb=rgb, seq=frame.seq, ts=frame.ts)
 
     async def classify(self, data: bytes) -> dict[str, Any]:
         """Classifies a supplied frame, returning the model's verdict and defect score.
@@ -813,7 +824,7 @@ class Engine:
 
     def sync_cameras(self) -> None:
         """Recomputes which cameras are inferred on and which keep capturing."""
-        self.cameras.sync_in_use(self.monitors, self.printers, self.watchdog.awaited_cameras())
+        self.cameras.sync_in_use(self.monitors, self.printers, self.watchdog.awaited_cameras() | self.bed_photos.waking.keys())
 
     def settle_overrides(self) -> bool:
         """Hands every monitor started or stopped by hand back to Auto-detect once its print has moved on, returning whether any did."""
@@ -855,7 +866,7 @@ class Engine:
     def _attach_source(self, camera: Camera, source: FrameSource) -> None:
         """Hands a camera the frame source that was opened for it."""
         camera.frame_source = source
-        source.set_monitoring(camera.in_use or camera.id in self.watchdog.awaited_cameras())
+        source.set_monitoring(camera.in_use or camera.id in self.watchdog.awaited_cameras() or camera.id in self.bed_photos.waking)
         if source.fps > 0:
             camera.max_fps = source.fps
 
@@ -932,7 +943,8 @@ class Engine:
                     self._schedule_attach(camera)
             elif camera.frame_source.fps > 0:
                 camera.max_fps = camera.frame_source.fps
-        if self.settle_reviews() or self._stores_unsaved:
+        self.bed_photos.expire()
+        if self.settle_reviews() or self._stores_unsaved or await self.reviews.expire_beds(time.time()):
             self.save()
         await self._tidy_up("delete a print's recording", self.reviews.tidy_recordings(time.time(), self.settings["recording_days"]))
         if self.settings["feedback"] == "ask":
@@ -1036,7 +1048,21 @@ class Engine:
     def _on_pipeline_error(self, message: str) -> None:
         self.emit({"event": "error", "message": message})
 
-    async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any]) -> None:
+    async def _infer_camera(self, camera: Camera, rgb: np.ndarray) -> tuple[dict[str, Any], bool]:
+        frames = vision.squares(rgb) if camera.crop else [rgb]
+        if self.settings["model"] != "standard":
+            return await infer_squares(self.platform, frames), True
+        watching = [m for mid in self.monitors if (m := self._watching_through(mid, camera))]
+        screen = not any(self.watchdog.supported(m["id"]) for m in watching)
+        result = await infer_squares(self.platform, frames, screen=screen)
+        needs_check = any(
+            result["defect_score"] >= m["threshold"]
+            and (not self.watchdog.uses_vote(m) or self.watchdog.supported(m["id"], complete=True))
+            for m in watching
+        )
+        return result, needs_check and await self.platform.confirm(rgb)
+
+    async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any], confirmed: bool) -> None:
         """Scores a frame for every monitor watching through its camera.
 
         Each monitor is read afresh when its turn comes and again after
@@ -1065,12 +1091,13 @@ class Engine:
                         "ms": self.scheduler.stats()["infer_ms"],
                     }
                 )
-            streak, fired = await self.watchdog.on_score(monitor, frame, score)
+            streak, fired = await self.watchdog.on_score(monitor, frame, score, confirmed)
             monitor = self._watching_through(monitor_id, camera)
             if monitor is not None and self.settings["feedback"] == "ask":
                 printer = self.printers.get(monitor["printer_id"])
                 scoring = Scoring(
                     model=self.settings["model"],
+                    standard_vote=self.watchdog.uses_vote(monitor),
                     runtime=self.platform.inference_runtime,
                     tiled=bool(camera.crop),
                     streak=streak,
@@ -1079,7 +1106,10 @@ class Engine:
                     **{key: monitor[key] for key in ALERT_RULE},
                 )
                 try:
-                    if await self.reviews.sample(monitor, frame, score, ts, scoring, fired, recording=self.settings["recording_days"] > 0, answered=printer is None or printer.reported_status is not None):
+                    changed = await self.reviews.sample(monitor, frame, score, ts, scoring, fired, recording=self.settings["recording_days"] > 0, answered=printer is None or printer.reported_status is not None)
+                    if monitor_id in self.bed_photos.pending and printer and scoring.status == "printing":
+                        changed |= await self.bed_photos.attach(monitor, printer)
+                    if changed:
                         self.save()
                 except Exception as exc:
                     self.report_failure(f"keeping a frame of '{monitor['name']}' for review", exc)
@@ -1096,7 +1126,7 @@ class Engine:
         """
         if monitor_id not in self.monitors:
             return
-        self.history.setdefault(monitor_id, MonitorHistory()).record_alert(alert["ts"], alert["score"], alert["action"])
+        self.history.setdefault(monitor_id, MonitorHistory()).record_alert(alert)
         await self.reviews.keep_alert(monitor_id, alert, frame)
         self.save()
 
@@ -1182,33 +1212,38 @@ class Engine:
             printer = self.printers.get(monitor.get("printer_id") or "")
             print_details = {
                 "print": review.id,
-                **{key: monitor[key] for key in ALERT_RULE},
                 "version": self.platform.version,
                 "provider": printer.provider if printer else "none",
                 "printer": submission["printer"],
-                "outcome": review.outcome,
             }
             submission["code"] = submission["retry_at"] = None
-            trace = await self.reviews.trace(review) if not submission["sent"] else None
-            for frame in review.unsent():
-                frame_details = {
-                    **{key: frame.get(key) for key in SCORED_KEYS},
-                    "frame": frame["id"],
-                    "label": submission["labels"][frame["id"]],
-                    "kind": frame["kind"],
-                    "score": frame["score"],
-                    "ts": frame["ts"],
-                    "alert": frame.get("alert"),
-                    "action": frame.get("action"),
-                    "resumed": frame["pause"] == "resumed" if "pause" in frame else None,
-                }
-                details = {key: value for part in (print_details, frame_details) for key, value in part.items() if value is not None}
-                context = await self.reviews.read_context(review.id, submission["context"].get(frame["id"], []))
-                if context:
-                    details["context_offsets"] = [round(frame["ts"] - ts, 1) for ts, _ in context]
-                taken = await self._send_frame(frame_key(review.id, frame["id"]), details, [jpeg for _, jpeg in context], trace)
-                if taken:
-                    trace = None
+            unsent = sorted(review.unsent(), key=lambda frame: frame["kind"] == "bed")
+            with_trace = not submission["sent"] and any(frame["kind"] != "bed" for frame in unsent)
+            trace = await self.reviews.trace(review) if with_trace else None
+            for frame in unsent:
+                details = {**print_details, "frame": frame["id"], "kind": frame["kind"], "ts": frame["ts"]}
+                label = submission["labels"][frame["id"]]
+                if frame["kind"] == "bed":
+                    details.update(bed_state=label, capture_stage=frame["capture_stage"])
+                    taken = await self._send_frame(frame_key(review.id, frame["id"]), details, [], None)
+                else:
+                    frame_details = {
+                        **{key: monitor[key] for key in ALERT_RULE},
+                        **{key: frame.get(key) for key in SCORED_KEYS if frame.get(key) is not None},
+                        "outcome": review.outcome,
+                        "label": label,
+                        "score": frame["score"],
+                        "alert": frame.get("alert"),
+                        "action": frame.get("action"),
+                        "resumed": frame["pause"] == "resumed" if "pause" in frame else None,
+                    }
+                    details.update({key: value for key, value in frame_details.items() if value is not None})
+                    context = await self.reviews.read_context(review.id, submission["context"].get(frame["id"], []))
+                    if context:
+                        details["context_offsets"] = [round(frame["ts"] - ts, 1) for ts, _ in context]
+                    taken = await self._send_frame(frame_key(review.id, frame["id"]), details, [jpeg for _, jpeg in context], trace)
+                    if taken:
+                        trace = None
                 chosen = review.submission
                 if chosen is not None and frame["id"] in chosen["labels"]:
                     if taken:
@@ -1392,17 +1427,14 @@ class Engine:
         settings = sanitise_camera(
             camera.id,
             message.get("patch", {}),
-            {
-                "brightness": camera.brightness,
-                "contrast": camera.contrast,
-                "sharpness": camera.sharpness,
-                "crop": camera.crop,
-                "rotation": camera.rotation,
-                "detect_fps": camera.detect_fps,
-            },
+            {**camera.view(), "detect_fps": camera.detect_fps},
         )
         if "name" in message.get("patch", {}):
             camera.name = settings["name"]
+        if any(settings[key] != value for key, value in camera.view().items()):
+            for monitor in self.monitors.values():
+                if monitor["camera_id"] == camera.id:
+                    self.watchdog.drop_streak(monitor["id"])
         camera.brightness = settings["brightness"]
         camera.contrast = settings["contrast"]
         camera.sharpness = settings["sharpness"]
@@ -1461,6 +1493,7 @@ class Engine:
         for monitor in self.monitors.values():
             if monitor["camera_id"] == camera_id:
                 monitor["camera_id"] = ""
+                verification.clear(monitor)
 
     async def reconcile_declared_cameras(self) -> None:
         """Matches the registry to the video devices the deployment declares.
@@ -1658,6 +1691,10 @@ class Engine:
         if was != (existing.provider, existing.config):
             existing.device_state = None
             existing.reported_status = None
+            existing.clear_print()
+            for monitor in self.monitors.values():
+                if monitor["printer_id"] == existing.id:
+                    verification.clear(monitor)
             await self._tidy_up(f"close the old connection to printer '{existing.name}'", INTEGRATIONS[was[0]].close(was[1]))
         if was[0] != existing.provider:
             for camera in [c for c in self.cameras.values() if c.printer_id == existing.id]:
@@ -1676,6 +1713,7 @@ class Engine:
         for monitor in self.monitors.values():
             if monitor.get("printer_id") == message["id"]:
                 monitor["printer_id"] = ""
+                verification.clear(monitor)
 
     async def _cmd_printer_action(self, message: dict[str, Any]) -> None:
         printer = self.printers.get(message["id"])
@@ -1827,6 +1865,9 @@ class Engine:
         record = self.prints.remove(message["id"])
         if not record:
             raise LookupError(f"no print {message['id']}")
+        for printer in self.printers.values():
+            if printer.tracked_print is record:
+                printer.clear_print()
         files = self.platform.files
         await self._tidy_up(f"delete the stored file of '{record.name}'", files.remove(record.file_key))
         await self._tidy_up(f"delete the preview of '{record.name}'", files.remove(record.thumbnail_key))
@@ -1872,7 +1913,12 @@ class Engine:
                 data = await self.platform.files.read(record.file_key)
             except FileNotFoundError:
                 raise RuntimeError(f"print {record.id!r} has lost its file") from None
-            await adapter.print_file(self.service_http, printer.config, printer_filename(record.name, record.ext), data)
+            filename = printer_filename(record.name, record.ext)
+            config = printer.config
+            self.bed_photos.before_start(printer, record)
+            await adapter.print_file(self.service_http, config, filename, data)
+            if printer.config is config and self.prints.get(record.id) is record:
+                printer.track_print(record, filename)
         except asyncio.CancelledError:
             self.emit({"event": "error", "message": f"Sending {record.name} to {printer.name} was interrupted, so check whether it started", "req_id": message.get("req_id")})
             raise
@@ -1884,7 +1930,8 @@ class Engine:
 
     async def _cmd_monitor_add(self, message: dict[str, Any]) -> None:
         monitor_id = uuid.uuid4().hex[:8]
-        monitor = sanitise_monitor(monitor_id, message.get("monitor", {}))
+        defaults = {"threshold": 0.85} if self.settings["model"] == "standard" else {}
+        monitor = sanitise_monitor(monitor_id, {**defaults, **message.get("monitor", {})})
         self._require_bound(monitor, MONITOR_DEFAULTS)
         self.monitors[monitor_id] = monitor
         logger.info("monitor %s registered", monitor_id)
@@ -1912,17 +1959,43 @@ class Engine:
             raise LookupError(f"no monitor {message['id']}")
         updated = sanitise_monitor(message["id"], message.get("patch", {}), existing)
         self._require_bound(updated, existing)
+        rebound = any(updated[key] != existing[key] for key in ("camera_id", "printer_id"))
+        if rebound:
+            verification.clear(updated)
+        if rebound or not monitor_on(updated):
+            self.bed_photos.pending.pop(message["id"], None)
         self.monitors[message["id"]] = updated
-        if updated["camera_id"] != existing["camera_id"] or not monitor_watching(updated, self.printers):
+        vote = self.watchdog.uses_vote(updated)
+        rule_changed = vote != self.watchdog.uses_vote(existing) or (not vote and updated["consecutive"] != existing["consecutive"])
+        if rebound or rule_changed or updated["threshold"] != existing["threshold"] or not monitor_watching(updated, self.printers):
             self.watchdog.drop_streak(updated["id"])
         if not monitor_on(updated):
             updated["alert"] = None
+
+    async def _cmd_monitor_verification(self, message: dict[str, Any]) -> None:
+        monitor = self.monitors.get(message["id"])
+        if not monitor:
+            raise LookupError(f"no monitor {message['id']}")
+        verifier, context = message["verifier"], message.get("context_plugin", "")
+        if not isinstance(verifier, str) or not isinstance(context, str):
+            raise ValueError("Choose workers by plugin id")
+        identify, verify = message.get("identify", False), message.get("verify", True)
+        if not isinstance(identify, bool) or not isinstance(verify, bool):
+            raise ValueError("Choose whether to identify failures and verify notifications")
+        selection = {"verifier": verifier, "context_plugin": context, "identify": identify, "verify": verify}
+        if verifier or context:
+            verification.workers(self, selection)
+        monitor = self.monitors[monitor["id"]] = monitor.copy()
+        verification.clear(monitor)
+        if verifier:
+            monitor["verification"] = selection
 
     async def _cmd_monitor_remove(self, message: dict[str, Any]) -> None:
         if self.monitors.pop(message["id"], None) is None:
             raise LookupError(f"no monitor {message['id']}")
         logger.info("monitor %s removed", message["id"])
         self.watchdog.forget(message["id"])
+        self.bed_photos.pending.pop(message["id"], None)
         self.history.pop(message["id"], None)
         await self._tidy_up("delete the kept frames of a removed monitor", self.reviews.forget(message["id"]))
         self._results.pop(message["id"], None)
@@ -1943,8 +2016,8 @@ class Engine:
         review = self.reviews.get(message["id"])
         if review is None:
             raise LookupError(f"no review {message['id']}")
-        frames = [{**frame, "context": self.reviews.context(review, frame)} for frame in review.frames]
-        self._reply({"event": "review", **review.public(), "frames": frames, "timeline": self.reviews.timeline(review.id), "req_id": message.get("req_id")})
+        frames = [{**frame, "context": self.reviews.context(review, frame)} for frame in review.frames if frame["kind"] != "bed"]
+        self._reply({"event": "review", **review.public(), "bed": review.bed, "frames": frames, "timeline": self.reviews.timeline(review.id), "req_id": message.get("req_id")})
 
     async def _cmd_review_send(self, message: dict[str, Any]) -> None:
         """Records the frames a reviewer chose and starts uploading them.
@@ -1967,6 +2040,7 @@ class Engine:
             failures=set(message.get("failures") or []),
             removed=set(message.get("removed") or []),
             printer=printer.model if printer else "",
+            bed=message.get("bed"),
         )
         self._start_send(review, message.get("req_id"))
 
@@ -1992,6 +2066,27 @@ class Engine:
         """
         self._require_feedback_on()
         await self.reviews.add(message["id"], message["index"], message["label"])
+        await self._cmd_review_get(message)
+
+    async def _cmd_review_bed(self, message: dict[str, Any]) -> None:
+        """Previews a new bed photo on a finished review, or discards the current one."""
+        self._require_feedback_on()
+        review = self.reviews.get(message["id"])
+        if not review or review.status not in ("ready", "skipped", "dismissed"):
+            raise ValueError("choose a finished, unsent print")
+        if message.get("remove"):
+            await self.reviews.set_bed(review, "manual", 0, None)
+        elif "index" in message:
+            ts, _, jpeg = await self.reviews.recorded_frame(review.id, message["index"])
+            self._require_feedback_on()
+            await self.reviews.set_bed(review, "recording", ts, jpeg)
+        else:
+            monitor = self.monitors[review.monitor_id]
+            frame = await self.bed_photos.fresh(monitor["camera_id"])
+            self._require_feedback_on()
+            if not frame or self.monitors.get(review.monitor_id) is not monitor:
+                raise ValueError("could not get a fresh bed photo from this camera")
+            await self.reviews.set_bed(review, "manual", frame.ts, frame)
         await self._cmd_review_get(message)
 
     async def _cmd_recording_frame(self, message: dict[str, Any]) -> None:
@@ -2096,10 +2191,15 @@ class Engine:
             NOTIFIERS[provider].require(config)
         if any(settings[key] != self.settings[key] for key in INFERENCE_SETTINGS):
             await self._switch_inference(settings)
+        if settings["model"] != self.settings["model"]:
+            for mid in self.monitors:
+                self.watchdog.drop_streak(mid)
         switched_on = any(settings[key] and not self.settings[key] for key in ("update_check", "auto_update"))
         self.settings = {**self.settings, **{key: settings[key] for key in patch}}
         if switched_on and settings["update_check"]:
             self._hold("the update check", self._update_now())
+        if not self.bed_photos.automatic:
+            self.bed_photos.pending.clear()
         if patch.get("feedback") == "off":
             await self._tidy_up("delete the frames kept for review", self.reviews.stop_asking())
         logger.info("settings updated: %s", sorted(patch))
@@ -2302,6 +2402,8 @@ class Engine:
             logger.warning("plugin %s signs in somewhere new, so it was signed out", manifest["id"])
         enabled = bool(existing and existing.enabled and plugins.consented(manifest, granted))
         stood_down = existing is not None and existing.enabled and existing.may("gate") and not enabled
+        if not accepted:
+            self._unbind_plugin(manifest["id"])
         self._dropped_gates.discard(manifest["id"])
         self.plugins.add(
             Plugin(
@@ -2328,9 +2430,15 @@ class Engine:
         await self.sockets.drop_for(manifest["id"])
         await self._reload_plugins()
 
+    def _unbind_plugin(self, plugin_id: str) -> None:
+        for monitor in self.monitors.values():
+            if plugin_id in monitor.get("verification", {}).values():
+                verification.clear(monitor)
+
     async def _cmd_plugin_remove(self, message: dict[str, Any]) -> None:
         if not self.plugins.remove(message["id"]):
             raise LookupError(f"no plugin {message['id']}")
+        self._unbind_plugin(message["id"])
         await self._reload_plugins()
 
     async def _cmd_plugin_update(self, message: dict[str, Any]) -> bool | None:
@@ -2527,6 +2635,22 @@ class Engine:
         has been renewed, since it may have been removed or reinstalled while
         the provider answered.
         """
+        response = await self.plugin_http(message)
+        self.emit({"event": "http", "id": message["id"], "tag": str(message.get("tag", "")), **response, "req_id": message.get("req_id")})
+
+    async def plugin_http(self, message: dict[str, Any], validate: Callable[[], None] | None = None) -> dict[str, Any]:
+        """Runs a checked request, leaving delivery of the answer to its caller.
+
+        Args:
+            message: A plugin.http command.
+            validate: Recheck private consent after any sign-in renewal.
+
+        Returns:
+            The HTTP status and response body.
+
+        Raises:
+            PermissionError: If the destination or caller is no longer authorised.
+        """
         url = str(message.get("url", ""))
         if plugins.addresses_a_secret(url):
             raise PermissionError(f"plugin {message['id']} may only use a secret in the path of its address")
@@ -2539,6 +2663,8 @@ class Engine:
         self._spend_request(plugin)
         await self._refresh_sign_in(plugin)
         plugin = self._network_allows(message["id"], url)
+        if validate is not None:
+            validate()
         request = {"url": url, "headers": headers or None, "json": plugins.shallow(message.get("json"), "a request body")}
         usable = plugins.fillable(plugin.secrets)
         blank = plugins.missing_secrets(request, usable)
@@ -2564,17 +2690,10 @@ class Engine:
                     public_only=not plugin.may("net:local"),
                 )
         except Exception as exc:
+            if validate is not None:
+                raise RuntimeError("Verification request failed") from None
             raise self._network_failure(plugin.id, "request", exc) from None
-        self.emit(
-            {
-                "event": "http",
-                "id": plugin.id,
-                "tag": str(message.get("tag", "")),
-                "status": status,
-                "body": body,
-                "req_id": message.get("req_id"),
-            }
-        )
+        return {"status": status, "body": body}
 
     async def _cmd_plugin_socket(self, message: dict[str, Any]) -> None:
         """Opens, writes to or closes a WebSocket a plugin is holding.

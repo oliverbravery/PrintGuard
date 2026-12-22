@@ -21,6 +21,7 @@ MONITOR_DEFAULTS: dict[str, Any] = {
     "override": None,
     "threshold": 0.75,
     "consecutive": 3,
+    "standard_vote": True,
     "notify": False,
     "on_defect": "none",
     "cooldown_s": 60,
@@ -120,10 +121,12 @@ def sanitise_monitor(monitor_id: str, patch: dict[str, Any], base: dict[str, Any
     if unknown:
         raise ValueError(f"a monitor has no {unknown[0]} setting")
     record = {**(base or MONITOR_DEFAULTS), **patch, "id": monitor_id}
+    if "consecutive" in patch and "standard_vote" not in patch:
+        record["standard_vote"] = False
     for key in ("name", "camera_id", "printer_id"):
         if not isinstance(record[key], str):
             raise ValueError(f"a monitor's {key} is text")
-    for key in ("enabled", "notify", "pause_on_camera_loss"):
+    for key in ("enabled", "notify", "pause_on_camera_loss", "standard_vote"):
         if not isinstance(record[key], bool):
             raise ValueError(f"a monitor's {key} is true or false")
     if record["override"] is not None and not isinstance(record["override"], bool):
@@ -150,9 +153,14 @@ def stored_monitor(record: dict[str, Any]) -> dict[str, Any]:
     patch = {key: record[key] for key in MONITOR_DEFAULTS if key in record}
     if "printer_id" in patch and patch["printer_id"] is None:
         patch["printer_id"] = ""
-    return sanitise_monitor(record["id"], patch)
+    monitor = sanitise_monitor(record["id"], patch)
+    selection = record.get("verification")
+    if isinstance(selection, dict) and all(isinstance(selection.get(key), str) for key in ("verifier", "context_plugin")):
+        if all(isinstance(selection.get(key, False), bool) for key in ("verify", "identify")):
+            monitor["verification"] = {"verify": True, "identify": False, **selection}
+    return monitor
 
 
 def persisted_monitor(record: dict[str, Any]) -> dict[str, Any]:
     """Keeps only a monitor's configuration, dropping runtime and retired fields."""
-    return {k: record[k] for k in ("id", *MONITOR_DEFAULTS)}
+    return {k: record[k] for k in ("id", *MONITOR_DEFAULTS, "verification") if k in record}

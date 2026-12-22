@@ -15,18 +15,18 @@ export function RiskMeter({ score, threshold, size = "row" }: { score: number | 
         {score === null ? "-" : `${percent(score)}%`}
         {!hero && <span className="text-xs font-normal text-text-2">{percent(threshold)}%</span>}
       </span>
-      <span className={`block min-w-0 flex-1 ${hero ? "pb-1" : ""}`}>
+      <span className={`block min-w-0 flex-1 ${hero ? "@container pb-1" : ""}`}>
         <span className={`relative block border border-line-0 bg-ink-1 ${hero ? "h-2" : "h-1.5"}`}>
           <span className="block h-full transition-[width] duration-500" style={{ width: `${percent(Math.min(1, Math.max(0, score ?? 0)))}%`, background: colour }} />
           <span className="absolute -inset-y-1 w-0.5 bg-text-0" style={{ left: `${percent(threshold)}%` }} />
         </span>
         {hero && (
           <span aria-hidden className="mono relative mt-1 flex justify-between text-xs text-text-2">
-            <span>0</span>
+            <span className="@max-[15rem]:invisible">0</span>
             <span className="absolute -translate-x-1/2" style={{ left: `${percent(threshold)}%` }}>
               {percent(threshold)}
             </span>
-            <span>100</span>
+            <span className="@max-[15rem]:invisible">100</span>
           </span>
         )}
       </span>

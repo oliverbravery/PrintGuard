@@ -1,0 +1,25 @@
+{
+  "$schema": "https://raw.githubusercontent.com/oliverbravery/PrintGuard/main/plugins/plugin.schema.json",
+  "id": "second-opinion",
+  "name": "Second opinion",
+  "version": "1.1.0",
+  "min_printguard": "3.2.0",
+  "description": "Checks alerts and identifies suspected failures using a vision language model or a decision model you choose.",
+  "author": "oliverbravery",
+  "homepage": "https://github.com/oliverbravery/PrintGuard/tree/main/plugins/second-opinion",
+  "icon": "icon.svg",
+  "media": ["shots/settings.png"],
+  "permissions": ["alert:verify", "camera:frames", "print:preview", "net", "net:local"],
+  "reasons": {
+    "alert:verify": "To skip a notification when the model says the print looks normal.",
+    "camera:frames": "To send the picture that triggered the alert and a newer one, if available, to the endpoint you choose.",
+    "print:preview": "To compare the camera pictures with the expected shape of the print at this layer.",
+    "net": "To send the pictures and any context you've selected to your chosen vision endpoint.",
+    "net:local": "To use a vision model running on your own network."
+  },
+  "surfaces": ["settings"],
+  "urls": ["*://*/chat/completions", "*://*/*/chat/completions", "*://*/decisions", "*://*/*/decisions"],
+  "secrets": {
+    "api_key": "Optional API key for your HTTPS endpoint. Choose whether to send it in the monitor's Configure tab."
+  }
+}

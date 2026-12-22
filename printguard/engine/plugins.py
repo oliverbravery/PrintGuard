@@ -123,6 +123,26 @@ PERMISSIONS: dict[str, dict[str, Any]] = {
         "commands": ["camera.snapshot"],
         "risky": True,
     },
+    "alert:verify": {
+        "label": "Check defect notifications",
+        "description": "Dismiss a push notification on an alert-only monitor where you select this verifier. It can miss a real failure.",
+        "risky": True,
+    },
+    "print:preview": {
+        "label": "See the sliced print",
+        "description": "Read a matching print's metadata, thumbnail and layer preview during a check. These can reveal your design.",
+        "risky": True,
+    },
+    "print:gcode": {
+        "label": "Read the current layer's G-code",
+        "description": "Read the slicer's instructions for the current layer during a check, including any comments in them.",
+        "risky": True,
+    },
+    "print:context": {
+        "label": "Share print details with a verifier",
+        "description": "Pass a note or image to the verifier you pair with this plugin. The verifier may send it to another service.",
+        "risky": True,
+    },
     "history:read": {
         "label": "Read risk history",
         "description": "Every monitor's score history and past alerts.",
@@ -212,6 +232,11 @@ PERMISSION_COMMANDS = {
     command: name for name, spec in PERMISSIONS.items() for command in spec.get("commands", [])
 }
 
+CHECK_PERMISSIONS = {
+    "verify": ("alert:verify", "camera:frames"),
+    "context": ("print:context", "print:preview"),
+}
+
 ASSET_TYPES: dict[str, str] = {
     "png": "image/png",
     "jpg": "image/jpeg",
@@ -271,7 +296,7 @@ EVENTS: dict[str, list[str]] = {
     "result": ["monitor_id", "camera_id", "score", "prediction", "ms", "ts"],
     "alert": ["monitor_id", "score", "action", "ts"],
     "warning": ["monitor_id", "message", "recovered"],
-    "device": ["printer_id", "status", "progress", "job", "remaining_s", "nozzle", "bed", "outcome"],
+    "device": ["printer_id", "status", "progress", "job", "remaining_s", "nozzle", "bed", "outcome", "layer", "layers"],
     "error": ["message"],
     "state": [],
 }

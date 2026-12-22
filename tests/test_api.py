@@ -586,6 +586,16 @@ async def test_heat_route_needs_control_and_returns_the_printer() -> None:
         assert (await client.post("/printers/nope/heat", json={"bed": 60}, headers=control)).status_code == 404
 
 
+async def test_standard_can_switch_between_votes_and_streaks() -> None:
+    async with api(("manage",)) as (client, engine, _platform, mid, _printer, _camera, tokens):
+        headers = {"Authorization": f"Bearer {tokens['manage']}"}
+        assert engine.settings["model"] == "standard" and engine.monitors[mid]["standard_vote"]
+        for active in (False, True):
+            response = await client.patch(f"/monitors/{mid}", json={"standard_vote": active}, headers=headers)
+            assert response.json()["standard_vote"] is active
+            assert engine.watchdog.uses_vote(engine.monitors[mid]) is active
+
+
 async def test_a_number_sent_as_a_boolean_or_text_is_refused_not_converted() -> None:
     async with api(("manage",)) as (client, engine, platform, monitor_id, printer_id, camera_id, tokens):
         manage = {"Authorization": f"Bearer {tokens['manage']}"}
@@ -594,12 +604,13 @@ async def test_a_number_sent_as_a_boolean_or_text_is_refused_not_converted() -> 
             (client.post, f"/printers/{printer_id}/heat", {"bed": "60"}),
             (client.patch, f"/monitors/{monitor_id}", {"threshold": True}),
             (client.patch, f"/monitors/{monitor_id}", {"consecutive": "3"}),
+            (client.patch, f"/monitors/{monitor_id}", {"standard_vote": 1}),
             (client.patch, f"/cameras/{camera_id}", {"brightness": "1.5"}),
         ]
         for send, path, body in refused:
             assert (await send(path, json=body, headers=manage)).status_code == 422, (path, body)
         assert not [r for r in platform.http_requests if r["method"] == "POST"], "a heater was sent a target that is not a number"
-        assert engine.monitors[monitor_id]["threshold"] == 0.75
+        assert engine.monitors[monitor_id]["threshold"] == 0.85
         assert (await client.post(f"/printers/{printer_id}/heat", json={"nozzle": 200}, headers=manage)).status_code == 200
 
 
@@ -625,7 +636,7 @@ async def test_a_number_that_is_not_finite_is_refused_at_the_boundary(literal: b
             refused = await send(path, content=body % literal, headers=raw)
             assert refused.status_code == 422 and refused.json()["detail"][0]["type"] == "finite_number", (path, refused.text)
         assert not [r for r in platform.http_requests if r["method"] == "POST"], "a heater was sent a target that is not a number"
-        assert engine.monitors[monitor_id]["threshold"] == 0.75 and engine.cameras.get(camera_id).crop is None
+        assert engine.monitors[monitor_id]["threshold"] == 0.85 and engine.cameras.get(camera_id).crop is None
         preset = await client.patch("/settings", content=b'{"preheat": [{"name": "x", "nozzle": %s, "bed": 60}]}' % literal, headers=raw)
         assert preset.status_code == 422
 

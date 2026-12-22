@@ -95,12 +95,14 @@ Look up what you're seeing and jump straight to the fix. Every row links back to
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Too many false alarms | Threshold is too low for your camera/lighting, or consecutive frame count is too sensitive | Raise the threshold or consecutive detections on that monitor. See [Choosing values](monitoring.md#choosing-values) |
-| Failures caught too late | Threshold or consecutive count is too strict | Lower one or both using your [risk history](monitoring.md#risk-history) as a guide |
+| Too many false alarms | Threshold is too low for your camera or the alert rule is too sensitive | Raise the threshold or switch off Two out of three and require more consecutive detections. See [Choosing values](monitoring.md#choosing-values) |
+| Failures caught too late | Threshold or alert rule is too strict | Try Two out of three on Standard or lower the threshold using your [risk history](monitoring.md#risk-history) as a guide |
 | Detection doesn't start while the printer heats and levels | The printer reports [preparing a print](printers.md#preparing-a-print), so Auto-detect waits for the first layer | Nothing to fix. Press **Start detection** to watch it anyway |
 | The empty bed is watched while the printer heats and levels | Prusa, OctoPrint and Elegoo Centauri can't say they're preparing, and a Klipper file with no first-layer line from its slicer counts from the first extrusion | Turn **Auto-detect** off and start detection by hand once the first layer begins |
 | Real failures barely move the risk score | Print is tiny in frame or outside the default centre square | Crop tightly around your build plate under **Cameras**. See [Tuning the camera](monitoring.md#tuning-the-camera) |
 | Saving/testing an alert channel says it *needs* `<field>` *filled in* | Required field left blank | Fill in the named field. See [Channels](notifications.md#channels) |
+| An alert is in History but my phone stayed quiet | The verifier may have dismissed it | Look at the last check in **Configure**. Choose **Off** under **Verifier** to get every eligible push |
+| A notification check failed | The worker is unavailable, timed out or the endpoint rejected the request | Check plugin grants, the model type, full Chat Completions or Decisions URL, model and key. The alert goes ahead. See [Second opinion](../plugins/second-opinion) |
 | Alerts never reach your phone | **Push notifications** is off on that monitor (default for new monitors), or the channel is failing | Turn on **Push notifications** in the monitor's **Configure** tab and test the channel under **Settings -> Alerts** |
 | Repeated camera drop-out warnings | Unstable camera/network. Each episode sends one warning (repeated every 30 min while it lasts); monitor cooldown only applies to defect alerts | Check camera Wi-Fi/power and (for RTSP/WHEP) MediaMTX connectivity. See [Faults and the grace period](notifications.md#faults-and-the-grace-period) |
 | Wi-Fi camera spams disconnect alerts for 5-second blips | Fault grace period is shorter than the camera's reconnect time | Increase **Fault grace period** under **Settings -> Alerts** (up to 15 minutes) |
@@ -146,7 +148,7 @@ Look up what you're seeing and jump straight to the fix. Every row links back to
 | **Compute** shows CPU in the Windows desktop app | No GPU driver installed for DirectML or Windows ML | Install your GPU driver and restart PrintGuard |
 | **Compute** shows `microsoft gpu` on Windows 11 24H2+ | Falling back to DirectML because Windows App Runtime 2.x isn't installed | Install the x64 runtime from [Windows App SDK downloads](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads) and restart |
 | **Compute** shows CPU even though you have an accelerator | Provider didn't expose it, or compiling/running the model on it failed | Check startup logs for `execution providers offer:` and any `cannot run the model, so detection is not using it` warning (also shown on the dashboard). See [Execution providers by platform](hardware.md#execution-providers-by-platform) |
-| Speed isn't what you expected | Automatic mode picks the fastest runtime on your machine, and Standard is roughly 2.5x heavier than Light | Check the startup log, or pin a runtime / switch to Light under **Settings -> Detection** |
+| Speed isn't what you expected | Automatic mode benchmarks the main detector. Standard spends more time on frames that need checking | Check the startup log, or pin a runtime / switch to Light under **Settings -> Detection** |
 
 ## Getting logs and diagnostics
 

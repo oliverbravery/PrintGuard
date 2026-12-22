@@ -336,6 +336,9 @@ export const useStore = create<PgStore>((set, get) => {
         get().toast("alert", [`Defect on ${name}, ${(event.score * 100).toFixed(0)}%`, alertOutcome(event.action)].filter(Boolean).join(", "));
         break;
       }
+      case "diagnosis":
+        if (get().historyData[event.monitor_id]) get().fetchHistory(event.monitor_id);
+        break;
       case "history":
         clearPending(event.req_id);
         set((s) => ({

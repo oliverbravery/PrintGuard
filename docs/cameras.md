@@ -87,4 +87,4 @@ Open the camera on the **Cameras** page to give it a clear name and get it ready
 
 ![A camera open on the Cameras page, with its name, brightness, contrast, sharpness, detection rate and rotation](assets/camera-editor.png)
 
-If no monitor is actively watching a camera and nobody has its live feed open, PrintGuard puts the camera into standby after about 10 seconds and stops decoding video. That covers idle printers, switched-off monitors and unassigned cameras. As soon as a print starts or someone opens the dashboard, it wakes straight back up.
+If no monitor is actively watching a camera and nobody has its live feed open, PrintGuard puts the camera into standby after about 10 seconds and stops decoding video. That covers idle printers, switched-off monitors and unassigned cameras. As soon as a print starts or someone opens the dashboard, it wakes straight back up. A [build plate photo](feedback.md#build-plate-photos) can also wake the camera briefly without starting detection.

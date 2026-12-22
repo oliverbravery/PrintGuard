@@ -13,6 +13,7 @@ How to connect your printer to PrintGuard, send sliced files from the print libr
 - [Preparing a print](#preparing-a-print)
 - [Supported print services](#supported-print-services)
 - [Sending prints](#sending-prints)
+- [Layer previews for plugins](#layer-previews-for-plugins)
 - [Temperatures and preheat](#temperatures-and-preheat)
 - [Networking caveats](#networking-caveats)
 
@@ -200,6 +201,19 @@ Bambu Lab prints use the settings sliced into the `.3mf`, with bed levelling ena
 Ultimaker accepts `.gcode` (not `.ufp`) and queues it; if the printer is waiting for bed-clear confirmation from the previous print, the new print starts once you confirm on the printer's screen.
 
 Library files live under `prints/` inside your hub's data directory so they survive restarts and backups. On startup, PrintGuard cleans up orphaned generated files in `prints/` that aren't referenced by `state.json`, while keeping files for any print record that failed to parse (with a startup warning).
+
+## Layer previews for plugins
+
+If you enable a [verification plugin](plugins.md), it can use a top view of the part up to the layer the printer reports. The current layer is red and earlier layers are grey. It shows the entire planned layer even when the printer has only just started it. The hub draws it with the dashboard closed.
+
+Start the job from **Prints**. The printer must confirm the matching job within two minutes. I only use that library file for the duration of the job. Restarting the hub, losing the printer connection, changing the printer or removing the file breaks the link. PrintGuard never downloads a sliced file from the printer for this check.
+
+- Bambu Lab reports the current layer over MQTT. PrintGuard uses the first sliced plate in the uploaded `.3mf`.
+- Klipper and Elegoo on Moonraker need the slicer to send [SET_PRINT_STATS_INFO](https://www.klipper3d.org/G-Codes.html#set_print_stats_info). Set `TOTAL_LAYER` at the start of the print and `CURRENT_LAYER` at each layer change, starting at 1.
+
+I use the layer markers in the file and skip the reference if the printer's layer number is missing or its reported total disagrees with the file. Print progress alone can't tell you which layer is printing.
+
+Both the uploaded file and the unpacked toolpath must fit in 32 MiB. Binary `.bgcode` is unsupported. The hub indexes up to 20,000 layers in eight seconds. The drawing covers up to a million straight extrusion moves and is unavailable from the first extruding arc onwards. A separate permission lets a plugin read the current layer's G-code if it fits in 128 KiB, including any slicer comments and, on the last layer, the file's end code.
 
 ## Temperatures and preheat
 

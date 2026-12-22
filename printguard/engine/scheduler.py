@@ -32,11 +32,12 @@ IDLE_POLL_S = 0.25
 STALE_RETRY_S = 0.1
 ERROR_THROTTLE_S = 30.0
 
-ResultSink = Callable[[Camera, Frame, dict[str, Any]], Awaitable[None]]
+Evaluate = Callable[[Camera, np.ndarray], Awaitable[tuple[dict[str, Any], bool]]]
+ResultSink = Callable[[Camera, Frame, dict[str, Any], bool], Awaitable[None]]
 ErrorSink = Callable[[str], None]
 
 
-async def infer_squares(platform: Platform, frames: list[np.ndarray]) -> dict[str, Any]:
+async def infer_squares(platform: Platform, frames: list[np.ndarray], *, screen: bool = False) -> dict[str, Any]:
     """Scores each square of a frame and answers with the riskiest.
 
     A defect anywhere in the frame is a defect, so the frame is as risky as
@@ -46,12 +47,13 @@ async def infer_squares(platform: Platform, frames: list[np.ndarray]) -> dict[st
         platform: Runs the model.
         frames: The squares, as ``vision.squares`` gives them, or the whole
             frame when only its middle square is watched.
+        screen: Let Standard skip quiet squares when there is no recent detection.
 
     Returns:
         The classify() result of the square with the highest defect score.
     """
-    results = [await platform.infer(frame) for frame in frames]
-    return max(results, key=lambda result: result["defect_score"])
+    results = [await platform.infer(frame) for frame in frames if not screen or await platform.screen(frame)]
+    return max(results, key=lambda result: result["defect_score"], default={"prediction": "success", "defect_score": 0.0})
 
 
 def _interval(camera: Camera) -> float:
@@ -62,9 +64,10 @@ def _interval(camera: Camera) -> float:
 class Scheduler:
     """Allocates inference slots across registered cameras."""
 
-    def __init__(self, platform: Platform, registry: CameraRegistry, on_result: ResultSink, on_error: ErrorSink) -> None:
+    def __init__(self, platform: Platform, registry: CameraRegistry, evaluate: Evaluate, on_result: ResultSink, on_error: ErrorSink) -> None:
         self._platform = platform
         self._registry = registry
+        self._evaluate = evaluate
         self._on_result = on_result
         self._on_error = on_error
         self._last_error_at: dict[str, float] = {}
@@ -193,16 +196,11 @@ class Scheduler:
                 return
             camera.last_seq = frame.seq
             started = time.monotonic()
-            rgb = await asyncio.to_thread(
-                vision.transform,
-                frame.rgb,
-                rotation=camera.rotation,
-                crop=camera.crop,
-                brightness=camera.brightness,
-                contrast=camera.contrast,
-                sharpness=camera.sharpness,
-            )
-            result = await infer_squares(self._platform, vision.squares(rgb) if camera.crop else [rgb])
+            view = camera.view()
+            rgb = await asyncio.to_thread(vision.transform, frame.rgb, **view)
+            result, confirmed = await self._evaluate(camera, rgb)
+            if view != camera.view():
+                return
             elapsed_ms = (time.monotonic() - started) * 1000.0
             self.infer_ms = (
                 elapsed_ms
@@ -210,7 +208,7 @@ class Scheduler:
                 else (1 - LATENCY_SMOOTHING) * self.infer_ms + LATENCY_SMOOTHING * elapsed_ms
             )
             camera.mark_inferred(result)
-            await self._on_result(camera, Frame(rgb=rgb, seq=frame.seq, ts=frame.ts), result)
+            await self._on_result(camera, Frame(rgb=rgb, seq=frame.seq, ts=frame.ts), result, confirmed)
         except Exception as exc:
             camera.next_due = time.monotonic() + STALE_RETRY_S
             logger.debug("inference failed on '%s'", camera.name, exc_info=True)

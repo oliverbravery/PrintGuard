@@ -180,6 +180,19 @@ class PluginRuntime(Protocol):
         """Answers a request to a plugin's own routes, or None if it has none."""
         ...
 
+    async def check(self, plugin: "Plugin", kind: Literal["verify", "context"], request: dict[str, Any]) -> Any:
+        """Runs a private notification check without applying effects or saving the worker's store.
+
+        Args:
+            plugin: The selected plugin, which must still be running.
+            kind: The worker hook to call.
+            request: The check inputs or a private HTTP reply.
+
+        Returns:
+            The worker's result, or None if the check could not run.
+        """
+        ...
+
     async def authorise(self, request: dict[str, Any]) -> bool | None:
         """Asks any gating plugin to allow a request, returning None when none gates.
 
@@ -259,6 +272,14 @@ class Platform(Protocol):
         passed over for the CPU or a live view it cannot publish, so they wait
         here until the engine collects them and raises each as a ``warning``.
         """
+        ...
+
+    async def screen(self, rgb: np.ndarray) -> bool:
+        """Checks whether the frame needs Standard’s main detector."""
+        ...
+
+    async def confirm(self, rgb: np.ndarray) -> bool:
+        """Confirms a possible Standard alert against the whole view."""
         ...
 
     async def infer(self, rgb: np.ndarray) -> dict[str, Any]:

@@ -20,18 +20,22 @@ A monitor ties a camera and an optional printer together, deciding when a defect
 
 ```mermaid
 flowchart LR
-    frame["Camera frame<br/>rotated, cropped, adjusted"] --> score["Score 0 to 1"]
-    score --> over{"At or above<br/>the threshold?"}
-    over -- "No" --> reset["Streak resets"]
-    over -- "Yes" --> streak{"Enough frames<br/>in a row?"}
-    streak -- "No" --> frame
-    streak -- "Yes" --> act["Pause or cancel, then alert"]
-    act --> cool["Cooldown"]
+    frame["Camera frame"] --> score["Score 0 to 1"]
+    score --> rule{"Threshold and<br/>alert rule met?"}
+    rule -- "No" --> frame
+    rule -- "Yes" --> check{"Standard confirms<br/>or another model?"}
+    check -- "No" --> frame
+    check -- "Yes" --> act["Act and alert unless cooling down"]
+    act --> frame
 ```
 
-Every scored frame gets a probability from 0 to 1 showing how confident the [detection model](hardware.md#detection-models) is that the print is failing, with 0.5 as the dividing line. Scores only ever approach 1 (and Light only goes above 0.95 on roughly one in twelve real failure frames), which is why the threshold slider caps at 0.95.
+On a new install I use **Standard** at 0.85 with **Two out of three** on. The latest frame and at least one of the previous two must reach the threshold. The first two observations can't fire an alert. For example, scores of 0.90, 0.20 and 0.88 qualify. Standard then checks the whole view before it can send an alert, pause or cancel. A failed check leaves the risk score in History and doesn't start a cooldown.
 
-With the defaults, a single spiky frame does nothing. The score has to stay above your threshold for several frames in a row before PrintGuard acts, and a cooldown stops the same failure from spamming you with alerts.
+A small model lets Standard skip the main detector on quiet frames. A skipped frame counts as a zero. After a high score, the next two frames go straight to the detector. The final check runs locally and is separate from the optional Second opinion plugin.
+
+You can use consecutive detections instead under **Tune**. This is the rule Light and Legacy use. An upgrade keeps your selected model, threshold and consecutive count. If you used Standard, you get the new weights. To match the [new benchmark](hardware.md#detection-models), choose Standard and select **Use 0.85 and two out of three** in each monitor's **Tune** tab. The shortcut only appears when a setting differs. It leaves the cooldown and printer action alone.
+
+Changing the rule, threshold, model, camera view or linked printer starts the count again.
 
 ## Monitor settings
 
@@ -43,11 +47,13 @@ Select any monitor on the dashboard and open its **Tune** or **Configure** tab. 
 |---|---|---|---|
 | **Camera** | Chosen at creation | Any registered camera, or none | The camera feed this monitor scores. With no camera linked, it won't watch |
 | **Printer** | Chosen at creation | Any registered printer, or none | The printer to track and pause/cancel. Without one, the monitor only alerts |
-| **Alert threshold** | 0.75 | 0.05 to 0.95 | How high a frame's risk score needs to get to count as a defect |
-| **Consecutive detections to alert** | 3 | 1 to 30 | How many flagged frames in a row it takes to trigger. A camera disconnect or frozen feed resets the streak |
+| **Alert threshold** | 0.85 on Standard, 0.75 otherwise | 0.05 to 0.95 | How high a frame's risk score needs to get to count as a defect |
+| **Two out of three** | On for new Standard monitors | On or off | Allow one gap. The latest frame has to reach the threshold. Turn it off to set a consecutive count |
+| **Consecutive detections to alert** | 3 | 1 to 30 | How many flagged frames in a row it takes to trigger. A camera disconnect or frozen feed resets the streak. Only used when Two out of three is off |
 | **On sustained defect** | Alert only | | Choose between alerting only, pausing the print or cancelling the print. Without a linked printer, pause and cancel fall back to alert only |
 | **Cooldown (seconds)** | 60 | 0 to 600 | Quiet period after an alert before the monitor can trigger again. At 0, the next flagged frame acts as soon as the previous action finishes. Cooldown resets when the print ends; if a pause or cancel failed (or couldn't be confirmed as stopped), PrintGuard retries after 30 seconds regardless of cooldown |
 | **Pause if the camera drops out** | Off | | Pauses the linked printer once the camera has been offline, frozen or unlinked for longer than the [fault grace period](notifications.md#faults-and-the-grace-period). The print stays paused until you resume it |
+| **Notification checks** | Off | | With a [verifier](notifications.md#checking-a-notification) installed, choose it and an optional layer context plugin in **Configure**. You can identify suspected failures independently of filtering alert-only pushes |
 | **Push notifications** | Off | | Sends alerts and fault warnings from this monitor to your configured [alert channels](notifications.md) |
 
 > [!IMPORTANT]
@@ -111,7 +117,7 @@ The chart itself is stored in memory as one-minute buckets covering the last 24 
 
 ## Reviewing a print
 
-PrintGuard saves a small set of frames locally from each print. Once a print finishes, you can open the monitor's **Review** tab to flag any frames where something went wrong and send them to me to help train future detection models. Nothing is ever sent unless you click **Send**. See [Training frames](feedback.md) for everything about what's stored, what's sent and how to switch the review flow off.
+PrintGuard saves a small set of frames locally from each print. Once a print finishes, you can open the monitor's **Review** tab to flag any frames where something went wrong and send them to me to help train future detection models. You can also [label a build plate photo](feedback.md#build-plate-photos) from the recording or take one after removing the print. Nothing is ever sent unless you click **Send**. See [Training frames](feedback.md) for everything about what's stored, what's sent and how to switch the review flow off.
 
 ![The review page with a failed print's frames labelled good, failure and real failure beside the recording](assets/review.png)
 
@@ -121,7 +127,7 @@ Start with the defaults on one normal print, then look at the risk history and a
 
 | What you're seeing | What to tweak |
 |---|---|
-| False alarms on a clean print | Raise the threshold, or bump consecutive detections so brief blips don't trigger |
+| False alarms on a clean print | Raise the threshold. If brief spikes still trigger alerts, try requiring more consecutive detections |
 | A real failure caught too late | Lower the threshold or the consecutive frame count |
 | A failure that barely raises the score | Crop the camera much tighter around the print bed, then check lighting with brightness and contrast |
 | Score sitting high on an empty bed | Crop out distracting background clutter, cables or shiny hardware |

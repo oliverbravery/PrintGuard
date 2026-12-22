@@ -10,6 +10,8 @@ import {
   EXPIRY_DAYS,
   EXPIRY_WARN_DAYS,
   FRAME_BYTES_MAX,
+  R2_OPERATIONS_MAX,
+  R2_WINDOW_DAYS,
   REGISTRATIONS_PER_NETWORK,
   STORED_BYTES_MAX,
   STORED_BYTES_WARN,
@@ -96,7 +98,7 @@ const holdingPuts = (bucket: R2Bucket) => {
   return { bucket: held, pending };
 };
 
-const countingCalls = (bucket: R2Bucket, method: "put" | "list") => {
+const countingCalls = (bucket: R2Bucket, method: "put" | "list" | "head") => {
   const calls: unknown[][] = [];
   const counted = new Proxy(bucket, {
     get(target, property) {
@@ -177,6 +179,19 @@ describe("registration", () => {
 });
 
 describe("uploading a frame", () => {
+  it("takes a single bed photo without defect labels, scores or a bundle", async () => {
+    const token = await issueToken(env.TOKEN_SECRET);
+    const bed = { kind: "bed", bed_state: "clear", capture_stage: "before", label: undefined, score: undefined, threshold: undefined };
+    const put = (changes = {}) => upload(token, "203.0.113.10", frameId(2), JPEG, { ...bed, ...changes });
+    expect((await put({ label: "good" })).status).toBe(400);
+    expect((await put({ bed_state: "empty" })).status).toBe(400);
+    expect((await put({ capture_stage: undefined })).status).toBe(400);
+    expect((await upload(token, "203.0.113.10", frameId(2), bundleOf(part("frame", JPEG), part("trace", GZIP)), bed, BUNDLE)).status).toBe(400);
+    expect((await put()).status).toBe(201);
+    const stored = await env.FRAMES.get(token.split(".")[0] + "/aaaaaaaaaaaa/" + frameId(2) + ".jpg");
+    expect(stored!.customMetadata).toMatchObject({ kind: "bed", bed_state: "clear", capture_stage: "before" });
+  });
+
   it("stores the JPEG under the hub and print with its labels", async () => {
     const token = await issueToken(env.TOKEN_SECRET);
     const response = await upload(token, "203.0.113.10", frameId(2), JPEG, { label: "failure", kind: "alert", printer: "Prusa MK4" });
@@ -199,6 +214,7 @@ describe("uploading a frame", () => {
       streak: 2,
       status: "printing",
       progress: 41.5,
+      standard_vote: false,
       consecutive: 3,
       cooldown_s: 60,
       on_defect: "pause",
@@ -214,6 +230,7 @@ describe("uploading a frame", () => {
       streak: "2",
       status: "printing",
       progress: "41.5",
+      standard_vote: "false",
       consecutive: "3",
       cooldown_s: "60",
       on_defect: "pause",
@@ -239,6 +256,7 @@ describe("uploading a frame", () => {
       { tiled: "yes" },
       { status: "melting" },
       { progress: 101 },
+      { standard_vote: 1 },
       { consecutive: 31 },
       { cooldown_s: -1 },
       { on_defect: "explode" },
@@ -646,6 +664,59 @@ describe("the gate", () => {
     await afterTheListing.release("hub", "network", "slow", slow);
     expect(await afterTheListing.storedBytes()).toBe(500);
     expect(await afterTheListing.reserve("hub", "network", "slow", 100)).toMatchObject({ bytes: 100, uploads: 1 });
+  });
+});
+
+describe("rolling R2 limits", () => {
+  const bindingsFor = (gate: ReturnType<typeof env.GATE.getByName>, bucket: R2Bucket) =>
+    ({ ...env, GATE: { getByName: () => gate }, FRAMES: bucket }) as unknown as Env;
+
+  const withLastOperation = async (name: string, kind: keyof typeof R2_OPERATIONS_MAX) => {
+    const gate = env.GATE.getByName(name);
+    const day = Math.floor(Date.now() / DAY_MS);
+    await runInDurableObject(gate, (_gate, state) => {
+      state.storage.kv.put(`r2_${kind}`, new Map([[day - R2_WINDOW_DAYS + 1, R2_OPERATIONS_MAX[kind] - 1]]));
+    });
+    return gate;
+  };
+
+  afterEach(() => vi.useRealTimers());
+
+  it("counts failed writes and frees the oldest day's allowance at midnight", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2030-01-31T23:59:59Z"));
+    const gate = await withLastOperation("rolling", "A");
+    const reserved = (await gate.reserve("hub", "network", "frame", 10)) as Reservation;
+    await gate.release("hub", "network", "frame", reserved);
+    expect(await gate.reserve("hub", "network", "frame", 10)).toEqual({
+      code: "global_daily", status: 429, retryAt: Date.UTC(2030, 1, 1) / 1000,
+    });
+    vi.setSystemTime(new Date("2030-02-01T00:00:00Z"));
+    expect(await gate.reserve("hub", "network", "frame", 10)).toMatchObject({ uploads: 1 });
+  });
+
+  it("shares the last Class A operation between uploads and scheduled lists", async () => {
+    const gate = await withLastOperation("shared", "A");
+    const listing = countingCalls(env.FRAMES, "list");
+    const bindings = bindingsFor(gate, listing.bucket);
+    const tick = () => worker.scheduled(createScheduledController({ scheduledTime: Date.UTC(2030, 1, 1, 3) }), bindings);
+    await tick();
+    await tick();
+    expect(listing.calls).toHaveLength(1);
+    expect(await gate.reserve("hub", "network", "frame", 10)).toMatchObject({ code: "global_daily" });
+  });
+
+  it("allows one concurrent duplicate check against the last Class B operation and still accepts a new frame", async () => {
+    const gate = await withLastOperation("duplicates", "B");
+    const heads = countingCalls(env.FRAMES, "head");
+    const bindings = bindingsFor(gate, heads.bucket);
+    const token = await issueToken(env.TOKEN_SECRET);
+    const send = (id: number) => callWorker(frameRequest(token, "203.0.113.81", frameId(id)), bindings);
+    expect((await send(1)).status).toBe(201);
+    const results = await Promise.all([send(1), send(1)]);
+    expect(results.map((response) => response.status).sort()).toEqual([201, 429]);
+    expect(heads.calls).toHaveLength(1);
+    expect((await send(2)).status).toBe(201);
   });
 });
 

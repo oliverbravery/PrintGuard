@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar
 
 from . import credentials
 from .cameras import CAMERA_DEFAULTS
@@ -15,7 +15,11 @@ from .integrations import INTEGRATIONS
 from .monitors import monitor_watching
 from .platform import FrameSource
 
+if TYPE_CHECKING:
+    from .layers import LayerIndex
+
 logger = logging.getLogger(__name__)
+START_CONFIRM_S = 120.0
 
 
 class _Identified(Protocol):
@@ -169,6 +173,12 @@ class Camera:
             "declared": self.declared,
             "max_fps": self.max_fps,
             "detect_fps": self.detect_fps,
+            **self.view(),
+        }
+
+    def view(self) -> dict[str, Any]:
+        """Returns the settings that determine which pixels reach the detector."""
+        return {
             "brightness": self.brightness,
             "contrast": self.contrast,
             "sharpness": self.sharpness,
@@ -190,6 +200,8 @@ class Printer:
         device_state: Last normalised state polled from the service, or None.
         reported_status: The last status the service could actually report,
             kept through an outage and a restart, or None before the first.
+        tracked_print: A library start awaiting confirmation or in progress.
+        layer_index: The preview data for that start, built on demand.
     """
 
     id: str
@@ -199,6 +211,34 @@ class Printer:
     model: str = ""
     device_state: dict[str, Any] | None = None
     reported_status: str | None = None
+    tracked_print: PrintFile | None = None
+    layer_index: LayerIndex | None = None
+    _expected_job: str | None = None
+    _pending_until: float | None = None
+
+    def track_print(self, record: PrintFile, filename: str) -> None:
+        """Waits for confirmation of a successful library start.
+
+        Args:
+            record: The exact file sent.
+            filename: Its name on the printer.
+        """
+        self.clear_print()
+        self.tracked_print = record
+        self._expected_job = INTEGRATIONS[self.provider].job_name(filename)
+        self._pending_until = time.monotonic() + START_CONFIRM_S
+
+    def clear_print(self) -> None:
+        """Drops the library link and its preview data together."""
+        self.tracked_print = None
+        self.layer_index = None
+        self._expected_job = None
+        self._pending_until = None
+
+    @property
+    def active_print(self) -> PrintFile | None:
+        """The library file whose start this printer has confirmed."""
+        return self.tracked_print if self._pending_until is None else None
 
     @property
     def online(self) -> bool:
@@ -214,10 +254,23 @@ class Printer:
         Returns:
             Whether it differs from the state before it.
         """
+        previous = self.device_state or {}
         changed = state != self.device_state
         self.device_state = state
         if self.online:
             self.reported_status = state["status"]
+        if self.tracked_print:
+            pending = self._pending_until
+            restarted = state["status"] == "preparing" and previous.get("status") in ("printing", "paused")
+            rewound = 0 < (state.get("layer") or 0) < (previous.get("layer") or 0)
+            if pending is not None and time.monotonic() >= pending:
+                self.clear_print()
+            elif pending is None and (restarted or rewound):
+                self.clear_print()
+            elif state["status"] in ("printing", "preparing", "paused") and state.get("job") == self._expected_job:
+                self._pending_until = None
+            elif pending is None or state["status"] not in ("idle", "offline", "unknown"):
+                self.clear_print()
         return changed
 
     def public(self) -> dict[str, Any]:

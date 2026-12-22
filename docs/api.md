@@ -134,7 +134,7 @@ Like the dashboard, `/api/v1` and `/mcp` enforce [host and origin checking](depl
 | `GET` | `/cameras` | List cameras with FPS stats, health and latest classification |
 | `GET` | `/cameras/{id}` | Single camera |
 | `GET` | `/cameras/{id}/frame` | Latest camera frame as `image/jpeg` (`404` if camera is on standby or offline) |
-| `POST` | `/classify` | Score any supplied JPEG or PNG (up to 32 MB / 50 MP) without registering a camera. Wide images are tiled into overlapping squares and return the highest-risk score. Over 32 MB returns `413`; over 50 MP or non-JPEG/PNG returns `400`. Runs up to 2 concurrently (shared with MCP), queues 8 more, returns `503` past that |
+| `POST` | `/classify` | Score any supplied JPEG or PNG (up to 32 MB / 50 MP) without registering a camera. Wide images are tiled into overlapping squares and return the highest-risk score. Standard runs its main detector alone here, with no history or alert checks. Over 32 MB returns `413`; over 50 MP or non-JPEG/PNG returns `400`. Runs up to 2 concurrently (shared with MCP), queues 8 more, returns `503` past that |
 | `GET` | `/prints` | List print library files with format, size, printer tags and slicer metadata |
 | `GET` | `/prints/{id}` | Single print file |
 | `GET` | `/prints/{id}/file` | Download the raw stored print file |
@@ -183,14 +183,16 @@ Payload shapes for manage routes (every field is optional on `PATCH`):
 
 | Resource | Fields |
 |---|---|
-| Monitor | `name`, `camera_id`, `printer_id` (send `""` to unlink), `enabled` (Auto-detect), `threshold`, `consecutive`, `cooldown_s`, `on_defect`, `notify`, `pause_on_camera_loss`. Defaults and ranges in [Monitoring](monitoring.md#monitor-settings) |
+| Monitor | `name`, `camera_id`, `printer_id` (send `""` to unlink), `enabled` (Auto-detect), `threshold`, `consecutive`, `standard_vote` (boolean, used by Standard), `cooldown_s`, `on_defect`, `notify`, `pause_on_camera_loss`. Defaults and ranges in [Monitoring](monitoring.md#monitor-settings) |
 | New camera | `name` and `source` (`{"kind": "url", "url"}` for streams, or an object returned by `/cameras/discover`) |
 | Camera update | `name`, `brightness`, `contrast`, `sharpness`, `rotation` (`0`, `90`, `180` or `270`), `detect_fps`, `crop` (`{"x", "y", "w", "h"}` as fractions 0 to 1; full frame clears it) |
 | Printer | `name`, `provider`, `model`, `config` |
 | Print file update | `name`, `printer_ids` |
-| Settings | `notifiers` (keyed by channel ID), [`mqtt`](#home-assistant), `model` (`standard`, `light`, `legacy`), `inference_runtime` (`auto`, `litert`, `onnx`), `preheat` (list of `{"name", "nozzle", "bed"}`), `fault_grace_s` (30 to 900, clamped), `update_check` (boolean), `feedback` (`ask` or `off`) |
+| Settings | `notifiers` (keyed by channel ID), [`mqtt`](#home-assistant), `model` (`standard` by default, `light`, `legacy`), `inference_runtime` (`auto`, `litert`, `onnx`), `preheat` (list of `{"name", "nozzle", "bed"}`), `fault_grace_s` (30 to 900, clamped), `update_check` (boolean), `feedback` (`ask` or `off`) |
 
 Monitor thresholds/streaks/cooldown and camera brightness/contrast/sharpness/detect_fps/crop clamp out-of-range numbers and still return `200`; invalid `rotation` and out-of-range heater targets are rejected.
+
+A new monitor starts at 0.85 on Standard and 0.75 otherwise. Sending `consecutive` selects the streak rule unless the same request sets `standard_vote: true`. Standard checks the whole view under either rule.
 
 Check `integrations` and `notifiers` inside `GET /state` for the exact schema of every printer service and alert channel.
 
@@ -297,6 +299,8 @@ Retained topics published by PrintGuard at QoS 1 (`<base>` = base topic, `<prefi
 | `<base>/monitor/<monitor id>/state` | JSON read by entities: `enabled`, `detection`, `watching`, `defect` (`on`/`off`), `state`, `score`, plus `printer_status`, `progress`, `job`, `nozzle_temp`, `bed_temp` when a printer is linked |
 | `<base>/monitor/<monitor id>/snapshot` | Latest defect alert JPEG |
 
+With **Identify failures** on, I also publish a non-retained message to `<base>/monitor/<monitor id>/diagnosis` at QoS 1. Its JSON contains the original alert's Unix timestamp `ts`, `failure_type` and a short `reason`. It can arrive after a pause or cancellation. History snapshots carry the same type and description under `diagnosis`.
+
 Command topics subscribed at QoS 1 (never published to by PrintGuard):
 
 | Topic | Accepted values |
@@ -319,7 +323,9 @@ Cameras and printers are independent resources managed in their own collections.
 
 Print files are the third resource, carrying `printer_ids` tags (deleting a printer leaves its ID on tagged files so they don't unexpectedly become untagged and eligible for other printers), `meta` (`slicer`, `time_s`, `filament_g`, `filament_mm`, `printer_model`, first-layer `nozzle` and `bed`, all nullable) and `thumbnail` (MIME type or `null`).
 
-Stored secrets never leave the hub: the dashboard, REST API and MCP server all read the same scrubbed snapshot.
+Monitors with [notification checks](notifications.md#checking-a-notification) expose the selected plugin IDs under `verification` (`verifier`, `context_plugin`) alongside the `verify` and `identify` switches. The optional `last_verification` is `confirmed`, `dismissed`, `unsure`, `timeout` or `unavailable`. You can only select workers in the dashboard. An MQTT alert still reports the original detection.
+
+Stored secrets are omitted from dashboard, REST and MCP snapshots.
 
 | Field in responses | What's returned |
 |---|---|
@@ -350,7 +356,7 @@ Every printer integration normalises to the same schema:
 | Field | Values |
 |---|---|
 | **Status** | `printing`, `preparing`, `paused`, `idle`, `error`, `offline`, `unknown`. `preparing` is a print heating, homing and levelling before its first layer |
-| **State** | `{"status", "progress" (0-100), "job", "remaining_s", "nozzle", "bed", "outcome"}` under `device_state` (`null` until first read). Heaters are `{"actual", "target"}` in °C or `null`; `remaining_s` is `null` if unavailable. `outcome` is how the last print ended (`finished`, `cancelled` or `error`) while the printer still says so, and `null` where it doesn't. `online` indicates whether the last poll succeeded |
+| **State** | `{"status", "progress" (0-100), "job", "remaining_s", "nozzle", "bed", "outcome"}` under `device_state` (`null` until first read). Optional `layer` and `layers` are the one-based current layer and total when reported. Heaters are `{"actual", "target"}` in °C or `null`; `remaining_s` is `null` if unavailable. `outcome` is how the last print ended (`finished`, `cancelled` or `error`) while the printer still says so, and `null` where it doesn't. `online` indicates whether the last poll succeeded |
 | **Actions** | `pause`, `resume`, `cancel`, plus heater targets via `/heat` |
 
 ## Reading detection state
@@ -392,6 +398,7 @@ Monitor object (`GET /monitors` and `GET /monitors/{id}`):
   "enabled": true,             // Auto-detect, or whether a monitor without a printer watches
   "override": null,            // true or false while started or stopped by hand
   "threshold": 0.6,            // defect score cutoff for this monitor
+  "standard_vote": false,      // true uses the latest hit plus one of the previous two on Standard
   "consecutive": 3, "cooldown_s": 60,
   "on_defect": "pause",        // "none" | "pause" | "cancel"
   "notify": true,

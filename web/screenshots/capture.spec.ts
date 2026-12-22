@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { deflateSync } from "node:zlib";
 import { SHOT_SIZES } from "../src/guideShots";
-import type { Camera, DeviceState, EngineState, Monitor, PrintFile, Printer, ScorePoint } from "../src/types";
+import type { Camera, CatalogueEntry, DeviceState, EngineState, Monitor, PluginRecord, PrintFile, Printer, ScorePoint } from "../src/types";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const asset = (name: string) => resolve(here, "../../docs/assets", name);
@@ -46,7 +46,7 @@ const PREHEAT = [
 ];
 
 const monitor = (id: string, name: string, camera_id: string, printer_id: string, alerting = false): Monitor => ({
-  id, name, camera_id, printer_id, enabled: true, override: null, threshold: 0.6, consecutive: 3,
+  id, name, camera_id, printer_id, enabled: true, override: null, threshold: 0.85, consecutive: 3, standard_vote: true,
   notify: true, on_defect: "pause", cooldown_s: 90, pause_on_camera_loss: false, detecting: !alerting, watching: true,
   alert: alerting ? { score: 0.86, action: "pause", ts: NOW } : null,
 });
@@ -80,7 +80,7 @@ function engine(): EngineState {
       monitor("m2", "Ender 3 V3", "c2", "p2", true),
       monitor("m3", "Bambu X1C", "c3", ""),
     ],
-    settings: { notifiers: {}, update_check: true, auto_update: false, skipped_version: "", whats_new_seen: VERSION, theme: "dark", themes: [], glass: { opacity: 0, tone: 0 }, model: "light", inference_runtime: "auto", catalogue_url: "", fault_grace_s: 120, preheat: PREHEAT, feedback: "ask", recording_days: 7 },
+    settings: { notifiers: {}, update_check: true, auto_update: false, skipped_version: "", whats_new_seen: VERSION, theme: "dark", themes: [], glass: { opacity: 0, tone: 0 }, model: "standard", inference_runtime: "auto", catalogue_url: "", fault_grace_s: 120, preheat: PREHEAT, feedback: "ask", recording_days: 7 },
     tokens: [], stats: { inference_device: "CPU", infer_ms: 18, capacity_fps: 1783 }, integrations: INTEGRATIONS, notifiers: [],
     plugins: [], plugin_permissions: PERMISSIONS, plugin_events: {}, plugin_platforms: PLATFORMS,
     plugin_event_permissions: { state: "state:read", frame: "camera:frames", history: "history:read" },
@@ -112,36 +112,8 @@ const PERMISSIONS = [
   { id: "background", label: "Paint the dashboard's background", description: "Put a picture behind the dashboard." },
 ];
 
-const CATALOGUE = [
-  {
-    id: "picture-in-picture", name: "Picture in picture", version: "1.0.0", author: "oliverbravery",
-    description: "Puts a pop-out button on every monitor that floats its camera above your other windows.",
-    icon: "icon.png", media: ["shots/monitor.png"],
-    repo: "oliverbravery/PrintGuard", path: "plugins/picture-in-picture", ref: "a".repeat(40),
-    permissions: ["state:read", "camera:view"], platforms: [], surfaces: ["monitor", "float"], digests: {},
-  },
-  {
-    id: "alert-sounds", name: "Alert sounds", version: "1.0.0", author: "oliverbravery",
-    description: "Sounds a horn, a bell or an alarm the moment a defect is caught, on the monitors you switch it on for.",
-    icon: "icon.png", media: ["shots/settings.png"],
-    repo: "oliverbravery/PrintGuard", path: "plugins/alert-sounds", ref: "c".repeat(40),
-    permissions: ["state:read", "sound"], platforms: [], surfaces: ["settings"], digests: {},
-  },
-  {
-    id: "progress-reports", name: "Progress reports", version: "1.0.1", author: "oliverbravery",
-    description: "Sends how far a print has got and how many defects it has seen, as often as you ask, on the monitors you switch it on for.",
-    icon: "icon.png", media: ["shots/settings.png"],
-    repo: "oliverbravery/PrintGuard", path: "plugins/progress-reports", ref: "d".repeat(40),
-    permissions: ["state:read", "alert:send"], platforms: [], surfaces: ["settings"], digests: {},
-  },
-  {
-    id: "spotify", name: "Spotify", version: "1.0.1", author: "oliverbravery",
-    description: "Puts the current cover behind the dashboard, with the track and the transport in a panel.",
-    icon: "icon.png", media: ["shots/dashboard.jpg"],
-    repo: "oliverbravery/PrintGuard", path: "plugins/spotify", ref: "e".repeat(40),
-    permissions: ["net", "oauth", "background"], platforms: [], surfaces: ["panel"], digests: {},
-  },
-];
+const pluginRoot = resolve(here, "../../plugins");
+const CATALOGUE: CatalogueEntry[] = JSON.parse(readFileSync(resolve(pluginRoot, "catalogue.json"), "utf8")).plugins;
 
 const NOW_PLAYING = {
   item: {
@@ -152,40 +124,18 @@ const NOW_PLAYING = {
   is_playing: true,
 };
 
-function installed(id: string, name: string, permissions: string[], surfaces: string[], files: string[]) {
+function installed(id: string, config: PluginRecord["config"] = {}): PluginRecord {
+  const { repo, path, ref, digests } = CATALOGUE.find((entry) => entry.id === id)!;
+  const manifest = JSON.parse(readFileSync(resolve(pluginRoot, id, "plugin.json"), "utf8"));
   return {
     id,
-    manifest: {
-      id, name, version: CATALOGUE.find((listed) => listed.id === id)!.version, description: "", author: "oliverbravery", homepage: "",
-      icon: "icon.png", media: [],
-      permissions, reasons: {}, surfaces, platforms: [], assets: [], urls: [],
-      secrets: {}, provides: {}, consumes: [], oauth: {}, events: files.includes("panel.html") ? ["http"] : [], tick_s: 0,
-    },
-    files,
-    digests: {},
-    source: { kind: "github", repo: "oliverbravery/PrintGuard", path: `plugins/${id}`, ref: "a".repeat(40) },
-    granted: permissions,
-    config: {},
-    secrets_set: ["oauth", "oauth_client_id"],
-    verified: true,
-    enabled: true,
-    installed: NOW / 1000,
-    failure: null,
+    manifest: { urls: [], secrets: {}, provides: {}, consumes: [], oauth: {}, events: [], tick_s: 0, platforms: [], assets: [], ...manifest },
+    files: Object.keys(pluginSources(id)), digests,
+    source: { kind: "github", repo, path, ref },
+    granted: manifest.permissions, config,
+    secrets_set: manifest.oauth ? ["oauth", "oauth_client_id"] : [],
+    verified: true, enabled: true, installed: NOW / 1000, failure: null,
   };
-}
-
-const INSTALLED = {
-  id: "picture-in-picture",
-  manifest: {
-    id: "picture-in-picture", name: "Picture in picture", version: "1.0.0", author: "oliverbravery", homepage: "",
-    icon: "icon.png", media: ["shots/monitor.png"],
-    description: "Puts a pop-out button on every monitor that floats its camera above your other windows.",
-    permissions: ["state:read", "camera:view"], reasons: {}, surfaces: ["monitor"], platforms: [], assets: [],
-    urls: [], secrets: {}, provides: {}, consumes: [], oauth: {}, events: [], tick_s: 0,
-  },
-  files: ["plugin.js"], digests: {},
-  source: { kind: "github", repo: "oliverbravery/PrintGuard", path: "plugins/picture-in-picture", ref: "a".repeat(40) },
-  granted: ["state:read", "camera:view"], config: {}, secrets_set: [], verified: true, enabled: true, installed: NOW / 1000, failure: null,
 }
 
 interface Crop extends Omit<Scene, "name" | "theme"> {
@@ -215,10 +165,7 @@ const live = (e: EngineState) => {
   e.plugin_events = { http: ["tag", "status", "body"] };
   e.settings.theme = "glass";
   e.monitors = e.monitors.slice(0, 2);
-  e.plugins = [
-    installed("spotify", "Spotify", ["net", "oauth", "background"], ["panel"], ["panel.html"]),
-    installed("picture-in-picture", "Picture in picture", ["state:read", "camera:view"], ["monitor"], ["plugin.js"]),
-  ] as never;
+  e.plugins = [installed("spotify"), installed("picture-in-picture")];
 };
 
 const idlePrinters = (e: EngineState) => {
@@ -258,7 +205,7 @@ async function openReview(page: Page): Promise<void> {
   await page.getByRole("button", { name: /^Something went wrong in/ }).nth(-2).click();
 }
 
-const HISTORY_SNAPS = [0.86, 0.91, 0.78].map((score, index) => ({ id: `h${index}`, ts: NOW / 1000 - 120 - index * 1500, score, action: index === 2 ? "none" : "pause" }));
+const HISTORY_SNAPS = [0.86, 0.91, 0.88].map((score, index) => ({ id: `h${index}`, ts: NOW / 1000 - 120 - index * 1500, score, action: index === 2 ? "none" : "pause" }));
 const HISTORY = {
   now: NOW / 1000,
   buckets: Array.from({ length: 60 }, (_, minute) => minute)
@@ -291,7 +238,7 @@ const SCENES: Scene[] = [
   { name: "history", width: 1360, height: 860, theme: "dark", route: "/monitors/m2/history", mutate: (e) => void (e.reviews = PRINTS_KEPT), prepare: openHistory },
   { name: "camera-editor", width: 1360, height: 760, theme: "dark", route: "/cameras/c1" },
   { name: "settings-storage", width: 1360, height: 860, theme: "dark", route: "/settings/storage", mutate: (e) => void (e.reviews = PRINTS_KEPT) },
-  { name: "settings-detection", width: 1360, height: 1240, theme: "dark", route: "/settings/detection" },
+  { name: "settings-detection", width: 1360, height: 1210, theme: "dark", route: "/settings/detection" },
 
   { name: "dashboard", width: 1360, height: 900, theme: "dark", route: "/monitors/m2" },
   { name: "dashboard-light", width: 1360, height: 900, theme: "light", route: "/monitors/m2" },
@@ -309,7 +256,7 @@ const SCENES: Scene[] = [
   {
     name: "plugins", width: 1360, height: 860, theme: "dark", route: "/settings/plugins", catalogue: CATALOGUE,
     mutate: (e) => {
-      e.plugins = [INSTALLED as never];
+      e.plugins = [installed("picture-in-picture")];
     },
   },
   {
@@ -324,10 +271,7 @@ const SCENES: Scene[] = [
 ];
 
 const surfaces = (e: EngineState) => {
-  e.plugins = [
-    installed("alert-sounds", "Alert sounds", ["state:read", "sound"], ["settings"], ["plugin.js"]),
-    installed("progress-reports", "Progress reports", ["state:read", "alert:send"], ["settings"], ["plugin.js", "worker.js"]),
-  ] as never;
+  e.plugins = [installed("alert-sounds"), installed("progress-reports")];
 };
 
 const stoodDown = (e: EngineState) => {
@@ -443,7 +387,7 @@ const CROPS: Crop[] = [
     id: "plugins", ...DESK, height: 1600, route: "/settings/plugins", catalogue: CATALOGUE,
     target: (page) => page.getByRole("region", { name: "Plugins" }),
     mutate: (e) => {
-      e.plugins = [INSTALLED as never];
+      e.plugins = [installed("picture-in-picture")];
     },
   },
 ];
@@ -517,7 +461,7 @@ function spiralVase(): string {
 const SPIRAL_VASE = spiralVase();
 
 function pluginSources(id: string): Record<string, string> {
-  const dir = resolve(here, "../../plugins", id);
+  const dir = resolve(pluginRoot, id);
   return Object.fromEntries(
     ["plugin.js", "worker.js", "panel.html"]
       .filter((file) => existsSync(resolve(dir, file)))
@@ -679,7 +623,7 @@ for (const scene of SCENES) {
   });
 }
 
-const pluginShot = (id: string, name: string) => resolve(here, "../../plugins", id, "shots", name);
+const pluginShot = (id: string, name: string) => resolve(pluginRoot, id, "shots", name);
 
 interface PluginShot {
   id: string;
@@ -691,6 +635,21 @@ interface PluginShot {
 }
 
 const PLUGIN_SHOTS: PluginShot[] = [
+  {
+    id: "second-opinion",
+    file: "settings.png",
+    scene: {
+      width: 1440, height: 1400, route: "/monitors/m1", plugins: ["second-opinion"],
+      mutate: (e) => {
+        const plugin = installed("second-opinion", { endpoint: "http://ollama:11434/v1/chat/completions", model: "gemma3:4b", authentication: "none" });
+        e.plugins = [plugin];
+        e.monitors[0].on_defect = "none";
+        e.monitors[0].verification = { verifier: plugin.id, context_plugin: "", verify: true, identify: true };
+      },
+    },
+    prepare: async (page) => { await page.getByRole("tab", { name: "Configure" }).click(); },
+    target: (page) => page.getByRole("tabpanel", { name: "Configure" }),
+  },
   {
     id: "spotify",
     file: "dashboard.jpg",

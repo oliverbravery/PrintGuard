@@ -16,18 +16,18 @@ Self-hosted 3D print failure detection that runs on your own hardware, pauses th
 
 PrintGuard runs a lightweight vision model locally on whatever machine you put next to your printer, watching your camera feeds for failures like spaghetti, detached parts and layer splits. If a defect stays on screen for long enough, it pauses or cancels the print through your printer server and sends a snapshot straight to your phone.
 
-There is no cloud account, no subscription and no paywall. Everything runs on your own hardware, so your camera frames never leave your network unless you send alert snapshots to your own notification channels or MQTT broker, or choose to [share frames after a print](docs/feedback.md) to help me train better models.
+You don't need a cloud account or a subscription. Detection runs on your hardware. Pictures stay on your network unless you set up external alert channels or MQTT, give a [plugin](docs/plugins.md) access to pictures and the network, or [share frames after a print](docs/feedback.md) to help me train better models.
 
-The detection models are my own. PrintGuard 3.0 ships with three options, and Settings charts them side by side against Obico's Spaghetti Detective (the only other open model). Tested on 1,534 curated frames from 30 PrintGuard hubs that none of the models had ever seen before:
+I trained three detection models. **Standard** is the default in 3.2.0. I replayed 4,691 saved frames from 268 prints on 52 test hubs. Here's how often each model alerted on a visible failure and how many good prints it flagged.
 
-| | Standard | Light | Legacy | Spaghetti Detective |
-|---|---|---|---|---|
-| Failed prints caught | 10 of 20 | 10 of 20 | 1 of 20 | 3 of 20 |
-| Good prints alarmed | 1 of 70 | 0 of 70 | 1 of 70 | 0 of 70 |
-| Size | 12.9 MB | 9.5 MB | 4.8 MB | 193 MB |
-| One CPU thread, M1 Max | 28.7 ms | 10.8 ms | 5.3 ms | 360 ms |
+| | Standard | Light | Legacy |
+|---|---|---|---|
+| Failed prints caught | 26 of 47 | 17 of 47 | 0 of 47 |
+| Good prints flagged | 7 of 221 | 13 of 221 | 4 of 221 |
+| ONNX weights | 49.1 MiB | 9.5 MiB | 4.8 MiB |
+| Mean per frame, one M1 Max CPU thread | 26.1 ms | 13.7 ms | 8.4 ms |
 
-**Light** is the default and catches as many failed prints as Standard at 2.5x the speed, **Standard** is the most accurate frame by frame if your hardware has room for it, and **Legacy** keeps the original ShuffleNetV2 model from my [university dissertation](https://github.com/oliverbravery/Edge-FDM-Fault-Detection/blob/main/dissertation.pdf) ([Edge-FDM-Fault-Detection](https://github.com/oliverbravery/Edge-FDM-Fault-Detection)) available if you want it. Full details on how Standard and Light were trained and evaluated are in [this blog post](https://oliverbravery.uk/blog/rebuilding-printguards-brain).
+**Light** is quicker if you're short on CPU time. **Legacy** is the model from my [university dissertation](https://github.com/oliverbravery/Edge-FDM-Fault-Detection/blob/main/dissertation.pdf). Settings, Detection shows [how the models have changed](docs/hardware.md#detection-models) and compares them with Obico. These are replays of saved frames. The results on a continuous feed can differ.
 
 ![PrintGuard dashboard: three cameras at a glance, one print mid-failure and auto-paused](docs/assets/dashboard.png)
 
@@ -39,7 +39,7 @@ The detection models are my own. PrintGuard 3.0 ships with three options, and Se
 | Act | Pauses or cancels failing prints through OctoPrint, Klipper, Creality, Elegoo, FlashForge, Prusa, Bambu Lab or Ultimaker |
 | Alert | Sends snapshot alerts over ntfy, Pushover, Telegram, Discord or desktop notifications, and warns you if a camera drops out, a feed freezes or a printer stops responding |
 | Control | Shows live temperatures and print progress, lets you preheat with a single click, and gives you a print library with a 3D toolpath viewer to start jobs on idle printers |
-| Tune | Gives every monitor its own alert threshold, consecutive frame count and cooldown, backed by risk score history and alert snapshots so you can dial it in properly |
+| Tune | Gives every monitor its own alert threshold, choice of alert rule and cooldown, backed by risk score history and alert snapshots so you can dial it in properly |
 | Automate | Connects to Home Assistant over MQTT discovery and exposes a REST API and MCP server protected by scoped tokens |
 | Extend | Supports sandboxed JavaScript plugins from the built-in catalogue, with strict per-plugin permissions |
 | Make it yours | Includes Light, Dark and Glass themes plus a custom theme editor, a rearrangeable layout and a responsive UI that works properly on a phone |
@@ -115,7 +115,7 @@ Creality, Bambu Lab, Elegoo, FlashForge, Prusa and Ultimaker printers all talk t
 
 Your fleet sits in a list down the side, and clicking a monitor brings up its live feed, defect score and printer controls beside it. In the **Tune** tab you can set each monitor's own alert threshold, how many flagged frames in a row it takes before acting, its cooldown period, and whether it should just alert, pause or cancel.
 
-Every monitor also has a **History** page showing its risk score over the last hour, 6 hours, 24 hours or all saved data, alongside a snapshot of every alert that fired. That makes it easy to adjust your thresholds based on what your actual camera sees rather than guessing. When a print finishes, you can also review a handful of its frames and [send them to me](docs/feedback.md) to help train future versions of the model.
+Every monitor also has a **History** page showing its risk score over the last hour, 6 hours, 24 hours or all saved data, alongside a snapshot of every alert that fired. That makes it easy to adjust your thresholds based on what your actual camera sees rather than guessing. When a print finishes, you can also review a handful of its frames and [send them to me](docs/feedback.md) to help train future versions of the model. You can include a [build plate photo](docs/feedback.md#build-plate-photos) if you want to.
 
 ![The selected monitor: its feed, live risk, temperatures, pause and cancel, with the Tune and Preheat panes beside them](docs/assets/printer-detail.png)
 
@@ -143,10 +143,11 @@ Access is controlled with scoped bearer tokens that you generate in Settings: `r
 
 PrintGuard has a sandboxed JavaScript plugin system so extra features don't bloat the core app. You can install reviewed plugins straight from the built-in catalogue in Settings, or load your own from a GitHub repo or `.zip` file. Every plugin installs switched off and shows you every permission it wants (and why) before you enable it.
 
-Four official plugins ship in the catalogue:
+Five official plugins ship in the catalogue:
 
 - **Picture in picture** floats a live camera feed above your other windows
 - **Alert sounds** plays a sound effect the moment a defect is detected
+- [Second opinion](plugins/second-opinion) can identify a suspected failure and check a push with a vision language model or decision model
 - **Progress reports** sends periodic print progress updates to your alert channels
 - **Spotify** puts the album art of whatever you're listening to behind the dashboard
 
@@ -227,7 +228,7 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 - Committers and reviewers: [Oliver Bravery](https://github.com/oliverbravery)
 - Approvers: [Oliver Bravery](https://github.com/oliverbravery)
 
-PrintGuard checks GitHub for a new release once a day, and the desktop app downloads it, which you can turn off under Settings, in Updates. Nothing else leaves your network unless you set up alerts or MQTT, send a bug report or share frames for training.
+PrintGuard checks GitHub for a new release once a day, and the desktop app downloads it, which you can turn off under Settings, in Updates. Nothing else leaves your network unless you set up alerts or MQTT, grant a plugin network access, send a bug report or share frames for training.
 
 ## Sponsor
 
