@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fakes import FakePlatform
-from test_engine import _pushes, running_engine
+from test_engine import _pushes, _register_printer, running_engine
 from test_second_opinion import CLOUD, installed
 
 from printguard.engine import verification
@@ -177,6 +177,49 @@ async def test_dismissing_one_alert_never_uses_up_the_next_push(platform):
         await until(lambda: _pushes(platform))
         platform.plugin_runtime.check.assert_awaited_once()
         assert len(_pushes(platform)) == 1
+
+
+def held(platform):
+    """Has every check wait to be released before it dismisses the alert."""
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed(*args):
+        started.set()
+        await release.wait()
+        return "dismissed"
+
+    platform.plugin_runtime.check = AsyncMock(side_effect=delayed)
+    return started, release
+
+
+async def test_a_check_from_the_last_print_does_not_hold_back_the_next_ones_alert(platform):
+    started, release = held(platform)
+    async with running_engine(platform, [20]) as (engine, events):
+        printer_id = await _register_printer(engine)
+        printer = engine.printers.get(printer_id)
+        await engine.watchdog.refresh(printer)
+        mid = await enable(engine, printer_id=printer_id)
+        platform.failing = True
+        await asyncio.wait_for(started.wait(), 3)
+        await until(lambda: mid not in engine.watchdog.responding)
+        for status in ("Operational", "Printing"):
+            platform.device_status = status
+            await engine.watchdog.refresh(printer)
+        await until(lambda: platform.plugin_runtime.check.await_count == 2)
+        assert sum(event["event"] == "alert" for event in events) == 2
+        release.set()
+        await until(lambda: not engine.watchdog._checking)
+        assert not _pushes(platform)
+
+
+async def test_stopping_the_hub_during_a_check_sends_the_push_unchecked(platform):
+    started, _ = held(platform)
+    async with running_engine(platform, [20]) as (engine, _):
+        await enable(engine)
+        platform.failing = True
+        await asyncio.wait_for(started.wait(), 3)
+        assert not _pushes(platform)
+    assert len(_pushes(platform)) == 1
 
 
 async def test_a_saved_selection_survives_a_restart_but_a_camera_removal_clears_it(platform):

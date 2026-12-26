@@ -85,7 +85,7 @@ class Watchdog:
         self.responding: set[str] = set()
         self._cooldown_until: dict[str, float] = {}
         self._last_notified: dict[tuple[str, str], float] = {}
-        self._checking: dict[str, bool] = {}
+        self._checking: dict[str, tuple[dict[str, Any], bool]] = {}
         self._last_checked: dict[str, float] = {}
         self._check_slots = asyncio.Semaphore(2)
         self._cameras_unchecked: set[str] = set()
@@ -123,7 +123,7 @@ class Watchdog:
         return task
 
     async def close(self) -> None:
-        """Cancels pending printer actions and notifications."""
+        """Cancels pending printer actions and notifications, letting a push held for a check go out unchecked."""
         tasks = tuple(self._tasks)
         for task in tasks:
             task.cancel()
@@ -231,7 +231,8 @@ class Watchdog:
         Inference stops while a printer is idle, paused or preparing a print and
         resumes when it prints, and a monitor that stands down drops its defect streak. The
         cooldown belongs to the print that set it, so it ends once the printer
-        reports that print over. A pause keeps it, so a print resumed after a
+        reports that print over, and a check still running no longer holds back
+        the next print's alerts. A pause keeps the cooldown, so a print resumed after a
         false alarm is not paused again at once. A monitor started or stopped
         by hand goes back to Auto-detect once the print it was held for has
         started or ended.
@@ -244,6 +245,7 @@ class Watchdog:
             printer = self._engine.printers.get(monitor.get("printer_id") or "")
             if printer and printer.reported_status in ENDED_STATUSES:
                 self._cooldown_until.pop(monitor["id"], None)
+                self._checking.pop(monitor["id"], None)
         if self._engine.settle_reviews() or settled:
             self._save()
 
@@ -781,20 +783,21 @@ class Watchdog:
         selection = monitor.get("verification")
         if selection and frame and image:
             wait = push and action == monitor["on_defect"] == "none"
-            if wait and self._checking.get(mid):
+            if wait and mid in self._checking and self._checking[mid][1]:
                 return
             requested = selection["identify"] or (wait and selection["verify"])
             due = now - self._last_checked.get(mid, float("-inf")) >= NOTIFY_COOLDOWN_S
             if requested and due and mid not in self._checking:
-                self._checking[mid] = wait
-                self._schedule(f"checking an alert for '{monitor['name']}'", self._verify(monitor, alert, score, frame, image, wait))
+                check = self._checking[mid] = (alert, wait)
+                self._schedule(f"checking an alert for '{monitor['name']}'", self._verify(monitor, check, score, frame, image))
                 if wait:
                     return
         if push:
             await self._push(monitor, score, action, image)
 
-    async def _verify(self, monitor: dict[str, Any], alert: dict[str, Any], score: float, frame: Frame, image: bytes, pending: bool) -> None:
+    async def _verify(self, monitor: dict[str, Any], check: tuple[dict[str, Any], bool], score: float, frame: Frame, image: bytes) -> None:
         mid = monitor["id"]
+        alert, pending = check
         selection = monitor.get("verification")
         failure = None
         try:
@@ -805,7 +808,8 @@ class Watchdog:
                     verdict, failure = await verification.check(self._engine, monitor, frame, score)
             except TimeoutError:
                 verdict = "timeout"
-            except Exception:
+            # Only close() cancels a check, and the push it holds back still has to go out.
+            except (Exception, asyncio.CancelledError):
                 verdict = "unavailable"
             current = self._engine.monitors.get(mid)
             if not current:
@@ -824,7 +828,8 @@ class Watchdog:
             if pending and current["notify"] and time.monotonic() - self._last_notified.get((mid, "none"), float("-inf")) >= NOTIFY_COOLDOWN_S:
                 await self._push(monitor, score, "none", image, alert.get("diagnosis"))
         finally:
-            self._checking.pop(mid, None)
+            if self._checking.get(mid) is check:
+                del self._checking[mid]
 
     def _diagnose(self, mid: str, alert: dict[str, Any], failure: str) -> None:
         diagnosis = {"failure_type": failure, "reason": verification.FAILURES[failure]}
