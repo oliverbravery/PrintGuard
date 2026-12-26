@@ -755,7 +755,7 @@ class Engine:
         if command == "printer.cameras.refresh":
             return REQUEST_TIMEOUT_S + CAMERA_OPEN_WAIT_S * CAMERAS_OPENED_IN_TURN
         patch = message.get("patch")
-        if command == "settings.update" and isinstance(patch, dict) and any(patch.get(key, self.settings[key]) != self.settings[key] for key in INFERENCE_SETTINGS):
+        if command == "settings.update" and isinstance(patch, dict) and any(key in patch for key in INFERENCE_SETTINGS):
             return REQUEST_TIMEOUT_S + RUNTIME_DRAIN_TIMEOUT_S + RUNTIME_LOAD_ALLOWANCE_S
         return REQUEST_TIMEOUT_S
 
