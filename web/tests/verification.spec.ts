@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { dashboard, emit, engine, monitor, sent } from "./fixtures";
+import { type Page, expect, test } from "@playwright/test";
+import { dashboard, emit, engine, monitor } from "./fixtures";
 
 function worker(id: string, name: string, granted: string[]) {
   return {
@@ -14,6 +14,8 @@ const plugins = [
   worker("incomplete", "Missing permission", ["alert:verify"]),
 ];
 
+const chosen = (page: Page) => page.evaluate(() => (window as any).__sent.findLast((cmd: any) => cmd.cmd === "monitor.verification"));
+
 test("pairing a layer plugin requires a chosen verifier and explains forwarding", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const state = (over = {}) => engine({ plugins, monitors: [monitor({ on_defect: "none", ...over })] });
@@ -26,19 +28,19 @@ test("pairing a layer plugin requires a chosen verifier and explains forwarding"
   await expect(source).toHaveCount(0);
   await verifier.selectOption("second-opinion");
   const verification = { verifier: "second-opinion", context_plugin: "" };
-  expect(await sent(page, "monitor.verification")).toMatchObject({ id: "m1", ...verification });
+  await expect.poll(() => chosen(page)).toMatchObject({ id: "m1", ...verification });
   await emit(page, { event: "state", ...state({ verification }) });
   await expect(page.getByText(/may send it to another service/)).toBeVisible();
   await source.selectOption("layer-supports");
   const pair = { ...verification, context_plugin: "layer-supports" };
-  expect(await page.evaluate(() => (window as any).__sent.at(-1))).toMatchObject({ cmd: "monitor.verification", ...pair });
+  await expect.poll(() => chosen(page)).toMatchObject(pair);
   await emit(page, { event: "state", ...state({ verification: pair, last_verification: "dismissed" }) });
-  await expect(page.getByText(/No push notification went out/)).toBeVisible();
+  await expect(page.getByText(/nothing was paused, cancelled or pushed/)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-  await emit(page, { event: "state", ...state({ verification: pair, on_defect: "pause" }) });
+  await emit(page, { event: "state", ...state({ verification: pair, notify: false }) });
   await expect(page.getByText(/Checks are inactive/)).toBeVisible();
   await verifier.selectOption("");
-  expect(await page.evaluate(() => (window as any).__sent.at(-1))).toMatchObject({ cmd: "monitor.verification", verifier: "", context_plugin: "" });
+  await expect.poll(() => chosen(page)).toMatchObject({ verifier: "", context_plugin: "" });
 });
 
 test("identifying a failure is separate from filtering a push", async ({ page }) => {
@@ -47,8 +49,24 @@ test("identifying a failure is separate from filtering a push", async ({ page })
   await dashboard(page, { engine: engine({ plugins, monitors: [monitor({ verification: selection, on_defect: "pause" })] }) }, "/monitors/m1");
   await page.getByRole("tab", { name: "Configure" }).click();
   await page.getByRole("switch", { name: "Identify failures" }).click();
-  expect(await sent(page, "monitor.verification")).toMatchObject({ id: "m1", ...selection, identify: true });
-  await expect(page.getByRole("switch", { name: "Verify notifications" })).not.toBeChecked();
+  await expect.poll(() => chosen(page)).toMatchObject({ id: "m1", ...selection, identify: true });
+  await expect(page.getByRole("switch", { name: "Verify alerts" })).not.toBeChecked();
+});
+
+test("a monitor that pauses says it asks first, and its wait is saved once the slider settles", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const verification = { verifier: "second-opinion", context_plugin: "", verify: true, identify: false, timeout_s: 20 };
+  await dashboard(page, { engine: engine({ plugins, monitors: [monitor({ verification, on_defect: "pause", printer_id: "p1" })] }) }, "/monitors/m1");
+  await page.getByRole("tab", { name: "Configure" }).click();
+  await expect(page.getByText(/asks the verifier before it pauses the print/)).toBeVisible();
+  const wait = page.getByRole("slider", { name: "Wait up to (seconds)" });
+  await expect(wait).toHaveValue("20");
+  for (let step = 0; step < 5; step += 1) await wait.press("ArrowRight");
+  await expect(wait).toHaveValue("45");
+  await expect.poll(() => chosen(page)).toMatchObject({ id: "m1", ...verification, timeout_s: 45 });
+  expect(await page.evaluate(() => (window as any).__sent.filter((cmd: any) => cmd.cmd === "monitor.verification").length)).toBe(1);
+  await page.getByRole("switch", { name: "Verify alerts" }).click();
+  await expect(wait).toHaveCount(0);
 });
 
 test("a suspected cause appears with the snapshot and in its lightbox", async ({ page }) => {

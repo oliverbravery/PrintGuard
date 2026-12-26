@@ -212,9 +212,9 @@ export const WHATS_NEW: Release[] = [
         title: "Get a second opinion",
         body: (
           <>
-            You can now ask a vision model to suggest what went wrong or check an alert before your phone goes off.
+            You can now ask a vision model to suggest what went wrong or check an alert before the print is paused or your phone goes off.
             Install Second opinion in Settings, Plugins and choose it in the monitor's Configure tab. It sends pictures
-            to the service you choose. A model can miss a failure, so printer actions never wait for it.
+            to the service you choose. A model can miss a failure, and an alert it dismisses won't stop the print.
           </>
         ),
         action: { to: "/settings/plugins", label: "Browse plugins" },
