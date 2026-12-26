@@ -1494,7 +1494,13 @@ class Engine:
         for monitor in self.monitors.values():
             if monitor["camera_id"] == camera_id:
                 monitor["camera_id"] = ""
-                verification.clear(monitor)
+                self._start_over(monitor)
+
+    def _start_over(self, monitor: dict[str, Any]) -> None:
+        """Forgets what a monitor gathered through a camera or printer it no longer has."""
+        verification.clear(monitor)
+        self.watchdog.drop_streak(monitor["id"])
+        self.bed_photos.pending.pop(monitor["id"], None)
 
     async def reconcile_declared_cameras(self) -> None:
         """Matches the registry to the video devices the deployment declares.
@@ -1695,7 +1701,7 @@ class Engine:
             existing.clear_print()
             for monitor in self.monitors.values():
                 if monitor["printer_id"] == existing.id:
-                    verification.clear(monitor)
+                    self._start_over(monitor)
             await self._tidy_up(f"close the old connection to printer '{existing.name}'", INTEGRATIONS[was[0]].close(was[1]))
         if was[0] != existing.provider:
             for camera in [c for c in self.cameras.values() if c.printer_id == existing.id]:
@@ -1714,7 +1720,7 @@ class Engine:
         for monitor in self.monitors.values():
             if monitor.get("printer_id") == message["id"]:
                 monitor["printer_id"] = ""
-                verification.clear(monitor)
+                self._start_over(monitor)
 
     async def _cmd_printer_action(self, message: dict[str, Any]) -> None:
         printer = self.printers.get(message["id"])

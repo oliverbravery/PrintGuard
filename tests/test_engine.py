@@ -948,6 +948,34 @@ async def test_only_frames_under_the_current_model_rule_and_threshold_can_suppor
         assert await score(0.99)
 
 
+@pytest.mark.parametrize("change", ["update", "remove"])
+async def test_a_printer_reached_another_way_starts_the_vote_again(monkeypatch, change: str) -> None:
+    monkeypatch.setattr(FakeSource, "grab", AsyncMock(return_value=None))
+    platform = FakePlatform()
+    async with running_engine(platform, [15]) as (engine, events):
+        mid, _ = await _linked_monitor(engine, platform, "Printing")
+        printer_id = engine.monitors[mid]["printer_id"]
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"on_defect": "cancel"}})
+        frame = Frame(rgb=np.zeros((48, 64, 3), np.uint8), seq=0.0, ts=time.time())
+        for risk in (0.95, 0.1):
+            await engine.watchdog.on_score(engine.monitors[mid], frame, risk, time.time(), confirmed=True)
+        if change == "update":
+            await engine.request({"cmd": "printer.update", "id": printer_id, "patch": {"config": {"base_url": "http://new", "api_key": "k"}}})
+        else:
+            await engine.request({"cmd": "printer.remove", "id": printer_id})
+        _, fired = await engine.watchdog.on_score(engine.monitors[mid], frame, 0.95, time.time(), confirmed=True)
+        assert not fired and not _of(events, "alert")
+
+
+async def test_the_whole_view_is_only_checked_when_an_alert_could_follow() -> None:
+    platform = FakePlatform(infer_s=0.005, failing=True)
+    platform.confirm = AsyncMock(return_value=True)
+    async with running_engine(platform, [30]) as (engine, events):
+        await asyncio.sleep(0.8)
+        assert engine.scheduler.stats()["capacity_fps"] and len(_of(events, "alert")) == 1
+        platform.confirm.assert_awaited_once()
+
+
 async def test_a_defect_response_is_sent_once_with_no_cooldown(monkeypatch) -> None:
     monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 3600.0)
     platform = FakePlatform(infer_s=0.02)
