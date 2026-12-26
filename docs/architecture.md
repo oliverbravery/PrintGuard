@@ -268,11 +268,11 @@ sequenceDiagram
     S->>V: transform (rotate, crop, adjust)
     S->>E: _infer_camera(camera, rgb)
     E->>P: Score the view, screening and confirming for Standard
-    P-->>E: classification and any confirmation
-    E-->>S: result, confirmed
-    S->>E: _on_result(camera, frame, result, confirmed)
+    P-->>E: classification and the highest threshold the whole view supports
+    E-->>S: result, supports
+    S->>E: _on_result(camera, frame, result, supports)
     E-->>E: defect_score, record in history, emit result (up to 5 Hz)
-    E->>W: on_score(monitor, frame, score, confirmed), answering the streak and whether it fired
+    E->>W: on_score(monitor, frame, score, ts, confirmed), answering the streak and whether it fired
     alt sustained defect under the selected rule, outside the cooldown
         W-->>W: start the cooldown
         W->>I: pause / cancel the linked printer (retried on failure)
@@ -310,7 +310,7 @@ Saved consecutive counts keep the streak rule, as do Light and Legacy. Standard 
 
 The dashboard sends `monitor.verification` with `id`, `verifier`, `context_plugin` (empty strings turn them off) and independent `verify` and `identify` switches. Neither ordinary monitor patches nor plugin commands can select a worker. Removing or replacing the selected plugin from another source, or changing the monitor's camera or printer, clears the selection. The last verdict is transient. An optional suspected cause and its fixed description stay with the saved alert frame.
 
-The watchdog starts a separate task for [alert-only pushes](notifications.md#checking-a-notification) or requested identification before storing the frame. Only alert-only pushes wait. A diagnosis can arrive before or after the snapshot is stored and is linked by monitor and alert timestamp. It releases the response slot without waiting for the check. Up to two checks run concurrently with a 20 second total deadline including the usual 10 second plugin HTTP timeout. Further monitors push immediately if both slots are busy. Once the printer reports the print over, its check no longer holds back new alerts, and `Watchdog.close` sends a push still waiting on one. The optional context worker receives [layer data](printers.md#layer-previews-for-plugins) from a confirmed library job. The selected verifier gets its own permitted data and a bounded note or picture. `PluginRuntime.check` returns a private result with no store writes or effects. An HTTP descriptor uses the same network policy as `plugin.http`, returning the answer only to that verifier. See the [worker contract](plugin-development.md#checking-defect-notifications).
+The watchdog starts a separate task for [alert-only pushes](notifications.md#checking-a-notification) or requested identification before storing the frame. Only alert-only pushes wait. A diagnosis can arrive before or after the snapshot is stored and is linked by monitor and alert timestamp. It releases the response slot without waiting for the check. Up to two checks run concurrently with a 20 second total deadline including the usual 10 second plugin HTTP timeout. Further monitors push immediately if both slots are busy. A check only speaks for alerts from the same print, told apart by `Printer.prints_ended`. `Watchdog.close` gives a push still waiting on one `CLOSE_PUSH_S` to go out unchecked. The optional context worker receives [layer data](printers.md#layer-previews-for-plugins) from a confirmed library job. The selected verifier gets its own permitted data and a bounded note or picture. `PluginRuntime.check` returns a private result with no store writes or effects. An HTTP descriptor uses the same network policy as `plugin.http`, returning the answer only to that verifier. See the [worker contract](plugin-development.md#checking-defect-notifications).
 
 Triggering an alert starts `cooldown_s` (cleared when the printer finishes, preserved across pauses). Push notifications enforce a 30 s floor per monitor/outcome. Printer actions retry 3 times (`1 s` apart within `ACT_DEADLINE_S`), treating already-paused/finished states appropriately, and retry failed or unconfirmed stops after `ACT_FAILED_COOLDOWN_S` regardless of cooldown. Streaks clear on standby, camera swap, disconnect or stall. All notifiers fire in parallel with a 30 s timeout each.
 
@@ -414,6 +414,7 @@ Watchdog constants ([`engine/watchdog.py`](../printguard/engine/watchdog.py)):
 | `RESTART_AFTER_S`, `RESTART_COOLDOWN_S` | 15 s, 60 s | Camera re-attach trigger and cooldown |
 | `ACT_ATTEMPTS`, `ACT_RETRY_S` | 3, 1 s | Printer action retries and spacing |
 | `ACT_DEADLINE_S` | 45 s | Total retry budget (plus adapter `slow_action_s`) |
+| `CLOSE_PUSH_S` | 5 s | How long a stopping hub gives a push that was waiting on a check |
 | `ACT_FAILED_COOLDOWN_S` | 30 s | Retry floor after a failed/unconfirmed stop |
 | `NOTIFY_COOLDOWN_S` | 30 s | Minimum gap between same-outcome defect pushes |
 
