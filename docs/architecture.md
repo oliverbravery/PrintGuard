@@ -210,7 +210,7 @@ Cameras and printers are independent registries; monitors bind one camera and an
 | `on_defect` | `"none"` | `"none"`, `"pause"`, `"cancel"` |
 | `notify` | `false` | |
 | `pause_on_camera_loss` | `false` | |
-| `verification` | absent | Dashboard selection of verifier and optional context worker |
+| `verification` | absent | Dashboard selection of verifier and optional context worker, with what to ask and how long to wait |
 
 Camera `detect_fps` defaults to `60` and clamps to `0.1` to `60`.
 
@@ -275,6 +275,9 @@ sequenceDiagram
     E->>W: on_score(monitor, frame, score, confirmed), answering the streak and whether it fired
     alt sustained defect under the selected rule, outside the cooldown
         W-->>W: start the cooldown
+        opt the monitor pauses or cancels and verifies its alerts
+            W-->>W: wait for the verifier, and leave the printer alone if it dismisses the alert
+        end
         W->>I: pause / cancel the linked printer (retried on failure)
         I-->>W: ok, or "failed" after retries
         W-->>W: emit alert event (action included)
@@ -308,9 +311,11 @@ Standard screens each view with MobileNetV4 unless a monitor on that camera had 
 
 Saved consecutive counts keep the streak rule, as do Light and Legacy. Standard checks the whole view under either rule, and only for a frame that would otherwise set off a response, so not during a cooldown. Changing the rule, threshold, model, camera view, linked printer or that printer's connection clears the history used for alerts. Single-image classification runs only the main detector.
 
-The dashboard sends `monitor.verification` with `id`, `verifier`, `context_plugin` (empty strings turn them off) and independent `verify` and `identify` switches. Neither ordinary monitor patches nor plugin commands can select a worker. Removing or replacing the selected plugin from another source, or changing the monitor's camera or printer, clears the selection. The last verdict is transient. An optional suspected cause and its fixed description stay with the saved alert frame.
+The dashboard sends `monitor.verification` with `id`, `verifier`, `context_plugin` (empty strings turn them off) independent `verify` and `identify` switches and `timeout_s` (10 to 60, 20 by default). Neither ordinary monitor patches nor plugin commands can select a worker. Removing or replacing the selected plugin from another source, or changing the monitor's camera or printer, clears the selection. The last verdict is transient. An optional suspected cause and its fixed description stay with the saved alert frame.
 
-The watchdog starts a separate task for [alert-only pushes](notifications.md#checking-a-notification) or requested identification before storing the frame. Only alert-only pushes wait. A diagnosis can arrive before or after the snapshot is stored and is linked by monitor and alert timestamp. It releases the response slot without waiting for the check. Up to two checks run concurrently with a 20 second total deadline including the usual 10 second plugin HTTP timeout. Further monitors push immediately if both slots are busy. Once the printer reports the print over, its check no longer holds back new alerts, and `Watchdog.close` sends a push still waiting on one. The optional context worker receives [layer data](printers.md#layer-previews-for-plugins) from a confirmed library job. The selected verifier gets its own permitted data and a bounded note or picture. `PluginRuntime.check` returns a private result with no store writes or effects. An HTTP descriptor uses the same network policy as `plugin.http`, returning the answer only to that verifier. See the [worker contract](plugin-development.md#checking-defect-notifications).
+With `verify` on, a monitor that pauses or cancels waits for its [verifier](notifications.md#checking-an-alert) inside `_respond`, before the printer is touched or the alert is emitted. It stays in `responding`, so it fires no second alert and its review stays open. A camera loss pause still goes ahead meanwhile. The action is skipped if the monitor has stood down by the time the answer arrives, and a dismissal holds the monitor's next alert until 30 seconds after the check began.
+
+Alert-only pushes and identification without `verify` run in a separate task, started before the frame is stored, that releases the response slot without waiting for the check. Of those, only alert-only pushes wait. A diagnosis can arrive before or after the snapshot is stored and is linked by monitor and alert timestamp. Up to two checks run concurrently. `timeout_s` covers the wait for a slot, the preparation and the HTTP request, which has no separate limit here. Once the printer reports the print over, its check no longer holds back new alerts, and `Watchdog.close` lets an alert still waiting on one go ahead. The optional context worker receives [layer data](printers.md#layer-previews-for-plugins) from a confirmed library job. The selected verifier gets its own permitted data and a bounded note or picture. `PluginRuntime.check` returns a private result with no store writes or effects. An HTTP descriptor uses the same network policy as `plugin.http`, returning the answer only to that verifier. See the [worker contract](plugin-development.md#checking-defect-alerts).
 
 Triggering an alert starts `cooldown_s` (cleared when the printer finishes, preserved across pauses). Push notifications enforce a 30 s floor per monitor/outcome. Printer actions retry 3 times (`1 s` apart within `ACT_DEADLINE_S`), treating already-paused/finished states appropriately, and retry failed or unconfirmed stops after `ACT_FAILED_COOLDOWN_S` regardless of cooldown. Streaks clear on standby, camera swap, disconnect or stall. All notifiers fire in parallel with a 30 s timeout each.
 
@@ -534,7 +539,7 @@ printguard/
     prints.py        print library metadata, format checks and tagging
     gcode.py         G-code / bgcode / 3mf metadata, thumbnails and temperature shifting
     layers.py        current layer text and top-down toolpath previews
-    verification.py  private checks for notifications and suspected failure types
+    verification.py  private checks for alerts and suspected failure types
     scheduler.py     max-min fair inference scheduler
     vision.py        image transforms, preprocessing, square tiling and scoring
     history.py       in-memory risk buckets and alert log

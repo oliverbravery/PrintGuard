@@ -17,7 +17,7 @@ A PrintGuard plugin is just a folder containing a `plugin.json` manifest and up 
 - [Effects](#effects)
 - [Credentials](#credentials)
 - [Talking to other plugins](#talking-to-other-plugins)
-- [Checking defect notifications](#checking-defect-notifications)
+- [Checking defect alerts](#checking-defect-alerts)
 - [Routes and gate](#routes-and-gate)
 - [Limits](#limits)
 - [Editor setup](#editor-setup)
@@ -316,7 +316,7 @@ Example using `pg.view` to draw a native row from `panel.html`:
 
 ### worker.js
 
-`worker.js` runs on the hub even when nobody has the dashboard open. It wakes on manifest-declared events, its `tick_s` timer, HTTP routes, gate checks and [notification checks](#checking-defect-notifications). Every invocation gets a fresh QuickJS VM. You can save data between events in `ctx.store`.
+`worker.js` runs on the hub even when nobody has the dashboard open. It wakes on manifest-declared events, its `tick_s` timer, HTTP routes, gate checks and [alert checks](#checking-defect-alerts). Every invocation gets a fresh QuickJS VM. You can save data between events in `ctx.store`.
 
 ```js
 plugin.on("alert", (event, ctx) => {
@@ -334,7 +334,7 @@ Store updates from `worker.js`, `plugin.js` and `panel.html` are merged at key l
 
 ## The ctx API
 
-Handlers in `plugin.js` and `worker.js` receive `ctx`. In `panel.html`, the same methods live on `pg` under the same permissions. The two [notification check](#checking-defect-notifications) hooks only get a copy of the store and configured secret names.
+Handlers in `plugin.js` and `worker.js` receive `ctx`. In `panel.html`, the same methods live on `pg` under the same permissions. The two [alert check](#checking-defect-alerts) hooks only get a copy of the store and configured secret names.
 
 | Member | What it does | Permission |
 |---|---|---|
@@ -581,13 +581,13 @@ plugin.on("tick", (event, ctx) => ctx.publish({ channel: "now-playing", body: { 
 
 Disabled plugins don't answer, unanswered calls expire after 30 seconds, and only the first reply to a call is kept.
 
-## Checking defect notifications
+## Checking defect alerts
 
-Set `min_printguard` to `3.2.0` or later. A user can [select one verifier per monitor](plugins.md#checking-defect-notifications) and optionally pair it with a different plugin that supplies layer context. Both hooks run in `worker.js`. They receive a private request, a copy of `ctx.store` and `ctx.secrets`, the names of configured secrets you can reference. Changes to the copy disappear after the call. There are no effects, commands or logs from these hooks.
+Set `min_printguard` to `3.2.0` or later. A user can [select one verifier per monitor](plugins.md#checking-defect-alerts) and optionally pair it with a different plugin that supplies layer context. Both hooks run in `worker.js`. They receive a private request, a copy of `ctx.store` and `ctx.secrets`, the names of configured secrets you can reference. Changes to the copy disappear after the call. There are no effects, commands or logs from these hooks.
 
-### Verifying a notification
+### Verifying an alert
 
-Register `plugin.verify((request, ctx) => ...)` and request `alert:verify` and `camera:frames`. The hub calls it for a pending alert-only push or a requested diagnosis, independently of the usual `alert` event. These hooks don't go in the manifest's `events` list.
+Register `plugin.verify((request, ctx) => ...)` and request `alert:verify` and `camera:frames`. The hub calls it before a monitor pauses, cancels or sends an alert-only push, or for a requested diagnosis, independently of the usual `alert` event. These hooks don't go in the manifest's `events` list.
 
 | Field | What you get |
 |---|---|
@@ -600,7 +600,7 @@ Register `plugin.verify((request, ctx) => ...)` and request `alert:verify` and `
 
 Return `"confirmed"`, `"dismissed"` or `"unsure"`. When `request.identify` is true you can also return `{ verdict: "confirmed", failure_type: "spaghetti" }`. The allowed types are `spaghetti`, `detachment`, `first_layer`, `blob`, `layer_shift`, `warping`, `stringing` and `unknown`. The hub supplies a fixed description, stores it with the snapshot and emits a separate `diagnosis` event. No provider prose is accepted. A check without a specific type shows as unknown.
 
-Only `"dismissed"` can suppress an alert-only push, and only with verification enabled. An invalid answer, error or timeout sends the notification. Printer actions and the original alert are unaffected.
+Only `"dismissed"` can stop a pause, cancellation or push, and only with verification enabled. An invalid answer, error or timeout lets the alert go ahead. A dismissed alert is still recorded and broadcast.
 
 For a remote check you can return one `{ http: { method, url, headers, json } }` request. The usual [network grants](#requests), URL checks, secret substitution and rate limits apply. A successful HTTP request calls the same hook in a fresh VM with `request.identify` and `request.response` containing `status` and `body`. Return the verdict on this call. The reply never becomes an `http` event.
 
@@ -692,12 +692,12 @@ plugin.gate((request, ctx) => request.path.startsWith("/api/") || Boolean(ctx.st
 | `plugin.js` execution | 4 s timeout (enforced in Chromium; an infinite loop in Safari/WebKit freezes the tab) |
 | Worker execution | 96 MB RAM, 400M wasmtime fuel, 5 s queue timeout |
 | Worker output | 512 KB combined (store + effects + route body, or just the result of a private check) |
-| Notification check | 20 s total including preparation and a single HTTP request of up to 10 s |
+| Alert check | 10 to 60 s in total as the user chooses, 20 by default. Covers any wait for one of the two slots, preparation and a single HTTP request |
 | Check images | JPEG data URLs, 512 pixels on the longest side and 80 KiB per JPEG before base64 |
 | Layer context | 400 characters per note and 128 KiB of raw G-code per layer |
 | Node tree | 400 nodes max; `label` 80 chars, `action`/`placeholder` 60 chars; `select` 60 options |
 | `panel.html` height | 900px max |
-| `ctx.http` rate & timeout | 60 req/min (including socket opens), 10 s timeout, 256 KB max decompressed response. Denied URL/Host/secret-position calls don't count against the 60; blank-secret or failed-OAuth calls do |
+| `ctx.http` rate & timeout | 60 req/min (including socket opens), 10 s timeout outside an alert check, 256 KB max decompressed response. Denied URL/Host/secret-position calls don't count against the 60; blank-secret or failed-OAuth calls do |
 | Sockets | 4 open max, 64 KB sent / 256 KB received per frame, 10 s connect timeout, >300 frames/10 s closes socket |
 | Sandbox boot | 8 s |
 | OAuth login window | 10 min |
@@ -730,7 +730,7 @@ I keep the official plugins in [`plugins/`](../plugins) with comments so you can
 | [`picture-in-picture`](../plugins/picture-in-picture) | `plugin.js` | Minimal 5-line `monitor` surface returning a `float` node |
 | [`alert-sounds`](../plugins/alert-sounds) | `plugin.js` | Per-monitor `settings` controls, watching `alert` state and playing synth tones |
 | [`progress-reports`](../plugins/progress-reports) | `plugin.js`, `worker.js` | Sharing `store` between UI settings and a background worker sending `notify.send` |
-| [`second-opinion`](../plugins/second-opinion) | `plugin.js`, `worker.js` | Private notification checks with a vision endpoint and optional layer preview |
+| [`second-opinion`](../plugins/second-opinion) | `plugin.js`, `worker.js` | Private alert checks with a vision endpoint and optional layer preview |
 | [`spotify`](../plugins/spotify) | `panel.html` | Native row via `pg.view`, OAuth sign-in, polling with `pg.http`, `binary: true` album art and `ctx.background` |
 
 ## Publishing

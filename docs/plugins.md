@@ -13,7 +13,7 @@ PrintGuard's plugin system lets you add extra features in JavaScript without blo
 - [Installing a plugin](#installing-a-plugin)
 - [Verified and third party](#verified-and-third-party)
 - [Enabling a plugin](#enabling-a-plugin)
-- [Checking defect notifications](#checking-defect-notifications)
+- [Checking defect alerts](#checking-defect-alerts)
 - [Updates](#updates)
 - [Permissions](#permissions)
 - [What a plugin can and cannot do](#what-a-plugin-can-and-cannot-do)
@@ -38,7 +38,7 @@ I keep the source for the catalogue plugins in [`plugins/`](../plugins).
 | [Picture in picture](../plugins/picture-in-picture) | Adds a button on every monitor to pop its live camera out into a floating window | `state:read`, `camera:view` |
 | [Alert sounds](../plugins/alert-sounds) | Plays a horn, bell or alarm sound when a defect triggers on monitors you choose | `state:read`, `sound` |
 | [Progress reports](../plugins/progress-reports) | Sends periodic print progress and defect summaries through your alert channels | `state:read`, `alert:send` |
-| [Second opinion](../plugins/second-opinion) | Checks notifications and suggests a failure type using a vision language model or decision model | `alert:verify`, `camera:frames`, `print:preview`, `net`, `net:local` |
+| [Second opinion](../plugins/second-opinion) | Checks alerts and suggests a failure type using a vision language model or decision model | `alert:verify`, `camera:frames`, `print:preview`, `net`, `net:local` |
 | [Spotify](../plugins/spotify) | Puts your currently playing album art behind the dashboard (in Glass theme) with track info and playback controls in a row under the fleet list | `net`, `oauth`, `background` |
 
 ## Installing a plugin
@@ -83,17 +83,17 @@ Every plugin installs switched off. Flipping it on opens a consent dialog showin
 
 The consent dialog also lists every URL pattern covered by network permissions, every OAuth sign-in/token endpoint, and any other plugins it communicates with, so you can see its full reach up front. If an update ever asks for extra permissions, the same dialog pops up again before it can run.
 
-## Checking defect notifications
+## Checking defect alerts
 
 I leave verification off by default because a second model can miss a real failure. Enabling a verifier makes it available to select. You still choose which monitors use it.
 
-In **Configure**, select a verifier under **Notification checks**. Turn on **Identify failures** for a suspected cause in History, MQTT and alert-only pushes. This can send pictures even with push off or after a pause or cancellation. To let the verifier dismiss a push, turn on **Verify notifications** and **Push notifications** and choose **Alert** in **Tune**.
+In **Configure**, select a verifier under **Alert checks**. **Verify alerts** starts on, so the verifier is asked before that monitor pauses, cancels or sends an alert-only push. Turn on **Identify failures** for a suspected cause in History, MQTT and any push that waited for the check. This can send pictures even with push off or after a pause or cancellation.
 
 [Second opinion](../plugins/second-opinion#set-it-up) lets you choose a vision language model through Chat Completions or a vision decision model through the Decisions API. Its endpoint receives the triggering picture, a newer picture if available and, where possible, a preview of the print at that layer. It doesn't send raw G-code.
 
 You can pair a separate **Layer context plugin** with a verifier that can read print previews. The [Layer supports example](examples/layer-supports) checks the current layer's G-code for support markers and passes a note and preview to the verifier. Only pair plugins you trust. The verifier can forward what it receives, even when the context plugin has no network permission.
 
-Only a dismissal skips the push. The alert stays in your history, and MQTT and other plugins still hear it. A failed check, an uncertain answer or a timeout sends the usual notification. A pause, cancellation or camera warning never waits for a check. Choose **Off** under **Verifier** to stop checking that monitor.
+Only a dismissal stops the pause, cancellation or push. The alert stays in your history, and MQTT and other plugins still hear it. A failed check, an uncertain answer or a timeout lets the alert go ahead as usual. Camera and printer warnings never wait for a check. You can choose [how long to wait](notifications.md#checking-an-alert). Choose **Off** under **Verifier** to stop checking that monitor.
 
 ## Updates
 
@@ -120,7 +120,7 @@ If you upgraded from before 2.6.0 and had a plugin accessing local network addre
 | `printer:control` | Pause, resume and cancel prints |
 | `notify` | Show toast messages on the dashboard |
 | `alert:send` | Push notifications through your configured ntfy, Pushover, Telegram, Discord or desktop channels |
-| `alert:verify` | Check and potentially dismiss an alert-only push on a monitor where you select this verifier. Also needs `camera:frames` |
+| `alert:verify` | Check an alert on a monitor where you select this verifier, and stop its pause, cancellation or push. Also needs `camera:frames` |
 | `print:preview` | See the matching library print's slicer metadata, thumbnail and expected shape up to this layer during a check |
 | `print:gcode` | Read the current layer's raw slicer instructions and comments during a check. Also needs `print:preview` |
 | `print:context` | Share a note or image with the verifier you select. Also needs `print:preview` |
