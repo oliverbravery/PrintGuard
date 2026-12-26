@@ -887,6 +887,28 @@ async def test_standard_shares_the_whole_view_check_and_keeps_evidence_after_a_v
     assert [alert["score"] for alert in _of(events, "alert")] == [0.95, 0.95]
 
 
+async def test_a_rule_loosened_while_a_frame_is_scored_applies_to_that_frame() -> None:
+    platform = FakePlatform(infer_s=0.0)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def one_defect(rgb) -> dict:
+        if entered.is_set():
+            return {"prediction": "success", "defect_score": 0.0}
+        entered.set()
+        await release.wait()
+        return {"prediction": "failure", "defect_score": 1.0}
+
+    platform.infer = one_defect
+    async with running_engine(platform, []) as (engine, events):
+        await engine.request({"cmd": "camera.add", "name": "c", "source": {"kind": "fake", "fps": 30}})
+        await engine.request({"cmd": "monitor.add", "monitor": {"camera_id": engine.cameras.values()[0].id, "consecutive": 3}})
+        await asyncio.wait_for(entered.wait(), 3)
+        await engine.request({"cmd": "monitor.update", "id": next(iter(engine.monitors)), "patch": {"consecutive": 1}})
+        release.set()
+        await asyncio.sleep(0.2)
+        assert len(_of(events, "alert")) == 1
+
+
 async def test_the_whole_view_is_held_to_each_monitors_own_threshold() -> None:
     platform = FakePlatform(infer_s=0.005, failing=True)
     platform.confirm = AsyncMock(return_value=0.5)

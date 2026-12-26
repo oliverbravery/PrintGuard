@@ -1060,10 +1060,9 @@ class Engine:
         frames = vision.squares(rgb) if camera.crop else [rgb]
         if self.settings["model"] != "standard":
             return await infer_squares(self.platform, frames), 1.0
-        watching = [m for mid in self.monitors if (m := self._watching_through(mid, camera))]
-        screen = not any(self.watchdog.supported(m["id"]) for m in watching)
+        screen = not any(self.watchdog.supported(m["id"]) for m in self._watchers(camera))
         result = await infer_squares(self.platform, frames, screen=screen)
-        if not any(self.watchdog.would_respond(m, result["defect_score"]) for m in watching):
+        if not any(self.watchdog.would_respond(m, result["defect_score"]) for m in self._watchers(camera)):
             return result, 0.0
         try:
             return result, await self.platform.confirm(rgb)
@@ -1127,6 +1126,10 @@ class Engine:
         """The monitor as it stands now, if it is still watching through this camera."""
         monitor = self.monitors.get(monitor_id)
         return monitor if monitor and monitor["camera_id"] == camera.id and monitor_watching(monitor, self.printers) else None
+
+    def _watchers(self, camera: Camera) -> list[dict[str, Any]]:
+        """Every monitor watching through this camera, as they stand now."""
+        return [monitor for monitor_id in self.monitors if (monitor := self._watching_through(monitor_id, camera))]
 
     async def note_alert(self, monitor_id: str, alert: dict[str, Any], frame: Frame) -> None:
         """Records a fired alert in a monitor's history and keeps the frame that fired it.
