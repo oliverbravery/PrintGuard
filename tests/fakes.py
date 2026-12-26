@@ -228,9 +228,9 @@ class FakePlatform:
         """Checks whether the frame needs Standard’s main detector."""
         return True
 
-    async def confirm(self, rgb: np.ndarray) -> bool:
-        """Confirms a possible Standard alert against the whole view."""
-        return True
+    async def confirm(self, rgb: np.ndarray) -> float:
+        """Finds the highest alert threshold the whole view supports for a possible Standard alert."""
+        return 1.0
 
     async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
         self.inference_started.set()

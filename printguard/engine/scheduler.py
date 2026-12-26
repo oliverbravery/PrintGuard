@@ -32,8 +32,8 @@ IDLE_POLL_S = 0.25
 STALE_RETRY_S = 0.1
 ERROR_THROTTLE_S = 30.0
 
-Evaluate = Callable[[Camera, np.ndarray], Awaitable[tuple[dict[str, Any], bool]]]
-ResultSink = Callable[[Camera, Frame, dict[str, Any], bool], Awaitable[None]]
+Evaluate = Callable[[Camera, np.ndarray], Awaitable[tuple[dict[str, Any], float]]]
+ResultSink = Callable[[Camera, Frame, dict[str, Any], float], Awaitable[None]]
 ErrorSink = Callable[[str], None]
 
 
@@ -198,7 +198,7 @@ class Scheduler:
             started = time.monotonic()
             view = camera.view()
             rgb = await asyncio.to_thread(vision.transform, frame.rgb, **view)
-            result, confirmed = await self._evaluate(camera, rgb)
+            result, supports = await self._evaluate(camera, rgb)
             if view != camera.view():
                 return
             elapsed_ms = (time.monotonic() - started) * 1000.0
@@ -208,7 +208,7 @@ class Scheduler:
                 else (1 - LATENCY_SMOOTHING) * self.infer_ms + LATENCY_SMOOTHING * elapsed_ms
             )
             camera.mark_inferred(result)
-            await self._on_result(camera, Frame(rgb=rgb, seq=frame.seq, ts=frame.ts), result, confirmed)
+            await self._on_result(camera, Frame(rgb=rgb, seq=frame.seq, ts=frame.ts), result, supports)
         except Exception as exc:
             camera.next_due = time.monotonic() + STALE_RETRY_S
             logger.debug("inference failed on '%s'", camera.name, exc_info=True)

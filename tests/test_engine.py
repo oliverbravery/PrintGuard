@@ -872,7 +872,7 @@ async def test_standard_shares_the_whole_view_check_and_keeps_evidence_after_a_v
         return False
 
     platform.screen = AsyncMock(side_effect=screen)
-    platform.confirm = AsyncMock(side_effect=[False, True])
+    platform.confirm = AsyncMock(side_effect=[0.0, 1.0])
     _scripted(platform, [0.9, 0.2, 0.85, 0.95, 0.0, 0.0])
     platform.infer = AsyncMock(wraps=platform.infer)
     async with running_engine(platform, [30]) as (engine, events):
@@ -885,6 +885,28 @@ async def test_standard_shares_the_whole_view_check_and_keeps_evidence_after_a_v
 
     assert platform.confirm.await_count == 2 and platform.infer.await_count == 6
     assert [alert["score"] for alert in _of(events, "alert")] == [0.95, 0.95]
+
+
+async def test_the_whole_view_is_held_to_each_monitors_own_threshold() -> None:
+    platform = FakePlatform(infer_s=0.005, failing=True)
+    platform.confirm = AsyncMock(return_value=0.5)
+    async with running_engine(platform, [30]) as (engine, events):
+        strict = next(iter(engine.monitors))
+        await engine.request({"cmd": "monitor.add", "monitor": {"camera_id": engine.cameras.values()[0].id, "threshold": 0.3}})
+        await asyncio.sleep(0.5)
+        alerts = [event["monitor_id"] for event in _of(events, "alert")]
+        assert alerts == [mid for mid in engine.monitors if mid != strict], "a whole view scoring 0.5 supports a threshold of 0.3 and not one of 0.85"
+
+
+async def test_a_whole_view_check_that_fails_does_not_hold_back_the_pause() -> None:
+    platform = FakePlatform(infer_s=0.005)
+    platform.confirm = AsyncMock(side_effect=RuntimeError("the accelerator went away"))
+    async with running_engine(platform, [30]) as (engine, events):
+        mid, _ = await _linked_monitor(engine, platform, "Printing")
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"on_defect": "pause"}})
+        platform.failing = True
+        await asyncio.wait_for(platform.action_started.wait(), 3)
+        assert any("the accelerator went away" in event["message"] for event in _of(events, "error"))
 
 
 async def test_switching_to_standard_preserves_stored_streaks_and_their_thresholds() -> None:
@@ -969,7 +991,7 @@ async def test_a_printer_reached_another_way_starts_the_vote_again(monkeypatch, 
 
 async def test_the_whole_view_is_only_checked_when_an_alert_could_follow() -> None:
     platform = FakePlatform(infer_s=0.005, failing=True)
-    platform.confirm = AsyncMock(return_value=True)
+    platform.confirm = AsyncMock(return_value=1.0)
     async with running_engine(platform, [30]) as (engine, events):
         await asyncio.sleep(0.8)
         assert engine.scheduler.stats()["capacity_fps"] and len(_of(events, "alert")) == 1

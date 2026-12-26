@@ -67,13 +67,25 @@ async def test_model_inference(tmp_path: Path, model: str, runtime: str) -> None
     results = await asyncio.gather(platform.infer(image), platform.infer(image))
     if model == "standard":
         checks = await asyncio.gather(platform.screen(image), platform.confirm(image), platform.screen(image), platform.confirm(image))
-        assert checks[:2] == checks[2:] and all(isinstance(check, bool) for check in checks)
+        assert checks[:2] == checks[2:] and isinstance(checks[0], bool) and 0.0 <= checks[1] <= 1.0
     await platform.close()
 
     assert all(0.0 <= result["defect_score"] <= 1.0 for result in results)
     assert results[0] == results[1]
     assert platform.inference_device
     assert platform.workers > 0
+
+
+async def test_the_whole_view_supports_every_threshold_once_it_passes_and_its_own_score_below_that(tmp_path: Path, monkeypatch) -> None:
+    platform = ServerPlatform(Path("models"), tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
+    await platform.configure({"model": "standard", "inference_runtime": "onnx"})
+    image = np.zeros((240, 320, 3), dtype=np.uint8)
+    supported = []
+    for score in (0.76, 0.5):
+        monkeypatch.setattr(platform._inference._selected, "run", lambda tensor, stage, score=score: np.float32(score))
+        supported.append(round(await platform.confirm(image), 3))
+    await platform.close()
+    assert supported == [1.0, 0.5]
 
 
 async def test_a_frame_in_flight_finishes_on_the_runtime_it_started_on_when_the_runtime_is_switched(tmp_path: Path) -> None:

@@ -29,11 +29,11 @@ flowchart LR
     act --> frame
 ```
 
-On a new install I use **Standard** at 0.85 with **Two out of three** on. The latest frame and at least one of the previous two must reach the threshold. The first two observations can't fire an alert. For example, scores of 0.90, 0.20 and 0.88 qualify. Standard then checks the whole view before it can send an alert, pause or cancel. A failed check leaves the risk score in History and doesn't start a cooldown. The check is skipped while an alert can't fire, such as during a cooldown.
+On a new install I use **Standard** at 0.85 with **Two out of three** on. The latest frame and at least one of the previous two must reach the threshold. The first two observations can't fire an alert. For example, scores of 0.90, 0.20 and 0.88 qualify. Standard then checks the whole view before it can send an alert, pause or cancel. That check has to score 0.75, or your threshold if you've set it lower. A failed check leaves the risk score in History and doesn't start a cooldown. The check is skipped while an alert can't fire, such as during a cooldown.
 
 A small model lets Standard skip the main detector on quiet frames. A skipped frame counts as a zero. After a high score, the next two frames go straight to the detector. The final check runs locally and is separate from the optional Second opinion plugin.
 
-You can use consecutive detections instead under **Tune**. This is the rule Light and Legacy use. An upgrade keeps your selected model, threshold and consecutive count. If you used Standard, you get the new weights. To match the [new benchmark](hardware.md#detection-models), choose Standard and select **Use 0.85 and two out of three** in each monitor's **Tune** tab. The shortcut only appears when a setting differs. It leaves the cooldown and printer action alone.
+You can use consecutive detections instead under **Tune**. This is the rule Light and Legacy use. An upgrade keeps your selected model, threshold and consecutive count. If you used Standard, you get the new weights. Version 2 had no model to choose, so an upgrade from it moves to Standard. To match the [new benchmark](hardware.md#detection-models), choose Standard and select **Use 0.85 and two out of three** in each monitor's **Tune** tab. The shortcut only appears when a setting differs. It leaves the cooldown and printer action alone.
 
 Changing the rule, threshold, model, camera view, linked printer or that printer's connection details starts the count again.
 

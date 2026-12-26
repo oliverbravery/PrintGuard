@@ -1049,17 +1049,29 @@ class Engine:
     def _on_pipeline_error(self, message: str) -> None:
         self.emit({"event": "error", "message": message})
 
-    async def _infer_camera(self, camera: Camera, rgb: np.ndarray) -> tuple[dict[str, Any], bool]:
+    async def _infer_camera(self, camera: Camera, rgb: np.ndarray) -> tuple[dict[str, Any], float]:
+        """Scores a camera's frame, checking the whole view when Standard is about to alert on it.
+
+        A check that fails cannot hold back a defect the detector has already found.
+
+        Returns:
+            The classify() result and the highest alert threshold the whole view supports.
+        """
         frames = vision.squares(rgb) if camera.crop else [rgb]
         if self.settings["model"] != "standard":
-            return await infer_squares(self.platform, frames), True
+            return await infer_squares(self.platform, frames), 1.0
         watching = [m for mid in self.monitors if (m := self._watching_through(mid, camera))]
         screen = not any(self.watchdog.supported(m["id"]) for m in watching)
         result = await infer_squares(self.platform, frames, screen=screen)
-        needs_check = any(self.watchdog.would_respond(m, result["defect_score"]) for m in watching)
-        return result, needs_check and await self.platform.confirm(rgb)
+        if not any(self.watchdog.would_respond(m, result["defect_score"]) for m in watching):
+            return result, 0.0
+        try:
+            return result, await self.platform.confirm(rgb)
+        except Exception as exc:
+            self._on_pipeline_error(f"The whole view from '{camera.name}' could not be checked, so its alert goes ahead: {logs.describe(exc)}")
+            return result, 1.0
 
-    async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any], confirmed: bool) -> None:
+    async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any], supports: float) -> None:
         """Scores a frame for every monitor watching through its camera.
 
         Each monitor is read afresh when its turn comes and again after
@@ -1088,7 +1100,7 @@ class Engine:
                         "ms": self.scheduler.stats()["infer_ms"],
                     }
                 )
-            streak, fired = await self.watchdog.on_score(monitor, frame, score, ts, confirmed)
+            streak, fired = await self.watchdog.on_score(monitor, frame, score, ts, supports >= monitor["threshold"])
             monitor = self._watching_through(monitor_id, camera)
             if monitor is not None and self.settings["feedback"] == "ask":
                 printer = self.printers.get(monitor["printer_id"])

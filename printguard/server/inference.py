@@ -410,10 +410,17 @@ class Inference:
             raise ValueError("the model returned a non-finite output")
         return bool(output[1] >= self._margin)
 
-    async def confirm(self, rgb: np.ndarray) -> bool:
-        """Checks a possible alert against the whole view."""
+    async def confirm(self, rgb: np.ndarray) -> float:
+        """Checks a possible alert against the whole view.
+
+        Returns:
+            The highest alert threshold the whole view supports: any of them
+            once it passes the model's own check, and its score below that, so
+            a monitor set lower is held to its own threshold.
+        """
         output = await self._run(rgb, self.assets, "verify")
-        return vision.classify(output, self.assets)["defect_score"] >= self._verify_threshold
+        score = vision.classify(output, self.assets)["defect_score"]
+        return 1.0 if score >= self._verify_threshold else score
 
     async def _run(self, rgb: np.ndarray, assets: vision.Assets, stage: str = "model") -> np.ndarray:
         self._running += 1

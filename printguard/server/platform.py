@@ -836,8 +836,8 @@ class ServerPlatform:
         """Checks whether the frame needs Standard’s main detector."""
         return await self._inference.screen(rgb)
 
-    async def confirm(self, rgb: np.ndarray) -> bool:
-        """Confirms a possible Standard alert against the whole view."""
+    async def confirm(self, rgb: np.ndarray) -> float:
+        """Finds the highest alert threshold the whole view supports for a possible Standard alert."""
         return await self._inference.confirm(rgb)
 
     async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
