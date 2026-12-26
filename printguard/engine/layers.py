@@ -28,7 +28,10 @@ _AXIS = re.compile(rb"([XYE])\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+))")
 
 @dataclass
 class LayerIndex:
-    """Byte and extrusion offsets for each layer, with packed XY line segments."""
+    """Byte and extrusion offsets for each layer, with packed XY line segments.
+
+    A toolpath that cannot be read is kept as an index with no layers, so it is only tried once a print.
+    """
 
     offsets: list[tuple[int, int]]
     lines: array[float]
@@ -153,15 +156,19 @@ async def current(platform: Platform, printer: Printer, *, raw: bool) -> dict[st
         return None
     files = platform.files
     try:
-        index = printer.layer_index
         data = None
-        if index is None:
-            data = await files.read(record.file_key)
-            thumbnail = await files.read_range(record.thumbnail_key, 0, gcode.MAX_BLOCK_BYTES) if record.thumbnail else None
-            index = await asyncio.to_thread(_index, data, record.ext, thumbnail)
-            if printer.active_print is not record:
-                return None
-            printer.layer_index = index
+        async with printer.indexing:
+            index = printer.layer_index
+            if index is None:
+                data = await files.read(record.file_key)
+                thumbnail = await files.read_range(record.thumbnail_key, 0, gcode.MAX_BLOCK_BYTES) if record.thumbnail else None
+                try:
+                    index = await asyncio.to_thread(_index, data, record.ext, thumbnail)
+                except ValueError:
+                    index = LayerIndex([], array("f"), None, None)
+                if printer.active_print is not record:
+                    return None
+                printer.layer_index = index
         count = len(index.offsets) - 1
         if not 1 <= layer <= count or state.get("layers", count) != count:
             return None

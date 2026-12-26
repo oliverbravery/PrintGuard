@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import zipfile
+from unittest.mock import Mock
 
 import pytest
 from PIL import Image
@@ -173,3 +175,14 @@ async def test_a_reference_is_discarded_if_the_job_finishes_during_a_read(monkey
     monkeypatch.setattr(platform.files, "read", read)
     assert await layers.current(platform, printer, raw=True) is None
     assert printer.layer_index is None
+
+
+@pytest.mark.parametrize("data", [PART, b";LAYER:0\n;LAYER:2\n"])
+async def test_a_file_is_only_read_through_once_a_print(monkeypatch, data: bytes) -> None:
+    platform, printer, _ = started(data)
+    printer.observe(printing())
+    index = Mock(side_effect=layers._index)
+    monkeypatch.setattr(layers, "_index", index)
+    await asyncio.gather(*(layers.current(platform, printer, raw=False) for _ in range(2)))
+    assert bool(await layers.current(platform, printer, raw=False)) == (data is PART)
+    index.assert_called_once()

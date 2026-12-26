@@ -4,6 +4,7 @@ identity, access details and any live runtime state."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
@@ -202,6 +203,7 @@ class Printer:
             kept through an outage and a restart, or None before the first.
         tracked_print: A library start awaiting confirmation or in progress.
         layer_index: The preview data for that start, built on demand.
+        indexing: Held while it is built, so checks that overlap share one.
     """
 
     id: str
@@ -213,6 +215,7 @@ class Printer:
     reported_status: str | None = None
     tracked_print: PrintFile | None = None
     layer_index: LayerIndex | None = None
+    indexing: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
     _expected_job: str | None = None
     _pending_until: float | None = None
 
