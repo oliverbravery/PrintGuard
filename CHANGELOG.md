@@ -20,7 +20,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 ### Changed
 
 - I recommend the new Standard and made it the default on new installs. In a replay of 268 prints it caught 26 of 47 failures, up from 18 with the previous Standard. False alarms fell from 25 good prints to 7 out of 221.
-- Standard can now alert when the latest frame and one of the previous two cross the threshold. It checks the whole view before acting. Upgrades keep your model choice, threshold and consecutive count. To match my test, pick Standard and choose "Use 0.85 and two out of three" under Tune.
+- Standard can now alert when the latest frame and one of the previous two cross the threshold. It checks the whole view before acting. Upgrades from 3.x keep your model choice, threshold and consecutive count. Upgrades from 2.x keep the threshold and count and move to Standard. To match my test, pick Standard and choose "Use 0.85 and two out of three" under Tune.
 - I capped the feedback inbox's storage requests over a rolling month. If it hits a limit, your hub keeps the frames and tries again after midnight UTC.
 
 ### Fixed
