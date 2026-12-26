@@ -194,6 +194,7 @@ class Engine:
         self._update_download = asyncio.Lock()
         self._install_update_after = 0.0
         self._installing_update = False
+        self._switching = asyncio.Lock()
         self.releases: list[dict[str, Any]] = []
         self.scheduler = Scheduler(platform, self.cameras, self._infer_camera, self._on_result, self._on_pipeline_error)
         self.watchdog = Watchdog(self)
@@ -2189,11 +2190,8 @@ class Engine:
         for provider, config in patch.get("notifiers", {}).items():
             reports.require_storable(config.values())
             NOTIFIERS[provider].require(config)
-        if any(settings[key] != self.settings[key] for key in INFERENCE_SETTINGS):
-            await self._switch_inference(settings)
-        if settings["model"] != self.settings["model"]:
-            for mid in self.monitors:
-                self.watchdog.drop_streak(mid)
+        if chosen := {key: settings[key] for key in INFERENCE_SETTINGS if key in patch}:
+            await self._switch_inference(chosen)
         switched_on = any(settings[key] and not self.settings[key] for key in ("update_check", "auto_update"))
         self.settings = {**self.settings, **{key: settings[key] for key in patch}}
         if switched_on and settings["update_check"]:
@@ -2204,14 +2202,21 @@ class Engine:
             await self._tidy_up("delete the frames kept for review", self.reviews.stop_asking())
         logger.info("settings updated: %s", sorted(patch))
 
-    async def _switch_inference(self, settings: dict[str, Any]) -> None:
-        """Waits for the inferences in flight, then loads the model and runtime the settings name.
+    async def _switch_inference(self, chosen: dict[str, Any]) -> None:
+        """Waits for the inferences in flight, then loads the model and runtime chosen.
+
+        One switch runs at a time and starts from what the last one left. The
+        settings name the new model before any camera is scored again, since
+        they decide which of its stages a frame goes through.
 
         An inference that has not come back after RUNTIME_DRAIN_TIMEOUT_S is
         given up on, since one wedged in a runtime would hold every camera
         still behind it. The load itself is never cut short, and
         ``settings.update`` is a finishing command so that holds when its
         issuer goes away.
+
+        Args:
+            chosen: The inference settings to change.
 
         Raises:
             RuntimeError: If an inference did not finish, so nothing was switched.
@@ -2221,19 +2226,26 @@ class Engine:
         async def configure() -> None:
             nonlocal draining
             draining = False
-            await self.platform.configure(settings)
+            await self.platform.configure({**self.settings, **chosen})
+            if chosen.get("model", self.settings["model"]) != self.settings["model"]:
+                for mid in self.monitors:
+                    self.watchdog.drop_streak(mid)
+            self.settings = {**self.settings, **chosen}
 
-        switch = asyncio.ensure_future(self.scheduler.reconfigure(configure))
-        try:
-            await asyncio.wait({switch}, timeout=RUNTIME_DRAIN_TIMEOUT_S)
-            if draining:
+        async with self._switching:
+            if all(self.settings[key] == value for key, value in chosen.items()):
+                return
+            switch = asyncio.ensure_future(self.scheduler.reconfigure(configure))
+            try:
+                await asyncio.wait({switch}, timeout=RUNTIME_DRAIN_TIMEOUT_S)
+                if draining:
+                    switch.cancel()
+                await asyncio.wait({switch})
+            finally:
                 switch.cancel()
-            await asyncio.wait({switch})
-        finally:
-            switch.cancel()
-        if switch.cancelled():
-            raise RuntimeError("an inference did not finish, so the model and runtime were not switched")
-        switch.result()
+            if switch.cancelled():
+                raise RuntimeError("an inference did not finish, so the model and runtime were not switched")
+            switch.result()
 
     async def _cmd_token_create(self, message: dict[str, Any]) -> None:
         name = str(message.get("name") or "token").strip() or "token"

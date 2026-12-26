@@ -23,6 +23,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 - Standard can now alert when the latest frame and one of the previous two cross the threshold. It checks the whole view before acting. Upgrades keep your model choice, threshold and consecutive count. To match my test, pick Standard and choose "Use 0.85 and two out of three" under Tune.
 - I capped the feedback inbox's storage requests over a rolling month. If it hits a limit, your hub keeps the frames and tries again after midnight UTC.
 
+### Fixed
+
+- Changing the detection model and runtime in quick succession no longer leaves a different model running from the one Settings shows.
+
 ### Security
 
 - I updated parse5 to 8.1.1 to fix a crash when the plugin linter reads malformed HTML.

@@ -2697,6 +2697,27 @@ async def test_a_setting_changed_during_a_runtime_switch_is_kept(monkeypatch) ->
         assert platform.state["settings"]["theme"] == "dark" and platform.inference_runtime == "onnx"
 
 
+@pytest.mark.parametrize("second", [{"inference_runtime": "litert"}, {"model": "light"}])
+async def test_overlapping_model_and_runtime_changes_leave_the_settings_naming_what_is_loaded(monkeypatch, second: dict) -> None:
+    platform = FakePlatform()
+    platform.state = {"settings": {"model": "light"}}
+    configure = platform.configure
+
+    async def slow_configure(settings: dict) -> None:
+        await asyncio.sleep(0.1)
+        await configure(settings)
+
+    async with running_engine(platform, camera_fps=[]) as (engine, _):
+        monkeypatch.setattr(platform, "configure", slow_configure)
+        first = asyncio.ensure_future(engine.request({"cmd": "settings.update", "patch": {"model": "standard"}}))
+        await asyncio.sleep(0.05)
+        await asyncio.gather(first, engine.request({"cmd": "settings.update", "patch": second}))
+        wanted = {"model": "standard", "inference_runtime": "auto", **second}
+        assert {key: engine.settings[key] for key in wanted} == wanted
+        assert platform.model == wanted["model"]
+        assert platform.inference_runtime == ("litert" if "inference_runtime" in second else "onnx")
+
+
 async def test_a_runtime_switch_cancelled_while_the_model_loads_still_finishes(monkeypatch) -> None:
     platform = FakePlatform()
     configure = platform.configure
@@ -8343,6 +8364,21 @@ async def test_a_recorded_bed_photo_does_not_also_go_as_a_good_print_frame(monke
         await engine.request({"cmd": "review.send", "id": review["id"], "bed": {"id": bed["id"], "state": "clear"}})
         await _sent(events)
         assert [row["kind"] for row in uploads if row["ts"] == bed["ts"]] == ["bed"]
+
+
+async def test_an_alert_frame_chosen_as_the_bed_photo_only_goes_once(monkeypatch) -> None:
+    platform = FakePlatform(infer_s=0.02, failing=True)
+    uploads = _inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        await engine.request({"cmd": "monitor.update", "id": next(iter(engine.monitors)), "patch": {"consecutive": 1}})
+        review = await _finished_review(engine, 0.4)
+        alert = next(frame for frame in review["frames"] if frame["kind"] == "alert")
+        await engine.request({"cmd": "review.bed", "id": review["id"], "index": 0})
+        bed = (await _review(engine, review["id"]))["bed"]
+        assert bed["ts"] == alert["ts"] == _of(events, "alert")[0]["ts"]
+        await engine.request({"cmd": "review.send", "id": review["id"], "bed": {"id": bed["id"], "state": "occupied"}})
+        await _sent(events)
+        assert [row["kind"] for row in uploads if row["ts"] == bed["ts"]] == ["bed"] and not [row for row in uploads if row["kind"] == "alert"]
 
 
 async def test_an_unused_bed_photo_expires_without_deleting_the_print(monkeypatch) -> None:
