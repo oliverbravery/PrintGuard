@@ -206,7 +206,7 @@ Five required checks guard `main` (PRs into a release branch run the first four 
 | Check | What it verifies |
 |---|---|
 | **tests** | `uv run pytest` on Python 3.12 (3.12.4+) and 3.14, UI + Playwright `typecheck`, browser sandbox/dashboard/a11y/markdown suites in Chromium and WebKit, and `feedback-worker` typecheck + tests |
-| **audit** | `uv audit` and `npm audit` pass with no known vulnerabilities in `uv.lock` or either `package-lock.json` |
+| **audit** | `uv audit` and `npm audit` pass with no known vulnerabilities in `uv.lock` or either `package-lock.json`. One with no fix yet that nothing here can reach goes in `ignore-until-fixed` in `pyproject.toml` |
 | **image** | All production Docker variants build cleanly (including the UI); PRs into `main` also build `arm64` for the standard image |
 | **launch** | PRs into `main` only: boots the built container plus both macOS and Windows desktop apps, confirms they catch a failing print and that updating from the last release keeps every record |
 | **version** | Version isn't already tagged and matches a `CHANGELOG.md` section dated today (London time) on PRs into `main` |

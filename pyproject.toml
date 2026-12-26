@@ -82,5 +82,9 @@ explicit = true
 [tool.uv]
 constraint-dependencies = ["pydantic-settings>=2.14.2"]
 
+[tool.uv.audit]
+# Pillow's ImageMath can crash on a crafted TIFF. Nothing here uses ImageMath and the fix isn't released yet.
+ignore-until-fixed = ["GHSA-rr9w-vmjp-9cg9"]
+
 [tool.uv.sources]
 onnxruntime-ep-nv-tensorrt-rtx-cu12 = { index = "nvidia" }
