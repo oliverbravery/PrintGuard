@@ -564,7 +564,21 @@ class Watchdog:
         """Whether this monitor uses the two-of-three rule in place of a streak."""
         return self._engine.settings["model"] == "standard" and monitor["standard_vote"]
 
-    async def on_score(self, monitor: dict[str, Any], frame: Frame, score: float, confirmed: bool) -> tuple[int, bool]:
+    def would_respond(self, monitor: dict[str, Any], score: float) -> bool:
+        """Whether a score sets off a response, short of Standard's check of the whole view.
+
+        Args:
+            monitor: The monitor the score is for.
+            score: Defect score of the frame after the last one counted.
+        """
+        mid = monitor["id"]
+        if score < monitor["threshold"] or mid in self.responding or time.monotonic() < self._cooldown_until.get(mid, 0.0):
+            return False
+        if self.uses_vote(monitor):
+            return self.supported(mid, complete=True)
+        return self._streaks.get(mid, 0) + 1 >= monitor["consecutive"]
+
+    async def on_score(self, monitor: dict[str, Any], frame: Frame, score: float, ts: float, confirmed: bool) -> tuple[int, bool]:
         """Advances the defect streak for a monitor and triggers responses.
 
         Apply one rule per monitor. Standard's second view can veto a response
@@ -579,6 +593,7 @@ class Watchdog:
             monitor: The monitor record the score belongs to.
             frame: The frame that produced the score, used for snapshots.
             score: Defect score in [0, 1].
+            ts: When the frame was scored, which dates the alert.
             confirmed: Whether the whole view allows a response.
 
         Returns:
@@ -586,25 +601,21 @@ class Watchdog:
             the threshold, and whether this frame fired an alert.
         """
         mid = monitor["id"]
-        now = time.monotonic()
+        fired = confirmed and self.would_respond(monitor, score)
         over = score >= monitor["threshold"]
         streak = self._streaks[mid] = self._streaks.get(mid, 0) + 1 if over else 0
         if not over:
             monitor["alert"] = None
-        if self.uses_vote(monitor):
-            sustained = over and self.supported(mid, complete=True)
-        else:
-            sustained = streak >= monitor["consecutive"]
         if self._engine.settings["model"] == "standard":
             self._recent.setdefault(mid, deque(maxlen=2)).append(over)
-        if not sustained or not confirmed or mid in self.responding or now < self._cooldown_until.get(mid, 0.0):
+        if not fired:
             return streak, False
-        self._cooldown_until[mid] = now + monitor["cooldown_s"]
+        self._cooldown_until[mid] = time.monotonic() + monitor["cooldown_s"]
         self.responding.add(mid)
-        self._schedule(f"the defect response for '{monitor['name']}'", self._respond(monitor, frame, score))
+        self._schedule(f"the defect response for '{monitor['name']}'", self._respond(monitor, frame, score, ts))
         return streak, True
 
-    async def _respond(self, monitor: dict[str, Any], frame: Frame, score: float) -> None:
+    async def _respond(self, monitor: dict[str, Any], frame: Frame, score: float, ts: float) -> None:
         """Acts on the printer, announces the alert, notifies and then records it.
 
         The notification goes out before anything is written to disk, so a
@@ -637,7 +648,7 @@ class Watchdog:
                 return
             if action == "failed":
                 self._cooldown_until[mid] = time.monotonic() + ACT_FAILED_COOLDOWN_S
-            alert = {"score": round(score, 3), "action": action, "ts": time.time()}
+            alert = {"score": round(score, 3), "action": action, "ts": ts}
             if self._streaks.get(mid) != 0 and monitor_on(monitor) and (action in ("pause", "cancel") or monitor_watching(monitor, self._engine.printers)):
                 monitor["alert"] = alert
             self._engine.emit({"event": "alert", "monitor_id": mid, **alert})

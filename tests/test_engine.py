@@ -914,9 +914,9 @@ async def test_light_and_legacy_require_consecutive_detections(monkeypatch, mode
         monitor = next(iter(engine.monitors.values()))
         frame = Frame(rgb=np.zeros((48, 64, 3), np.uint8), seq=0.0, ts=time.time())
         for risk in (0.9, 0.0, 0.9, 0.0, 0.9, 0.9):
-            _, fired = await engine.watchdog.on_score(monitor, frame, risk, confirmed=True)
+            _, fired = await engine.watchdog.on_score(monitor, frame, risk, time.time(), confirmed=True)
             assert not fired
-        assert await engine.watchdog.on_score(monitor, frame, 0.9, confirmed=True) == (3, True)
+        assert await engine.watchdog.on_score(monitor, frame, 0.9, time.time(), confirmed=True) == (3, True)
 
 
 async def test_only_frames_under_the_current_model_rule_and_threshold_can_support_a_vote(monkeypatch) -> None:
@@ -927,7 +927,7 @@ async def test_only_frames_under_the_current_model_rule_and_threshold_can_suppor
         frame = Frame(rgb=np.zeros((48, 64, 3), np.uint8), seq=0.0, ts=time.time())
 
         async def score(risk: float) -> bool:
-            _, fired = await engine.watchdog.on_score(engine.monitors[mid], frame, risk, confirmed=True)
+            _, fired = await engine.watchdog.on_score(engine.monitors[mid], frame, risk, time.time(), confirmed=True)
             return fired
 
         assert not await score(0.88)
@@ -1128,11 +1128,11 @@ async def test_a_camera_dropout_ends_the_defect_streak() -> None:
         await engine.handle({"cmd": "monitor.update", "id": monitor["id"], "patch": {"consecutive": 3, "notify": False}})
         monitor = engine.monitors[monitor["id"]]
         frame = Frame(rgb=np.zeros((48, 64, 3), np.uint8), seq=0.0, ts=time.time())
-        await engine.watchdog.on_score(monitor, frame, 0.99, confirmed=True)
-        await engine.watchdog.on_score(monitor, frame, 0.99, confirmed=True)
+        await engine.watchdog.on_score(monitor, frame, 0.99, time.time(), confirmed=True)
+        await engine.watchdog.on_score(monitor, frame, 0.99, time.time(), confirmed=True)
         camera.frame_source.online = False
         await engine.watchdog.watch_health()
-        await engine.watchdog.on_score(monitor, frame, 0.99, confirmed=True)
+        await engine.watchdog.on_score(monitor, frame, 0.99, time.time(), confirmed=True)
         await asyncio.sleep(0)
 
     assert not _of(events, "alert"), "two defect frames before a dropout and one after are not three in a row"
@@ -1147,12 +1147,12 @@ async def test_a_camera_dropped_and_registered_again_ends_the_defect_streak() ->
         await engine.handle({"cmd": "monitor.update", "id": monitor["id"], "patch": {"consecutive": 3, "notify": False}})
         monitor = engine.monitors[monitor["id"]]
         frame = Frame(rgb=np.zeros((48, 64, 3), np.uint8), seq=0.0, ts=time.time())
-        await engine.watchdog.on_score(monitor, frame, 0.99, confirmed=True)
-        await engine.watchdog.on_score(monitor, frame, 0.99, confirmed=True)
+        await engine.watchdog.on_score(monitor, frame, 0.99, time.time(), confirmed=True)
+        await engine.watchdog.on_score(monitor, frame, 0.99, time.time(), confirmed=True)
         await engine._drop_camera(camera.id)
         await engine.watchdog.watch_health()
         engine.cameras.add(camera)
-        await engine.watchdog.on_score(monitor, frame, 0.99, confirmed=True)
+        await engine.watchdog.on_score(monitor, frame, 0.99, time.time(), confirmed=True)
         await asyncio.sleep(0)
 
     assert not _of(events, "alert"), "two defect frames before the camera went and one after it came back are not three in a row"

@@ -1056,11 +1056,7 @@ class Engine:
         watching = [m for mid in self.monitors if (m := self._watching_through(mid, camera))]
         screen = not any(self.watchdog.supported(m["id"]) for m in watching)
         result = await infer_squares(self.platform, frames, screen=screen)
-        needs_check = any(
-            result["defect_score"] >= m["threshold"]
-            and (not self.watchdog.uses_vote(m) or self.watchdog.supported(m["id"], complete=True))
-            for m in watching
-        )
+        needs_check = any(self.watchdog.would_respond(m, result["defect_score"]) for m in watching)
         return result, needs_check and await self.platform.confirm(rgb)
 
     async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any], confirmed: bool) -> None:
@@ -1092,7 +1088,7 @@ class Engine:
                         "ms": self.scheduler.stats()["infer_ms"],
                     }
                 )
-            streak, fired = await self.watchdog.on_score(monitor, frame, score, confirmed)
+            streak, fired = await self.watchdog.on_score(monitor, frame, score, ts, confirmed)
             monitor = self._watching_through(monitor_id, camera)
             if monitor is not None and self.settings["feedback"] == "ask":
                 printer = self.printers.get(monitor["printer_id"])
