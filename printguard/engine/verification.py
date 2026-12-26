@@ -16,7 +16,6 @@ from .registry import Plugin
 if TYPE_CHECKING:
     from .engine import Engine
 
-DEADLINE_S = 20.0
 FAILURES = {
     "spaghetti": "Loose strands may be building up above the part.",
     "detachment": "The part may have come loose from the bed.",
@@ -151,7 +150,7 @@ async def check(engine: Engine, monitor: dict[str, Any], frame: Frame, score: fl
     answer = await runtime.check(verifier, "verify", evidence)
     authorised()
     if isinstance(answer, dict) and set(answer) == {"http"}:
-        response = await engine.plugin_http(plugins.outbound_request(verifier.id, answer["http"]), authorised)
+        response = await engine.plugin_http(plugins.outbound_request(verifier.id, answer["http"]), authorised, selection["timeout_s"])
         authorised()
         if not 200 <= response["status"] < 300:
             raise ValueError("Verification request failed")

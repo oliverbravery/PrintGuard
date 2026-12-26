@@ -6,6 +6,7 @@ inference thresholds and defect-response policy for that pairing.
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, Any
 
 from .bounds import clamp
@@ -39,7 +40,8 @@ ALERT_RULE = ("threshold", "consecutive", "cooldown_s", "on_defect")
 # threshold above this would switch a monitor off without saying so.
 THRESHOLD_MAX = 0.95
 
-_CLAMPS = {"threshold": (0.05, THRESHOLD_MAX), "consecutive": (1, 30), "cooldown_s": (0, 600)}
+_CLAMPS = {"threshold": (0.05, THRESHOLD_MAX), "consecutive": (1, 30), "cooldown_s": (0, 600), "timeout_s": (10, 60)}
+VERIFICATION_DEFAULTS = {"context_plugin": "", "verify": True, "identify": False, "timeout_s": 20}
 
 
 def monitor_on(monitor: dict[str, Any]) -> bool:
@@ -140,6 +142,25 @@ def sanitise_monitor(monitor_id: str, patch: dict[str, Any], base: dict[str, Any
     return record
 
 
+def sanitise_verification(selection: dict[str, Any]) -> dict[str, Any]:
+    """Reads the verifier chosen for a monitor and what it is asked to do.
+
+    Args:
+        selection: The plugin ids, switches and time allowed, with defaults for what it leaves out.
+
+    Raises:
+        KeyError: If it names no verifier.
+        ValueError: If a value is not of the kind its setting takes.
+    """
+    chosen = {"verifier": selection["verifier"], **{key: selection.get(key, default) for key, default in VERIFICATION_DEFAULTS.items()}}
+    if not isinstance(chosen["verifier"], str) or not isinstance(chosen["context_plugin"], str):
+        raise ValueError("Choose workers by plugin id")
+    if not isinstance(chosen["identify"], bool) or not isinstance(chosen["verify"], bool):
+        raise ValueError("Choose whether to identify failures and verify alerts")
+    chosen["timeout_s"] = int(clamp("timeout_s", chosen["timeout_s"], *_CLAMPS["timeout_s"]))
+    return chosen
+
+
 def stored_monitor(record: dict[str, Any]) -> dict[str, Any]:
     """Reads a monitor back from the state store, leaving out a setting a later version retired.
 
@@ -154,10 +175,9 @@ def stored_monitor(record: dict[str, Any]) -> dict[str, Any]:
     if "printer_id" in patch and patch["printer_id"] is None:
         patch["printer_id"] = ""
     monitor = sanitise_monitor(record["id"], patch)
-    selection = record.get("verification")
-    if isinstance(selection, dict) and all(isinstance(selection.get(key), str) for key in ("verifier", "context_plugin")):
-        if all(isinstance(selection.get(key, False), bool) for key in ("verify", "identify")):
-            monitor["verification"] = {"verify": True, "identify": False, **selection}
+    if isinstance(record.get("verification"), dict):
+        with contextlib.suppress(KeyError, ValueError):
+            monitor["verification"] = sanitise_verification(record["verification"])
     return monitor
 
 

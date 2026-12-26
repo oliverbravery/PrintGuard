@@ -394,7 +394,7 @@ declare global {
     route(handler: (request: PluginRequest, ctx: PluginContext) => PluginResponse): void;
     /** Approves or refuses every other request to the hub. Needs `gate`, and anything but `true` refuses. */
     gate(handler: (request: PluginRequest, ctx: PluginContext) => boolean): void;
-    /** Checks an alert or suggests a failure type. Only an alert-only push can be dismissed. Needs `alert:verify` and `camera:frames`. */
+    /** Checks an alert or suggests a failure type. A dismissal stops the pause, cancellation or push the alert would have caused. Needs `alert:verify` and `camera:frames`. */
     verify(handler: (request: VerificationRequest, ctx: CheckContext) => "confirmed" | "dismissed" | "unsure" | Diagnosis | { http: PluginHttp }): void;
     /** Supplies a reference for a verifier. Needs `print:context` and `print:preview`. */
     context(handler: (request: CheckRequest & { print: LayerPreview }, ctx: CheckContext) => LayerContext): void;

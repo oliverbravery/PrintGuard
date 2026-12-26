@@ -29,7 +29,7 @@ from .bed_photos import BedPhotos
 from .cameras import declared_camera_id, same_stream, sanitise_camera, sanitise_source, stored_camera, tidy_stream_url
 from .history import MonitorHistory
 from .integrations import INTEGRATIONS, DeviceAction, DeviceStatus, integrations_meta
-from .monitors import ALERT_RULE, MONITOR_DEFAULTS, monitor_on, monitor_watching, persisted_monitor, sanitise_monitor, settle_override, stored_monitor
+from .monitors import ALERT_RULE, MONITOR_DEFAULTS, monitor_on, monitor_watching, persisted_monitor, sanitise_monitor, sanitise_verification, settle_override, stored_monitor
 from .notifiers import NOTIFIERS, notifiers_meta
 from .platform import PLUGIN_HEADER, Frame, FrameSource, Platform, as_chunks, plain_failure
 from .printers import PREHEAT_DEFAULTS, connection_settings, sanitise_printer, sanitise_targets
@@ -1991,18 +1991,12 @@ class Engine:
         monitor = self.monitors.get(message["id"])
         if not monitor:
             raise LookupError(f"no monitor {message['id']}")
-        verifier, context = message["verifier"], message.get("context_plugin", "")
-        if not isinstance(verifier, str) or not isinstance(context, str):
-            raise ValueError("Choose workers by plugin id")
-        identify, verify = message.get("identify", False), message.get("verify", True)
-        if not isinstance(identify, bool) or not isinstance(verify, bool):
-            raise ValueError("Choose whether to identify failures and verify notifications")
-        selection = {"verifier": verifier, "context_plugin": context, "identify": identify, "verify": verify}
-        if verifier or context:
+        selection = sanitise_verification(message)
+        if selection["verifier"] or selection["context_plugin"]:
             verification.workers(self, selection)
         monitor = self.monitors[monitor["id"]] = monitor.copy()
         verification.clear(monitor)
-        if verifier:
+        if selection["verifier"]:
             monitor["verification"] = selection
 
     async def _cmd_monitor_remove(self, message: dict[str, Any]) -> None:
@@ -2664,12 +2658,13 @@ class Engine:
         response = await self.plugin_http(message)
         self.emit({"event": "http", "id": message["id"], "tag": str(message.get("tag", "")), **response, "req_id": message.get("req_id")})
 
-    async def plugin_http(self, message: dict[str, Any], validate: Callable[[], None] | None = None) -> dict[str, Any]:
+    async def plugin_http(self, message: dict[str, Any], validate: Callable[[], None] | None = None, timeout: float | None = None) -> dict[str, Any]:
         """Runs a checked request, leaving delivery of the answer to its caller.
 
         Args:
             message: A plugin.http command.
             validate: Recheck private consent after any sign-in renewal.
+            timeout: Seconds the whole request may take. Left out, it is PLUGIN_TIMEOUT_S.
 
         Returns:
             The HTTP status and response body.
@@ -2702,15 +2697,16 @@ class Engine:
                 self._network_allows(plugin.id, filled["url"])
             except PermissionError:
                 raise PermissionError(f"plugin {plugin.id} did not declare where its secrets take its address") from None
+        allowed = timeout or PLUGIN_TIMEOUT_S
         try:
-            async with asyncio.timeout(PLUGIN_TIMEOUT_S):
+            async with asyncio.timeout(allowed):
                 status, body = await self.platform.http(
                     str(message.get("method", "GET")).upper(),
                     filled["url"],
                     headers={**(filled["headers"] or {}), PLUGIN_HEADER: "1"},
                     json=filled["json"],
                     binary=message.get("binary") is True,
-                    timeout=PLUGIN_TIMEOUT_S,
+                    timeout=allowed,
                     redirects="answer",
                     max_bytes=MAX_PLUGIN_BODY,
                     public_only=not plugin.may("net:local"),

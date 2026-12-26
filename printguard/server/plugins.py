@@ -392,7 +392,7 @@ class WasmPluginRuntime:
         except Exception as exc:
             if self._sandboxes.get(plugin.id) is not sandbox:
                 return None
-            reason = "private notification check failed" if private else str(exc)
+            reason = "private alert check failed" if private else str(exc)
             self._sandboxes.pop(plugin.id, None)
             if plugin.may("gate"):
                 self._failed_gates.add(plugin.id)

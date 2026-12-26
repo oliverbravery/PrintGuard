@@ -75,7 +75,7 @@ class Watchdog:
     """Watches inference scores per monitor and reacts to sustained defects.
 
     Attributes:
-        responding: Ids of the monitors with a printer action in flight.
+        responding: Ids of the monitors with a defect response or printer action in flight.
     """
 
     def __init__(self, engine: "Engine") -> None:
@@ -83,6 +83,7 @@ class Watchdog:
         self._recent: dict[str, deque[bool]] = {}
         self._streaks: dict[str, int] = {}
         self.responding: set[str] = set()
+        self._deciding: set[str] = set()
         self._cooldown_until: dict[str, float] = {}
         self._last_notified: dict[tuple[str, str], float] = {}
         self._checking: dict[str, tuple[dict[str, Any], bool]] = {}
@@ -618,6 +619,12 @@ class Watchdog:
     async def _respond(self, monitor: dict[str, Any], frame: Frame, score: float, ts: float) -> None:
         """Acts on the printer, announces the alert, notifies and then records it.
 
+        A monitor that verifies its alerts asks before it pauses or cancels.
+        Only a dismissal leaves the printer alone and sends no notification,
+        and the monitor then waits at least NOTIFY_COOLDOWN_S from the start of
+        that check before it can alert again. A print that was paused or ended
+        meanwhile is not acted on.
+
         The notification goes out before anything is written to disk, so a
         full disk cannot hold it back. The monitor is read again once the
         printer has answered, since an edit made meanwhile replaced its record
@@ -642,7 +649,16 @@ class Watchdog:
         mid = monitor["id"]
         try:
             original = monitor
-            action = await self._act(monitor, monitor["on_defect"])
+            selection = monitor.get("verification")
+            gated = bool(selection and selection["verify"]) and monitor["on_defect"] != "none"
+            verdict = failure = None
+            if gated:
+                verdict, failure = await self._decide(monitor, selection, frame, score)
+                monitor = self._engine.monitors.get(mid)
+                if monitor is None:
+                    return
+            running = not gated or (mid in self._cooldown_until and monitor_watching(monitor, self._engine.printers))
+            action = await self._act(monitor, monitor["on_defect"]) if running and verdict != "dismissed" else "none"
             monitor = self._engine.monitors.get(mid)
             if monitor is None:
                 return
@@ -652,10 +668,13 @@ class Watchdog:
             if self._streaks.get(mid) != 0 and monitor_on(monitor) and (action in ("pause", "cancel") or monitor_watching(monitor, self._engine.printers)):
                 monitor["alert"] = alert
             self._engine.emit({"event": "alert", "monitor_id": mid, **alert})
-            picture = await self._engine.platform.encode_jpeg(frame.rgb)
-            if picture is None:
-                self._engine.emit({"event": "warning", "monitor_id": mid, "message": f"The alert for '{monitor['name']}' went without a picture, since its frame could not be encoded", "recovered": False})
-            await self._notify(monitor, alert, score, picture, frame if original is monitor else None)
+            if failure:
+                self._diagnose(mid, alert, failure)
+            if verdict != "dismissed":
+                picture = await self._engine.platform.encode_jpeg(frame.rgb)
+                if picture is None:
+                    self._engine.emit({"event": "warning", "monitor_id": mid, "message": f"The alert for '{monitor['name']}' went without a picture, since its frame could not be encoded", "recovered": False})
+                await self._notify(monitor, alert, score, picture, frame if original is monitor and not gated else None)
             try:
                 await self._engine.note_alert(mid, alert, frame)
             finally:
@@ -679,6 +698,8 @@ class Watchdog:
         full grace period before it is paused again. A print paused for an
         outage is watched for its camera coming back, which a stall cannot
         be, since a paused monitor scores no frames to show its feed moving.
+        A response still waiting on its verifier has sent nothing yet, so it
+        does not stand in for this pause.
 
         Args:
             monitor: The monitor that lost its camera.
@@ -686,7 +707,8 @@ class Watchdog:
             stalled: Whether its camera's stall was just announced.
         """
         printer = self._engine.printers.get(monitor["printer_id"])
-        if not ((offline or stalled) and monitor["pause_on_camera_loss"] and printer) or monitor["id"] in self.responding:
+        deciding = monitor["id"] in self._deciding
+        if not ((offline or stalled) and monitor["pause_on_camera_loss"] and printer) or (monitor["id"] in self.responding and not deciding):
             return
         self.responding.add(monitor["id"])
 
@@ -703,7 +725,8 @@ class Watchdog:
                     self._engine.sync_cameras()
                 await self.refresh(printer, after_command=True)
             finally:
-                self.responding.discard(monitor["id"])
+                if not deciding:
+                    self.responding.discard(monitor["id"])
                 if self._engine.settle_reviews():
                     self._save()
 
@@ -787,7 +810,17 @@ class Watchdog:
         return "failed"
 
     async def _notify(self, monitor: dict[str, Any], alert: dict[str, Any], score: float, image: bytes | None, frame: Frame | None) -> None:
-        """Only an alert-only push can wait for a decision. Printer actions always go straight through."""
+        """Sends an alert's push, or leaves an alert-only one to go once its check allows it.
+
+        An alert that paused or cancelled has already been checked if it was going to be, so its push goes straight out.
+
+        Args:
+            monitor: The monitor that alerted.
+            alert: The alert, holding what was done to the printer.
+            score: Defect score of the frame that set it off.
+            image: That frame as a JPEG, or None if it could not be encoded.
+            frame: The frame to check, or None when there is nothing left to ask about it.
+        """
         mid, action = monitor["id"], alert["action"]
         now = time.monotonic()
         push = monitor["notify"] and now - self._last_notified.get((mid, action), float("-inf")) >= NOTIFY_COOLDOWN_S
@@ -800,42 +833,78 @@ class Watchdog:
             due = now - self._last_checked.get(mid, float("-inf")) >= NOTIFY_COOLDOWN_S
             if requested and due and mid not in self._checking:
                 check = self._checking[mid] = (alert, wait)
-                self._schedule(f"checking an alert for '{monitor['name']}'", self._verify(monitor, check, score, frame, image))
+                self._schedule(f"checking an alert for '{monitor['name']}'", self._verify(monitor, selection, check, score, frame, image))
                 if wait:
                     return
         if push:
-            await self._push(monitor, score, action, image)
+            await self._push(monitor, score, action, image, alert.get("diagnosis"))
 
-    async def _verify(self, monitor: dict[str, Any], check: tuple[dict[str, Any], bool], score: float, frame: Frame, image: bytes) -> None:
+    async def _decide(self, monitor: dict[str, Any], selection: dict[str, Any], frame: Frame, score: float) -> tuple[str, str | None]:
+        """Holds a printer action for its verifier's verdict, as ``_check`` returns it."""
         mid = monitor["id"]
-        alert, pending = check
-        selection = monitor.get("verification")
+        started = time.monotonic()
+        self._deciding.add(mid)
+        try:
+            verdict, failure = await self._check(monitor, selection, frame, score)
+        finally:
+            self._deciding.discard(mid)
+        if verdict == "dismissed" and mid in self._cooldown_until:
+            self._cooldown_until[mid] = max(self._cooldown_until[mid], started + NOTIFY_COOLDOWN_S)
+        return verdict, failure
+
+    async def _check(self, monitor: dict[str, Any], selection: dict[str, Any], frame: Frame, score: float) -> tuple[str, str | None]:
+        """Asks a monitor's verifier about an alert, warning when no answer came.
+
+        The time allowed covers any wait for a free slot. NOTIFY_COOLDOWN_S
+        between checks runs from the start of each, so a slow one does not
+        leave the next alert unchecked.
+
+        Args:
+            monitor: The monitor that alerted.
+            selection: Its verifier and what that is asked to do.
+            frame: The frame that set the alert off.
+            score: That frame's defect score.
+
+        Returns:
+            The verdict, and the suspected failure type when the monitor asks for one.
+        """
+        mid = monitor["id"]
+        started = time.monotonic()
         failure = None
         try:
-            try:
-                if self._check_slots.locked():
-                    raise RuntimeError("Verification workers are busy")
-                async with asyncio.timeout(verification.DEADLINE_S), self._check_slots:
-                    verdict, failure = await verification.check(self._engine, monitor, frame, score)
-            except TimeoutError:
-                verdict = "timeout"
-            # Only close() cancels a check, and the push it holds back still has to go out.
-            except (Exception, asyncio.CancelledError):
-                verdict = "unavailable"
+            async with asyncio.timeout(selection["timeout_s"]), self._check_slots:
+                verdict, failure = await verification.check(self._engine, monitor, frame, score)
+        except TimeoutError:
+            verdict = "timeout"
+        # Only close() cancels a check, and the alert it holds back still has to go out.
+        except (Exception, asyncio.CancelledError):
+            verdict = "unavailable"
+        current = self._engine.monitors.get(mid)
+        if current is None:
+            return "unavailable", None
+        if current is monitor and current.get("verification") is selection:
+            current["last_verification"] = verdict
+            self._last_checked[mid] = started
+            if selection["identify"]:
+                failure = failure or "unknown"
+        else:
+            verdict, failure = "unavailable", None
+        if verdict in ("timeout", "unavailable"):
+            self._engine.emit({"event": "warning", "monitor_id": mid, "message": f"Check for '{monitor['name']}' failed ({verdict}). The alert is unchecked.", "recovered": False})
+        return verdict, failure
+
+    async def _verify(self, monitor: dict[str, Any], selection: dict[str, Any], check: tuple[dict[str, Any], bool], score: float, frame: Frame, image: bytes) -> None:
+        mid = monitor["id"]
+        alert, pending = check
+        try:
+            verdict, failure = await self._check(monitor, selection, frame, score)
             current = self._engine.monitors.get(mid)
             if not current:
                 return
-            if current is not monitor or not selection or current.get("verification") is not selection:
-                verdict = "unavailable"
-            else:
-                current["last_verification"] = verdict
-                self._last_checked[mid] = time.monotonic()
-                if selection["identify"]:
-                    self._diagnose(mid, alert, failure or "unknown")
-                if verdict == "dismissed" and selection["verify"]:
-                    return
-            if verdict in ("timeout", "unavailable"):
-                self._engine.emit({"event": "warning", "monitor_id": mid, "message": f"Check for '{monitor['name']}' failed ({verdict}). The alert is unchecked.", "recovered": False})
+            if failure:
+                self._diagnose(mid, alert, failure)
+            if verdict == "dismissed" and selection["verify"]:
+                return
             if pending and current["notify"] and time.monotonic() - self._last_notified.get((mid, "none"), float("-inf")) >= NOTIFY_COOLDOWN_S:
                 await self._push(monitor, score, "none", image, alert.get("diagnosis"))
         finally:
@@ -857,6 +926,8 @@ class Watchdog:
         title = f"PrintGuard: {monitor['name']} defect ({score * 100:.0f}%)"
         if action == "failed":
             body = f"AUTOMATIC {monitor['on_defect'].upper()} FAILED, check the printer"
+        elif action == "none" and monitor["on_defect"] != "none" and monitor["printer_id"]:
+            body = f"No {monitor['on_defect']} sent: the print had already stopped or detection was off"
         elif action == "none":
             body = "Alert only: no printer action configured"
         else:

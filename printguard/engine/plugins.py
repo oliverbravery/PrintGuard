@@ -124,8 +124,8 @@ PERMISSIONS: dict[str, dict[str, Any]] = {
         "risky": True,
     },
     "alert:verify": {
-        "label": "Check defect notifications",
-        "description": "Dismiss a push notification on an alert-only monitor where you select this verifier. It can miss a real failure.",
+        "label": "Check defect alerts",
+        "description": "Stop a pause, cancellation or push notification on a monitor where you select this verifier. It can miss a real failure.",
         "risky": True,
     },
     "print:preview": {

@@ -909,7 +909,7 @@ async def test_a_check_cannot_leak_the_http_answer_through_a_crash(runtime: Wasm
     await runtime.reload([plugin], set())
     try:
         assert await runtime.check(plugin, "verify", {"response": {"body": "PRIVATE"}}) is None
-        assert failures == ["private notification check failed"]
+        assert failures == ["private alert check failed"]
         assert "PRIVATE" not in caplog.text
     finally:
         await runtime.close()
