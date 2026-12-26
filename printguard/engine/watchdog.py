@@ -750,7 +750,8 @@ class Watchdog:
         nothing left to stop, so the action counts as taken. The tries share
         one deadline, ACT_DEADLINE_S on top of what the adapter says a slow
         action can take, so a printer that never answers cannot hold the alert
-        back for as long as its client is willing to wait.
+        back for as long as its client is willing to wait. An edit to its
+        connection ends the tries, since the command was for the print there.
 
         Args:
             monitor: The monitor whose printer is acted on.
@@ -766,20 +767,27 @@ class Watchdog:
             return "none"
         action = DeviceAction.PAUSE if wanted == "pause" else DeviceAction.CANCEL
         stopped = _stopped_statuses(wanted)
+        asked = (printer.provider, printer.config)
+
+        def edited() -> bool:
+            return (printer.provider, printer.config) != asked
+
         deadline = ACT_DEADLINE_S + adapter.slow_action_s
         last_error: Exception = TimeoutError(f"the printer did not answer within {deadline:.0f} s")
         try:
             async with asyncio.timeout(deadline):
                 for _ in range(ACT_ATTEMPTS):
                     try:
-                        await adapter.send(self._engine.service_http, printer.config, action)
+                        await adapter.send(self._engine.service_http, asked[1], action)
                         return wanted
                     except Exception as exc:
                         last_error = exc
                     await self.refresh(printer)
-                    if printer.online and printer.device_state["status"] in stopped:
+                    if not edited() and printer.online and printer.device_state["status"] in stopped:
                         return wanted
                     await asyncio.sleep(ACT_RETRY_S)
+                    if edited():
+                        break
         except TimeoutError:
             pass
         logger.debug("printer action traceback for '%s'", monitor["name"], exc_info=last_error)

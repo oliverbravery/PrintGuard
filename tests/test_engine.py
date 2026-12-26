@@ -970,6 +970,23 @@ async def test_only_frames_under_the_current_model_rule_and_threshold_can_suppor
         assert await score(0.99)
 
 
+@pytest.mark.parametrize("patch, sent_to", [({"config": {"base_url": "http://new", "api_key": "k"}}, ["http://op"]), ({"name": "Renamed"}, ["http://op"] * watchdog.ACT_ATTEMPTS)])
+async def test_a_failed_cancel_is_never_tried_again_on_the_printer_that_replaced_it(monkeypatch, patch: dict, sent_to: list[str]) -> None:
+    monkeypatch.setattr(watchdog, "ACT_RETRY_S", 0.1)
+    platform = FakePlatform(infer_s=0.005)
+    platform.reject_actions = True
+    async with running_engine(platform, [30]) as (engine, events):
+        mid, _ = await _linked_monitor(engine, platform, "Printing")
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"on_defect": "cancel", "cooldown_s": 600}})
+        platform.failing = True
+        await asyncio.wait_for(platform.action_started.wait(), 3)
+        platform.failing = False
+        await engine.request({"cmd": "printer.update", "id": engine.monitors[mid]["printer_id"], "patch": patch})
+        await asyncio.sleep(0.6)
+        assert [url.removesuffix("/api/job") for method, url in platform.http_calls if method == "POST" and url.endswith("/api/job")] == sent_to
+        assert _of(events, "alert")[0]["action"] == "failed"
+
+
 @pytest.mark.parametrize("change", ["update", "remove"])
 async def test_a_printer_reached_another_way_starts_the_vote_again(monkeypatch, change: str) -> None:
     monkeypatch.setattr(FakeSource, "grab", AsyncMock(return_value=None))
