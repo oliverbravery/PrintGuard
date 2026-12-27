@@ -29,7 +29,7 @@ from .bed_photos import BedPhotos
 from .cameras import declared_camera_id, same_stream, sanitise_camera, sanitise_source, stored_camera, tidy_stream_url
 from .history import MonitorHistory
 from .integrations import INTEGRATIONS, DeviceAction, DeviceStatus, integrations_meta
-from .monitors import ALERT_RULE, MONITOR_DEFAULTS, monitor_on, monitor_watching, persisted_monitor, sanitise_monitor, settle_override, stored_monitor
+from .monitors import ALERT_RULE, MONITOR_DEFAULTS, monitor_on, monitor_watching, persisted_monitor, sanitise_monitor, sanitise_verification, settle_override, stored_monitor
 from .notifiers import NOTIFIERS, notifiers_meta
 from .platform import PLUGIN_HEADER, Frame, FrameSource, Platform, as_chunks, plain_failure
 from .printers import PREHEAT_DEFAULTS, connection_settings, sanitise_printer, sanitise_targets
@@ -51,7 +51,7 @@ from .scheduler import Scheduler, infer_squares
 from .settings import CHECKS, require_broker
 from .sockets import SocketBroker, SocketRefused
 from .tokens import new_token, stored_token
-from .watchdog import GRACE_DEFAULT_S, Watchdog
+from .watchdog import GRACE_DEFAULT_S, Supports, Watch, Watchdog
 
 logger = logging.getLogger(__name__)
 
@@ -1049,40 +1049,45 @@ class Engine:
     def _on_pipeline_error(self, message: str) -> None:
         self.emit({"event": "error", "message": message})
 
-    async def _infer_camera(self, camera: Camera, rgb: np.ndarray) -> tuple[dict[str, Any], dict[str, float]]:
+    async def _infer_camera(self, camera: Camera, rgb: np.ndarray) -> tuple[dict[str, Any], Supports]:
         """Scores a camera's frame, checking the whole view when Standard is about to alert on it.
 
         A check that fails cannot hold back a defect the detector has already found.
 
         Returns:
-            The classify() result, and the highest alert threshold the whole
-            view supports for each monitor that was watching when this began. One
-            that started since is left out, as the frame may predate its print.
+            The classify() result, and for each monitor that was watching when
+            this began what it was watching and the highest alert threshold the
+            whole view supports. One that started since is left out, as the frame
+            may predate its print.
         """
-        watching = [mid for mid in self.monitors if self._watching_through(mid, camera)]
+        watching = {mid: self.watchdog.watch_of(monitor) for mid in self.monitors if (monitor := self._watching_through(mid, camera))}
+
+        def supporting(threshold: float) -> Supports:
+            return {mid: (watch, threshold) for mid, watch in watching.items()}
+
         frames = vision.squares(rgb) if camera.crop else [rgb]
         if self.settings["model"] != "standard":
-            return await infer_squares(self.platform, frames), dict.fromkeys(watching, 1.0)
+            return await infer_squares(self.platform, frames), supporting(1.0)
         result = await infer_squares(self.platform, frames, screen=not any(self.watchdog.supported(mid) for mid in watching))
-        current = [monitor for mid in watching if (monitor := self._watching_through(mid, camera))]
+        current = [monitor for mid, watch in watching.items() if (monitor := self._watching_through(mid, camera, watch))]
         if not any(self.watchdog.would_respond(monitor, result["defect_score"]) for monitor in current):
-            return result, dict.fromkeys(watching, 0.0)
+            return result, supporting(0.0)
         try:
-            return result, dict.fromkeys(watching, await self.platform.confirm(rgb))
+            return result, supporting(await self.platform.confirm(rgb))
         except Exception as exc:
             self._on_pipeline_error(f"The whole view from '{camera.name}' could not be checked, so its alert goes ahead: {logs.describe(exc)}")
-            return result, dict.fromkeys(watching, 1.0)
+            return result, supporting(1.0)
 
-    async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any], supports: dict[str, float]) -> None:
-        """Scores a frame for every monitor that has watched through its camera since before it was scored.
+    async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any], supports: Supports) -> None:
+        """Scores a frame for every monitor that has watched the same print through its camera since before it was scored.
 
         Each monitor is read afresh when its turn comes and again after
         anything awaited, since one edited, switched off or removed while an
         earlier monitor's frame was being kept must not be acted on as it was.
         """
         score = result["defect_score"]
-        for monitor_id, supported in supports.items():
-            monitor = self._watching_through(monitor_id, camera)
+        for monitor_id, (watch, supported) in supports.items():
+            monitor = self._watching_through(monitor_id, camera, watch)
             if monitor is None:
                 continue
             ts = time.time()
@@ -1125,10 +1130,12 @@ class Engine:
                 except Exception as exc:
                     self.report_failure(f"keeping a frame of '{monitor['name']}' for review", exc)
 
-    def _watching_through(self, monitor_id: str, camera: Camera) -> dict[str, Any] | None:
-        """The monitor as it stands now, if it is still watching through this camera."""
+    def _watching_through(self, monitor_id: str, camera: Camera, watch: Watch | None = None) -> dict[str, Any] | None:
+        """The monitor as it stands now, if it is still watching through this camera, and still that print when one is given."""
         monitor = self.monitors.get(monitor_id)
-        return monitor if monitor and monitor["camera_id"] == camera.id and monitor_watching(monitor, self.printers) else None
+        if not monitor or monitor["camera_id"] != camera.id or not monitor_watching(monitor, self.printers):
+            return None
+        return monitor if watch in (None, self.watchdog.watch_of(monitor)) else None
 
     async def note_alert(self, monitor_id: str, alert: dict[str, Any], frame: Frame) -> None:
         """Records a fired alert in a monitor's history and keeps the frame that fired it.
@@ -1501,15 +1508,27 @@ class Engine:
             await asyncio.gather(task, return_exceptions=True)
 
     def _unbind_camera(self, camera_id: str) -> None:
-        for monitor in self.monitors.values():
-            if monitor["camera_id"] == camera_id:
-                monitor["camera_id"] = ""
-                self._start_over(monitor)
+        for monitor in self._camera_replaced(camera_id):
+            monitor["camera_id"] = ""
+
+    def _camera_replaced(self, camera_id: str) -> list[dict[str, Any]]:
+        """Has the monitors on a camera start over, since what it shows now may not be what a verifier was allowed to see.
+
+        Args:
+            camera_id: The camera, which need not be registered any more.
+
+        Returns:
+            Those monitors.
+        """
+        monitors = [monitor for monitor in self.monitors.values() if monitor["camera_id"] == camera_id]
+        for monitor in monitors:
+            self._start_over(monitor)
+        return monitors
 
     def _start_over(self, monitor: dict[str, Any]) -> None:
         """Forgets what a monitor gathered through a camera or printer it no longer has."""
         verification.clear(monitor)
-        self.watchdog.drop_streak(monitor["id"])
+        self.watchdog.start_over(monitor["id"])
         self.bed_photos.pending.pop(monitor["id"], None)
 
     async def reconcile_declared_cameras(self) -> None:
@@ -1666,6 +1685,7 @@ class Engine:
             camera.source = source
         finally:
             self._detaching[camera.id] -= 1
+        self._camera_replaced(camera.id)
         self._schedule_attach(camera)
 
     async def _cmd_printer_add(self, message: dict[str, Any]) -> None:
@@ -1706,15 +1726,14 @@ class Engine:
         existing.provider = record["provider"]
         existing.config = record["config"]
         if was != existing.connection:
-            existing.device_state = None
-            existing.reported_status = None
-            existing.clear_print()
+            existing.forget_service()
             for monitor in self.monitors.values():
                 if monitor["printer_id"] == existing.id:
                     self._start_over(monitor)
             await self._tidy_up(f"close the old connection to printer '{existing.name}'", INTEGRATIONS[was[0]].close(was[1]))
         if was[0] != existing.provider:
             for camera in [c for c in self.cameras.values() if c.printer_id == existing.id]:
+                self._camera_replaced(camera.id)
                 await self._drop_camera(camera.id)
         self._schedule_reconcile(existing)
 
@@ -1905,7 +1924,9 @@ class Engine:
             PermissionError: If the file is tagged for other printers.
             RuntimeError: If the service cannot print the format, the printer
                 is not idle or is already being sent a file, the file has gone
-                from the store, or the service rejects the file.
+                from the store, the file or printer was removed or the printer
+                was given another connection meanwhile, or the service rejects
+                the file.
         """
         record = self.prints.get(message["id"])
         if not record:
@@ -1922,19 +1943,22 @@ class Engine:
         if printer.id in self._starting:
             raise RuntimeError(f"{printer.name} is already being sent a file, so {record.name} was not sent")
         self._starting.add(printer.id)
+        connection = printer.connection
         try:
-            state = await adapter.fetch_state(self.service_http, printer.config)
-            if state.status is not DeviceStatus.IDLE:
-                raise RuntimeError(f"{printer.name} is {state.status.value}, so {record.name} was not sent")
             try:
                 data = await self.platform.files.read(record.file_key)
             except FileNotFoundError:
                 raise RuntimeError(f"print {record.id!r} has lost its file") from None
+            await self.watchdog.refresh(printer)
+            if self.printers.get(printer.id) is not printer or printer.connection != connection or self.prints.get(record.id) is not record:
+                raise RuntimeError(f"{printer.name} or {record.name} was changed or removed meanwhile, so nothing was sent")
+            status = printer.device_state["status"] if printer.device_state else DeviceStatus.UNKNOWN.value
+            if status != DeviceStatus.IDLE.value:
+                raise RuntimeError(f"{printer.name} is {status}, so {record.name} was not sent")
             filename = printer_filename(record.name, record.ext)
-            config = printer.config
             self.bed_photos.before_start(printer, record)
-            await adapter.print_file(self.service_http, config, filename, data)
-            if printer.config is config and self.prints.get(record.id) is record:
+            await adapter.print_file(self.service_http, printer.config, filename, data)
+            if printer.connection == connection and self.prints.get(record.id) is record:
                 printer.track_print(record, filename)
         except asyncio.CancelledError:
             self.emit({"event": "error", "message": f"Sending {record.name} to {printer.name} was interrupted, so check whether it started", "req_id": message.get("req_id")})
@@ -1977,34 +2001,46 @@ class Engine:
         updated = sanitise_monitor(message["id"], message.get("patch", {}), existing)
         self._require_bound(updated, existing)
         rebound = any(updated[key] != existing[key] for key in ("camera_id", "printer_id"))
-        if rebound:
-            verification.clear(updated)
-        if rebound or not monitor_on(updated):
-            self.bed_photos.pending.pop(message["id"], None)
         self.monitors[message["id"]] = updated
+        if rebound:
+            self._start_over(updated)
+        if not monitor_on(updated):
+            self.bed_photos.pending.pop(message["id"], None)
         vote = self.watchdog.uses_vote(updated)
         rule_changed = vote != self.watchdog.uses_vote(existing) or (not vote and updated["consecutive"] != existing["consecutive"])
-        if rebound or rule_changed or updated["threshold"] != existing["threshold"] or not monitor_watching(updated, self.printers):
+        if not monitor_watching(updated, self.printers):
+            self.watchdog.stand_down(updated["id"])
+        elif rule_changed or updated["threshold"] != existing["threshold"]:
             self.watchdog.drop_streak(updated["id"])
         if not monitor_on(updated):
             updated["alert"] = None
 
     async def _cmd_monitor_verification(self, message: dict[str, Any]) -> None:
+        """Chooses what checks a monitor's alerts, or changes part of that choice.
+
+        A command names the camera and printer it was chosen for, so one that
+        arrives after another tab moved the monitor cannot share the new ones.
+
+        Raises:
+            LookupError: If there is no such monitor.
+            PermissionError: If a plugin cannot take its role.
+            ValueError: If the monitor has another camera or printer by now, no
+                verifier has been chosen, or a value is not of the kind its
+                setting takes.
+        """
         monitor = self.monitors.get(message["id"])
         if not monitor:
             raise LookupError(f"no monitor {message['id']}")
-        verifier, context = message["verifier"], message.get("context_plugin", "")
-        if not isinstance(verifier, str) or not isinstance(context, str):
-            raise ValueError("Choose workers by plugin id")
-        identify, verify = message.get("identify", False), message.get("verify", True)
-        if not isinstance(identify, bool) or not isinstance(verify, bool):
-            raise ValueError("Choose whether to identify failures and verify notifications")
-        selection = {"verifier": verifier, "context_plugin": context, "identify": identify, "verify": verify}
-        if verifier or context:
+        if any(message.get(key) != monitor[key] for key in ("camera_id", "printer_id")):
+            raise ValueError("This monitor's camera or printer has changed, so choose its alert checks again")
+        if "verifier" not in message and "verification" not in monitor:
+            raise ValueError("Choose a verifier for this monitor first")
+        selection = sanitise_verification({**monitor.get("verification", {}), **message})
+        if selection["verifier"]:
             verification.workers(self, selection)
         monitor = self.monitors[monitor["id"]] = monitor.copy()
         verification.clear(monitor)
-        if verifier:
+        if selection["verifier"]:
             monitor["verification"] = selection
 
     async def _cmd_monitor_remove(self, message: dict[str, Any]) -> None:
@@ -2666,12 +2702,13 @@ class Engine:
         response = await self.plugin_http(message)
         self.emit({"event": "http", "id": message["id"], "tag": str(message.get("tag", "")), **response, "req_id": message.get("req_id")})
 
-    async def plugin_http(self, message: dict[str, Any], validate: Callable[[], None] | None = None) -> dict[str, Any]:
+    async def plugin_http(self, message: dict[str, Any], validate: Callable[[], None] | None = None, timeout: float | None = None) -> dict[str, Any]:
         """Runs a checked request, leaving delivery of the answer to its caller.
 
         Args:
             message: A plugin.http command.
             validate: Recheck private consent after any sign-in renewal.
+            timeout: Seconds the whole request may take. Left out, it is PLUGIN_TIMEOUT_S.
 
         Returns:
             The HTTP status and response body.
@@ -2704,15 +2741,16 @@ class Engine:
                 self._network_allows(plugin.id, filled["url"])
             except PermissionError:
                 raise PermissionError(f"plugin {plugin.id} did not declare where its secrets take its address") from None
+        allowed = timeout or PLUGIN_TIMEOUT_S
         try:
-            async with asyncio.timeout(PLUGIN_TIMEOUT_S):
+            async with asyncio.timeout(allowed):
                 status, body = await self.platform.http(
                     str(message.get("method", "GET")).upper(),
                     filled["url"],
                     headers={**(filled["headers"] or {}), PLUGIN_HEADER: "1"},
                     json=filled["json"],
                     binary=message.get("binary") is True,
-                    timeout=PLUGIN_TIMEOUT_S,
+                    timeout=allowed,
                     redirects="answer",
                     max_bytes=MAX_PLUGIN_BODY,
                     public_only=not plugin.may("net:local"),

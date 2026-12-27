@@ -181,7 +181,7 @@ class PluginRuntime(Protocol):
         ...
 
     async def check(self, plugin: "Plugin", kind: Literal["verify", "context"], request: dict[str, Any]) -> Any:
-        """Runs a private notification check without applying effects or saving the worker's store.
+        """Runs a private alert check without applying effects or saving the worker's store.
 
         Args:
             plugin: The selected plugin, which must still be running.

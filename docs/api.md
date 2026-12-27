@@ -323,7 +323,7 @@ Cameras and printers are independent resources managed in their own collections.
 
 Print files are the third resource, carrying `printer_ids` tags (deleting a printer leaves its ID on tagged files so they don't unexpectedly become untagged and eligible for other printers), `meta` (`slicer`, `time_s`, `filament_g`, `filament_mm`, `printer_model`, first-layer `nozzle` and `bed`, all nullable) and `thumbnail` (MIME type or `null`).
 
-Monitors with [notification checks](notifications.md#checking-a-notification) expose the selected plugin IDs under `verification` (`verifier`, `context_plugin`) alongside the `verify` and `identify` switches. The optional `last_verification` is `confirmed`, `dismissed`, `unsure`, `timeout` or `unavailable`. You can only select workers in the dashboard. An MQTT alert still reports the original detection.
+Monitors with [alert checks](notifications.md#checking-an-alert) expose the selected plugin IDs under `verification` (`verifier`, `context_plugin`) alongside the `verify` and `identify` switches and `timeout_s`, the seconds allowed for an answer. The optional `last_verification` is `confirmed`, `dismissed`, `unsure`, `timeout` or `unavailable`. You can only select workers in the dashboard. A dismissed alert is still sent over MQTT and WebSocket, with `action` as `none`.
 
 Stored secrets are omitted from dashboard, REST and MCP snapshots.
 

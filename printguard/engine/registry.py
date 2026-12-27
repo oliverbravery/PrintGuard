@@ -202,7 +202,8 @@ class Printer:
         device_state: Last normalised state polled from the service, or None.
         reported_status: The last status the service could actually report,
             kept through an outage and a restart, or None before the first.
-        prints_ended: How many prints it has reported over.
+        commanding: Held while PrintGuard pauses or cancels its print, so two
+            monitors on it take turns.
         tracked_print: A library start awaiting confirmation or in progress.
         layer_index: The preview data for that start, built on demand.
         indexing: Held while it is built, so checks that overlap share one.
@@ -215,10 +216,12 @@ class Printer:
     model: str = ""
     device_state: dict[str, Any] | None = None
     reported_status: str | None = None
-    prints_ended: int = 0
+    commanding: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
     tracked_print: PrintFile | None = None
     layer_index: LayerIndex | None = None
     indexing: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
+    _runs: int = 0
+    _last_job: str | None = None
     _expected_job: str | None = None
     _pending_until: float | None = None
 
@@ -233,6 +236,12 @@ class Printer:
         self.tracked_print = record
         self._expected_job = INTEGRATIONS[self.provider].job_name(filename)
         self._pending_until = time.monotonic() + START_CONFIRM_S
+
+    def forget_service(self) -> None:
+        """Drops everything read through a connection it no longer has."""
+        self.device_state = self.reported_status = self._last_job = None
+        self.commanding = asyncio.Lock()
+        self.clear_print()
 
     def clear_print(self) -> None:
         """Drops the library link and its preview data together."""
@@ -253,8 +262,12 @@ class Printer:
 
     @property
     def print_run(self) -> PrintRun:
-        """What tells the print it is on from the next one, and from one on the printer an edit replaces it with."""
-        return self.connection, self.prints_ended
+        """What tells the print it is on from the next one, and from one on the printer an edit replaces it with.
+
+        It changes when a print starts, ends, goes back to preparing or is
+        swapped for another job.
+        """
+        return self.connection, self._runs
 
     @property
     def online(self) -> bool:
@@ -271,15 +284,19 @@ class Printer:
             Whether it differs from the state before it.
         """
         previous = self.device_state or {}
+        restarted = state["status"] == "preparing" and self.reported_status in ("printing", "paused")
         changed = state != self.device_state
         self.device_state = state
+        over = state["status"] in ENDED_STATUSES
+        job = None if over else state.get("job") or self._last_job
+        swapped = self._last_job is not None and job != self._last_job
+        if restarted or swapped or (self.online and over != (self.reported_status in ENDED_STATUSES)):
+            self._runs += 1
+        self._last_job = job
         if self.online:
-            if state["status"] in ENDED_STATUSES and self.reported_status not in ENDED_STATUSES:
-                self.prints_ended += 1
             self.reported_status = state["status"]
         if self.tracked_print:
             pending = self._pending_until
-            restarted = state["status"] == "preparing" and previous.get("status") in ("printing", "paused")
             rewound = 0 < (state.get("layer") or 0) < (previous.get("layer") or 0)
             if pending is not None and time.monotonic() >= pending:
                 self.clear_print()

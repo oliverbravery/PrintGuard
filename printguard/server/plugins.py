@@ -18,6 +18,7 @@ import asyncio
 import errno
 import json
 import logging
+import math
 import tempfile
 import time
 from pathlib import Path
@@ -355,13 +356,13 @@ class WasmPluginRuntime:
                     await self._invoke(sandbox, "tick", event={"event": "tick"})
 
     @staticmethod
-    def _run(sandbox: Sandbox, request: dict[str, Any], queued: float) -> dict[str, Any]:
+    def _run(sandbox: Sandbox, request: dict[str, Any], expires: float) -> dict[str, Any]:
         """Runs a call on the thread it was given, unless it got there too late.
 
         Raises:
-            Busy: If the call sat in the queue past ``QUEUE_TIMEOUT_S``.
+            Busy: If the call sat in the queue past ``expires``.
         """
-        if time.monotonic() - queued > QUEUE_TIMEOUT_S:
+        if time.monotonic() > expires:
             raise Busy
         return sandbox.call(request)
 
@@ -372,7 +373,8 @@ class WasmPluginRuntime:
         spend. Time spent waiting for a thread belongs to whatever else the hub
         is doing, so a call that waits too long is dropped without the plugin
         being blamed for it. Otherwise a flood of requests could disable a
-        healthy gate and lock everybody out.
+        healthy gate and lock everybody out. An alert check has a time limit of
+        its own, which takes it out of the queue.
         """
         plugin = sandbox.plugin
         started_with = plugin.config
@@ -384,15 +386,16 @@ class WasmPluginRuntime:
             request["state"] = plugins.project_state(self._state, plugin.granted)
             request["assets"] = plugins.text_assets(plugin.assets)
             self._busy.add(plugin.id)
+        expires = math.inf if private else time.monotonic() + QUEUE_TIMEOUT_S
         try:
-            output = await asyncio.to_thread(self._run, sandbox, request, time.monotonic())
+            output = await asyncio.to_thread(self._run, sandbox, request, expires)
         except Busy:
             logger.warning("plugin %s was not reached in time, so one %s call was dropped", plugin.id, kind)
             return None
         except Exception as exc:
             if self._sandboxes.get(plugin.id) is not sandbox:
                 return None
-            reason = "private notification check failed" if private else str(exc)
+            reason = "private alert check failed" if private else str(exc)
             self._sandboxes.pop(plugin.id, None)
             if plugin.may("gate"):
                 self._failed_gates.add(plugin.id)

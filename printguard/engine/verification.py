@@ -16,7 +16,6 @@ from .registry import Plugin
 if TYPE_CHECKING:
     from .engine import Engine
 
-DEADLINE_S = 20.0
 FAILURES = {
     "spaghetti": "Loose strands may be building up above the part.",
     "detachment": "The part may have come loose from the bed.",
@@ -33,6 +32,23 @@ def clear(monitor: dict[str, Any]) -> None:
     """Forgets consent and the last check when a monitor's inputs change."""
     monitor.pop("verification", None)
     monitor.pop("last_verification", None)
+
+
+def same_choice(monitor: dict[str, Any], selection: dict[str, Any]) -> bool:
+    """Whether a monitor would still have an alert checked the way a check already under way was.
+
+    Args:
+        monitor: The monitor as it stands now.
+        selection: The choice that check started with. Its time limit can
+            change without spoiling the answer, and so can whether it names a
+            failure, unless that was all it was asked for.
+
+    Returns:
+        Whether pictures can still be shared and the answer still counts.
+    """
+    current = monitor.get("verification", {})
+    kept = ("verifier", "context_plugin", "verify") if selection["verify"] else ("verifier", "context_plugin", "verify", "identify")
+    return all(current.get(key) == selection[key] for key in kept)
 
 
 def workers(engine: Engine, selection: dict[str, Any]) -> tuple[Plugin, Plugin | None]:
@@ -88,7 +104,7 @@ def _picture(frame: Frame) -> str | None:
     return vision.verification_image(Image.fromarray(frame.rgb))
 
 
-async def check(engine: Engine, monitor: dict[str, Any], frame: Frame, score: float) -> tuple[str, str | None]:
+async def check(engine: Engine, monitor: dict[str, Any], frame: Frame, score: float, same_print: bool) -> tuple[str, str | None]:
     """Checks a single detection without broadcasting images, layer data or HTTP replies.
 
     Args:
@@ -96,6 +112,8 @@ async def check(engine: Engine, monitor: dict[str, Any], frame: Frame, score: fl
         monitor: The configuration at the time of the detection.
         frame: The transformed frame that triggered the alert.
         score: The local model's defect score.
+        same_print: Whether the print in that frame is still the printer's. An
+            alert that outlived it is checked on its own picture alone.
 
     Returns:
         The verdict and an optional suspected failure type.
@@ -107,7 +125,7 @@ async def check(engine: Engine, monitor: dict[str, Any], frame: Frame, score: fl
     runtime = engine.platform.plugin_runtime
     selection = monitor["verification"]
     verifier, source = workers(engine, selection)
-    printer = engine.printers.get(monitor["printer_id"])
+    printer = engine.printers.get(monitor["printer_id"]) if same_print else None
     active = printer.active_print if printer else None
     state = (printer.device_state if printer else None) or {}
     config = verifier.config
@@ -116,7 +134,7 @@ async def check(engine: Engine, monitor: dict[str, Any], frame: Frame, score: fl
 
     def authorised() -> None:
         current = engine.monitors.get(monitor["id"])
-        if current is not monitor or current.get("verification") is not selection or verifier.config is not config:
+        if not current or not same_choice(current, selection) or verifier.config is not config:
             raise PermissionError("Monitor or verifier changed")
         first, second = workers(engine, selection)
         if tuple(first.granted) != grants or (second and tuple(second.granted) != source_grants):
@@ -140,7 +158,7 @@ async def check(engine: Engine, monitor: dict[str, Any], frame: Frame, score: fl
         if reference and not verifier.may("print:gcode"):
             reference = {**reference, "gcode": None}
 
-    latest = await engine.camera_frame(monitor["camera_id"], frame.seq)
+    latest = await engine.camera_frame(monitor["camera_id"], frame.seq) if same_print else None
     jpeg = await asyncio.to_thread(_picture, frame)
     if not jpeg:
         raise ValueError("Missing verification picture")
@@ -151,7 +169,7 @@ async def check(engine: Engine, monitor: dict[str, Any], frame: Frame, score: fl
     answer = await runtime.check(verifier, "verify", evidence)
     authorised()
     if isinstance(answer, dict) and set(answer) == {"http"}:
-        response = await engine.plugin_http(plugins.outbound_request(verifier.id, answer["http"]), authorised)
+        response = await engine.plugin_http(plugins.outbound_request(verifier.id, answer["http"]), authorised, selection["timeout_s"])
         authorised()
         if not 200 <= response["status"] < 300:
             raise ValueError("Verification request failed")

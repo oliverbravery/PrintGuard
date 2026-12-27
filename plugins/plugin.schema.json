@@ -83,7 +83,7 @@
           },
           {
             "const": "alert:verify",
-            "description": "Dismiss a push notification on an alert-only monitor where you select this verifier. It can miss a real failure."
+            "description": "Stop a pause, cancellation or push notification on a monitor where you select this verifier. It can miss a real failure."
           },
           {
             "const": "print:preview",

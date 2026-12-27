@@ -12,8 +12,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 ### Added
 
 - You can include a labelled build plate photo in a print review. Take one after removing the print, pick one from the recording or turn on automatic suggestions in Settings, under Storage.
-- The Second opinion plugin checks alert-only pushes with a vision language model or a decision model you choose. A dismissal skips that push and leaves the alert in History. Pause, cancel and fault warnings go ahead as usual.
-- You can ask for a suspected failure type in History, MQTT and alert-only pushes without letting the model silence notifications.
+- The Second opinion plugin checks an alert with a vision language model or a decision model you choose before PrintGuard pauses, cancels or sends a push. A dismissal stops all three and leaves the alert in History. An unsure answer, error or timeout lets the alert go ahead, and fault warnings never wait.
+- You can choose how long each monitor waits for the model, from 10 to 60 seconds.
+- You can ask for a suspected failure type in History, MQTT and pushes without letting the model dismiss anything.
 - Plugins can compare a camera picture with the expected shape of the current layer on supported prints started from the library. You can pair a layer plugin with a verifier in Configure.
 - Settings, Detection now shows how Standard and Light have changed since Legacy. You can compare them with Obico 2023 and 2025 on the same prints, switch between lines and bars, and check each defect type.
 
@@ -27,7 +28,10 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 - Changing the detection model and runtime in quick succession no longer leaves a different model running from the one Settings shows.
 - Editing a printer's connection starts its defect count again, so a replacement printer isn't stopped for the old one's print.
-- A pause or cancel that has to be retried is never sent to the next print or to a replacement printer.
+- A pause or cancel that has to be retried is never sent to the next print or to a replacement printer. It also stops if you turn detection off or choose Alert only.
+- If a printer refuses to cancel and the camera then drops out, PrintGuard still tries the pause you set for that.
+- Two monitors on one printer no longer both pause or cancel the same print.
+- A print isn't sent if you remove its printer, change the printer's connection or delete the file while it's starting.
 
 ### Security
 

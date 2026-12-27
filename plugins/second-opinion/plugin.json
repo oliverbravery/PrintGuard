@@ -11,7 +11,7 @@
   "media": ["shots/settings.png"],
   "permissions": ["alert:verify", "camera:frames", "print:preview", "net", "net:local"],
   "reasons": {
-    "alert:verify": "To skip a notification when the model says the print looks normal.",
+    "alert:verify": "To skip a pause, cancellation or notification when the model says the print looks normal.",
     "camera:frames": "To send the picture that triggered the alert and a newer one, if available, to the endpoint you choose.",
     "print:preview": "To compare the camera pictures with the expected shape of the print at this layer.",
     "net": "To send the pictures and any context you've selected to your chosen vision endpoint.",

@@ -366,7 +366,7 @@ class ReviewLibrary:
         self._not_prints: list[Review] = []
         self._runs: dict[str, _Run] = {}
         self._ended_runs: list[tuple[Review, _Run, int]] = []
-        self._firing: dict[str, tuple[str, Scoring]] = {}
+        self._firing: dict[tuple[str, float], tuple[str, Scoring]] = {}
         self._buckets: dict[str, list[Any]] = {}
         self._paused: set[str] = set()
         self._submitting: set[str] = set()
@@ -737,7 +737,7 @@ class ReviewLibrary:
         monitor_id = monitor["id"]
         if fired:
             alert_id = uuid.uuid4().hex[:12]
-            self._firing[monitor_id] = (alert_id, scoring)
+            self._firing[monitor_id, ts] = (alert_id, scoring)
         record = {"ts": ts, "score": round(score, 4), **asdict(scoring)}
         stops = self._stops
         review = self.running(monitor_id)
@@ -881,7 +881,7 @@ class ReviewLibrary:
         for being older than the last ALERT_MAX takes its streak with it. A
         pause the printer took starts out ``sent`` and is followed by ``settle``.
         """
-        alert_id, scoring = self._firing.pop(monitor_id, (None, None))
+        alert_id, scoring = self._firing.pop((monitor_id, alert["ts"]), (None, None))
         review = self.running(monitor_id) or await self._begin(monitor_id, alert["ts"])
         record = {"ts": alert["ts"], "score": alert["score"], **(asdict(scoring) if scoring else {}), "kind": "alert", "action": alert["action"]}
         if alert["action"] == "pause":
@@ -1175,7 +1175,7 @@ class ReviewLibrary:
         """
         reviews = [review for review in self._reviews.values() if review.monitor_id == monitor_id]
         self._runs.pop(monitor_id, None)
-        self._firing.pop(monitor_id, None)
+        self._firing = {alert: reserved for alert, reserved in self._firing.items() if alert[0] != monitor_id}
         for review in reviews:
             self._reviews.pop(review.id)
         outcomes = await asyncio.gather(*(self._discard(review) for review in reviews), return_exceptions=True)

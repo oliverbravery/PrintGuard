@@ -46,6 +46,30 @@ def picture(url: str) -> Image.Image:
     return Image.open(io.BytesIO(base64.b64decode(url.removeprefix(vision.JPEG_PREFIX))))
 
 
+@pytest.mark.parametrize("reads, prints", [
+    (["printing a", "paused a", "printing a"], 1),
+    (["printing a", "offline", "printing a"], 1),
+    (["preparing", "printing a"], 1),
+    (["printing a", "idle a", "idle b", "printing b"], 2),
+    (["printing a", "idle", "printing", "printing b"], 2),
+    (["printing a", "printing b"], 2),
+    (["printing a", "offline", "printing b"], 2),
+    (["printing a", "unknown a", "printing a"], 1),
+    (["printing a", "unknown b"], 2),
+    (["printing a", "preparing a", "printing a"], 2),
+    (["paused", "offline", "preparing", "printing"], 2),
+])
+def test_a_print_is_told_apart_from_the_one_before_it(reads: list[str], prints: int) -> None:
+    printer = Printer("p", "Workshop", "klipper", {})
+    runs = []
+    for read in reads:
+        status, _, job = read.partition(" ")
+        printer.observe({"status": status, "job": job or None})
+        if status not in ("idle", "offline") and printer.print_run not in runs:
+            runs.append(printer.print_run)
+    assert len(runs) == prints
+
+
 @pytest.mark.parametrize("status", ["idle", "error", "offline", "unknown", "printing"])
 def test_a_link_to_the_library_only_lasts_for_one_confirmed_job(status: str) -> None:
     _, printer, record = started()

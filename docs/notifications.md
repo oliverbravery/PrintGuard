@@ -9,7 +9,7 @@
 Which alert channels PrintGuard supports, what actually gets sent, and how to stop a flaky Wi-Fi camera from blowing up your phone.
 
 - [Set up a channel](#set-up-a-channel)
-- [Checking a notification](#checking-a-notification)
+- [Checking an alert](#checking-an-alert)
 - [Channels](#channels)
 - [What gets sent](#what-gets-sent)
 - [Faults and the grace period](#faults-and-the-grace-period)
@@ -24,17 +24,21 @@ Which alert channels PrintGuard supports, what actually gets sent, and how to st
 
 Each push goes to every enabled channel, so there's no routing setup to fuss with. A monitor with **Push notifications** off still flags defects and warnings on the dashboard.
 
-## Checking a notification
+## Checking an alert
 
-If a particular build plate keeps setting off false alarms, you can choose a [verification plugin](plugins.md#checking-defect-notifications) in **Configure**. I leave this off by default. A second model can dismiss a real failure.
+If a particular build plate keeps setting off false alarms, you can choose a [verification plugin](plugins.md#checking-defect-alerts) in **Configure**. It asks a second model before PrintGuard acts. I leave this off by default because a second model can dismiss a real failure.
 
-**Verify notifications** only applies with **Push notifications** on and **Alert** selected in **Tune**. It can hold a push for up to 20 seconds. A dismissal skips that push. An uncertain answer, unavailable picture, error or timeout lets it through. If you stop the hub during a check, the push gets 5 seconds to go out unchecked. The last result appears under **Notification checks**. Switching notifications off or removing the monitor drops a pending push.
+With **Verify alerts** on, a pause, cancellation or alert-only push waits for the answer. A dismissal stops it and the print carries on. An uncertain answer, unavailable picture, error or timeout lets it go ahead, as does choosing a different verifier during a check. If you stop the hub during a check, the alert gets 5 seconds to go ahead unchecked. The last result appears under **Alert checks**. Switching notifications off or removing the monitor drops a pending push.
 
-**Identify failures** can run independently, including with push off. It adds a suggested cause and description to the snapshot in History and sends a separate [MQTT message](api.md#home-assistant). An alert-only push waits up to 20 seconds for the result even if you leave verification off. In that case the push always goes ahead. Enabling both options uses one request.
+PrintGuard leaves the printer alone if the print stops, another one starts or you switch detection off before the answer comes, and the push says so. The same goes if you give the monitor another camera or printer, which also turns its verifier off until you choose it again. If you switch from pausing to cancelling during a check, that alert still only pauses.
 
-The dashboard, history, MQTT and other plugins still see the original alert. A plugin that sends its own notifications may still buzz your phone. Pause and cancel actions, their notifications and all fault warnings bypass the check.
+**Wait up to** is how long the answer can take, from 10 to 60 seconds. I set it to 20 to begin with. A failing print keeps going while it waits, so only raise it if your model needs longer. Two checks can run at once, and time spent waiting for a free one counts.
 
-Each monitor checks one alert at a time per print and waits 30 seconds after a check before asking again. Repeated detections during the check share that decision, unless the printer has since finished that print. The next print's alerts get their own check. A dismissal doesn't use up the 30 second push allowance. If the monitor triggers again within 30 seconds of a dismissal, the next eligible push goes out unchecked.
+**Identify failures** can run independently, including with push off. It adds a suggested cause and description to the snapshot in History and sends a separate [MQTT message](api.md#home-assistant). An alert-only push waits for the result even if you leave verification off. In that case the push always goes ahead. A pause or cancellation never waits for identification alone. Enabling both options uses one request.
+
+The dashboard, history, MQTT and other plugins still see a dismissed alert. On a monitor set to pause or cancel they see it once the check is over. A plugin that sends its own notifications may still buzz your phone. Fault warnings and [camera loss pauses](#faults-and-the-grace-period) never wait for a check.
+
+Each monitor checks one alert at a time per print and starts checks at least 30 seconds apart. Repeated detections during the check share that decision, unless the printer has since finished that print. The next print's alerts get their own check. Moving the slider doesn't affect a check that's already running. A dismissal doesn't use up the 30 second push allowance. If an alert-only monitor triggers again within those 30 seconds, the next eligible push goes out unchecked. A monitor set to pause or cancel waits them out whatever its cooldown, so it never acts on an unchecked repeat.
 
 ## Channels
 
@@ -57,7 +61,7 @@ Home Assistant receives the same defects and snapshots over MQTT (see [API & MCP
 | Recovery | A faulted camera or printer stays healthy again | Sent quietly on channels that support quiet notices (see [Channels](#channels)) |
 | Plugin notice | Sent by a [plugin](plugins.md) with `alert:send` permission | The plugin's title and message, no snapshot, sent quietly like a recovery |
 
-If a monitor is set to **Alert only**, the notification makes that clear so you know the print is still running. When PrintGuard tries to pause or cancel a print, it retries up to three times over 45 seconds before reporting failure. Elegoo printers get up to 135 seconds, because a Centauri Carbon 2 waits until its current move finishes before replying. If the printer refuses a pause because the print is already paused or finished (or refuses a cancel because it's already finished), PrintGuard treats that as done.
+If a monitor is set to **Alert only**, the notification makes that clear so you know the print is still running. When PrintGuard tries to pause or cancel a print, it retries up to three times over 45 seconds before reporting failure. Elegoo printers get up to 135 seconds, because a Centauri Carbon 2 waits until its current move finishes before replying. If the printer refuses a pause because the print is already paused or finished (or refuses a cancel because it's already finished), PrintGuard treats that as done. Turning detection off or choosing a milder action also applies to any tries still to come.
 
 A monitor's [cooldown](monitoring.md#monitor-settings) holds back the whole defect response (including pause/cancel). On top of that, pushes with the exact same outcome are rate-limited to at least 30 seconds apart per monitor regardless of cooldown, though a successful pause will still push immediately after a failed one.
 

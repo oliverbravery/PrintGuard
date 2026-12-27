@@ -210,7 +210,7 @@ Cameras and printers are independent registries; monitors bind one camera and an
 | `on_defect` | `"none"` | `"none"`, `"pause"`, `"cancel"` |
 | `notify` | `false` | |
 | `pause_on_camera_loss` | `false` | |
-| `verification` | absent | Dashboard selection of verifier and optional context worker |
+| `verification` | absent | Dashboard selection of verifier and optional context worker, with what to ask and how long to wait |
 
 Camera `detect_fps` defaults to `60` and clamps to `0.1` to `60`.
 
@@ -275,6 +275,9 @@ sequenceDiagram
     E->>W: on_score(monitor, frame, score, ts, confirmed), answering the streak and whether it fired
     alt sustained defect under the selected rule, outside the cooldown
         W-->>W: start the cooldown
+        opt the monitor pauses or cancels and verifies its alerts
+            W-->>W: wait for the verifier, and leave the printer alone if it dismisses the alert
+        end
         W->>I: pause / cancel the linked printer (retried on failure)
         I-->>W: ok, or "failed" after retries
         W-->>W: emit alert event (action included)
@@ -308,11 +311,15 @@ Standard screens each view with MobileNetV4 unless a monitor on that camera had 
 
 Saved consecutive counts keep the streak rule, as do Light and Legacy. Standard checks the whole view under either rule, and only for a frame that would otherwise set off a response, so not during a cooldown. Changing the rule, threshold, model, camera view, linked printer or that printer's connection clears the history used for alerts. Single-image classification runs only the main detector.
 
-The dashboard sends `monitor.verification` with `id`, `verifier`, `context_plugin` (empty strings turn them off) and independent `verify` and `identify` switches. Neither ordinary monitor patches nor plugin commands can select a worker. Removing or replacing the selected plugin from another source, or changing the monitor's camera or printer, clears the selection. The last verdict is transient. An optional suspected cause and its fixed description stay with the saved alert frame.
+The dashboard sends `monitor.verification` with `id`, the `camera_id` and `printer_id` on screen, and whichever of `verifier`, `context_plugin` (empty strings turn them off), `verify`, `identify` and `timeout_s` (10 to 60, 20 by default) it's changing. It's refused if the monitor has another camera or printer by then, so a choice made as another tab moves the monitor can't share the new camera. Neither ordinary monitor patches nor plugin commands can select a worker. Removing or replacing the selected plugin from another source, or changing the monitor's camera, that camera's address or its printer, clears the selection. The last verdict is transient. An optional suspected cause and its fixed description stay with the saved alert frame.
 
-The watchdog starts a separate task for [alert-only pushes](notifications.md#checking-a-notification) or requested identification before storing the frame. Only alert-only pushes wait. A diagnosis can arrive before or after the snapshot is stored and is linked by monitor and alert timestamp. It releases the response slot without waiting for the check. Up to two checks run concurrently with a 20 second total deadline including the usual 10 second plugin HTTP timeout. Further monitors push immediately if both slots are busy. A check only speaks for alerts from the same print, told apart by `Printer.print_run`, its connection and how many prints it has reported over. `Watchdog.close` gives a push still waiting on one `CLOSE_PUSH_S` to go out unchecked. The optional context worker receives [layer data](printers.md#layer-previews-for-plugins) from a confirmed library job. The selected verifier gets its own permitted data and a bounded note or picture. `PluginRuntime.check` returns a private result with no store writes or effects. An HTTP descriptor uses the same network policy as `plugin.http`, returning the answer only to that verifier. See the [worker contract](plugin-development.md#checking-defect-notifications).
+The watchdog keeps a monitor's cooldown, check and response in a `Watch`, which belongs to one print. `Printer.print_run` tells prints apart. It changes with the printer's connection and whenever a print starts, ends, goes back to preparing or is swapped for another job. When it does, or the monitor gets another camera or printer, a new `Watch` takes the old one's place so the next print starts afresh. A frame counts only towards the `Watch` it began scoring for.
 
-Triggering an alert starts `cooldown_s` (cleared when the printer finishes, preserved across pauses). Push notifications enforce a 30 s floor per monitor/outcome. Printer actions retry 3 times (`1 s` apart within `ACT_DEADLINE_S`) and only ever go to the `print_run` that set them off, treating already-paused/finished states appropriately, and retry failed or unconfirmed stops after `ACT_FAILED_COOLDOWN_S` regardless of cooldown. Streaks clear on standby, camera swap, disconnect or stall. All notifiers fire in parallel with a 30 s timeout each.
+With `verify` on, a monitor that pauses or cancels waits for its [verifier](notifications.md#checking-an-alert) inside `_respond`, before the printer is touched or the alert is emitted. It stays in `responding`, so it fires no second alert and its review stays open. The wait ends with its `Watch`. The printer is read again before a held action goes out, and nothing is sent if the monitor has stood down since, even if it's watching again. A camera loss pause still goes ahead meanwhile and takes the place of the held action. The cooldown lasts at least `NOTIFY_COOLDOWN_S` from when the check began.
+
+Alert-only pushes and identification without `verify` run in a separate task, started before the frame is stored, that releases the response slot without waiting for the check. Of those, only alert-only pushes wait. A diagnosis can arrive before or after the snapshot is stored and is linked by monitor and alert timestamp. Up to two checks run concurrently. `timeout_s` covers the wait for a slot, the preparation and the HTTP request, which has no separate limit here. A check that starts after its print has ended gets the alert's picture without the printer's progress, layer data or a newer frame. `Watchdog.close` gives an alert still waiting on a check `CLOSE_PUSH_S` to go ahead unchecked. The optional context worker receives [layer data](printers.md#layer-previews-for-plugins) from a confirmed library job. The selected verifier gets its own permitted data and a bounded note or picture. `PluginRuntime.check` returns a private result with no store writes or effects. An HTTP descriptor uses the same network policy as `plugin.http`, returning the answer only to that verifier. See the [worker contract](plugin-development.md#checking-defect-alerts).
+
+Triggering an alert starts `cooldown_s` (cleared when that print ends, preserved across pauses). Push notifications enforce a 30 s floor per monitor/outcome. Printer actions retry 3 times (`1 s` apart within `ACT_DEADLINE_S`) and only ever go to the `print_run` that set them off, treating already-paused/finished states appropriately. Each try checks that the monitor still asks for the action. `Printer.commanding` makes monitors on one printer take turns, and `Watch.called_off` stops one that was waiting once the print is stopped. A failed stop can be tried again after `ACT_FAILED_COOLDOWN_S` whatever the cooldown, and one the printer took without stopping after the longer of the two. Streaks clear on standby, camera swap, disconnect or stall. All notifiers fire in parallel with a 30 s timeout each.
 
 Disk writes always run *after* print protection: inference and watchdog alerts happen first, and state/storage errors emit `error` events without ever interrupting a pause or alert.
 
@@ -394,7 +401,7 @@ stateDiagram-v2
     end note
 ```
 
-The watchdog monitors four conditions: missing/offline watched camera, stalled camera (online with no completed inference for `STALL_GRACE_S` = 30 s), low coverage (<90% frame delivery over the last 10 minutes), and unreadable printer state while watching. Standby monitors forget prior camera faults so the next print gets a fresh grace period. A monitor with `pause_on_camera_loss` pauses its printer when an offline, stalled or missing camera is first announced, through the same retries as a defect pause. It never resumes the print, and after an outage it keeps the camera capturing, though nothing is inferred on it, and sends a recovery once the camera has held online for `RECOVER_HOLD_S`.
+The watchdog monitors four conditions: missing/offline watched camera, stalled camera (online with no completed inference for `STALL_GRACE_S` = 30 s), low coverage (<90% frame delivery over the last 10 minutes), and unreadable printer state while watching. Standby monitors forget prior camera faults so the next print gets a fresh grace period, and so does a print swapped in while the camera is down. A monitor with `pause_on_camera_loss` pauses its printer when an offline, stalled or missing camera is first announced, through the same retries as a defect pause. It never resumes the print, and after an outage it keeps the camera capturing, though nothing is inferred on it, and sends a recovery once the camera has held online for `RECOVER_HOLD_S`.
 
 Fault warnings (both dashboard toasts and push notifications) wait for `settings.fault_grace_s` (default 120 s, clamped 30 to 900 s), repeat every 30 minutes while unresolved, and suppress flapping by doubling recovery hold times from 1 minute up to 15 minutes. Camera re-attach runs on its own timer so longer grace periods never slow down recovery. A stall that transitions into a disconnect consolidates into one fault. Nothing in the alert path uses silent `except: pass`.
 
@@ -414,9 +421,9 @@ Watchdog constants ([`engine/watchdog.py`](../printguard/engine/watchdog.py)):
 | `RESTART_AFTER_S`, `RESTART_COOLDOWN_S` | 15 s, 60 s | Camera re-attach trigger and cooldown |
 | `ACT_ATTEMPTS`, `ACT_RETRY_S` | 3, 1 s | Printer action retries and spacing |
 | `ACT_DEADLINE_S` | 45 s | Total retry budget (plus adapter `slow_action_s`) |
-| `CLOSE_PUSH_S` | 5 s | How long a stopping hub gives a push that was waiting on a check |
+| `CLOSE_PUSH_S` | 5 s | How long a stopping hub gives an alert that was waiting on a check |
 | `ACT_FAILED_COOLDOWN_S` | 30 s | Retry floor after a failed/unconfirmed stop |
-| `NOTIFY_COOLDOWN_S` | 30 s | Minimum gap between same-outcome defect pushes |
+| `NOTIFY_COOLDOWN_S` | 30 s | Minimum gap between same-outcome defect pushes, and between a monitor's checks |
 
 Engine and scheduler constants ([`engine/engine.py`](../printguard/engine/engine.py), [`engine/scheduler.py`](../printguard/engine/scheduler.py)):
 
@@ -535,7 +542,7 @@ printguard/
     prints.py        print library metadata, format checks and tagging
     gcode.py         G-code / bgcode / 3mf metadata, thumbnails and temperature shifting
     layers.py        current layer text and top-down toolpath previews
-    verification.py  private checks for notifications and suspected failure types
+    verification.py  private checks for alerts and suspected failure types
     scheduler.py     max-min fair inference scheduler
     vision.py        image transforms, preprocessing, square tiling and scoring
     history.py       in-memory risk buckets and alert log

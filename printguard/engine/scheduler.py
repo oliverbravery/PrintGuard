@@ -24,6 +24,7 @@ import numpy as np
 from . import logs, vision
 from .platform import Frame, Platform
 from .registry import Camera, CameraRegistry
+from .watchdog import Supports
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +33,8 @@ IDLE_POLL_S = 0.25
 STALE_RETRY_S = 0.1
 ERROR_THROTTLE_S = 30.0
 
-Evaluate = Callable[[Camera, np.ndarray], Awaitable[tuple[dict[str, Any], dict[str, float]]]]
-ResultSink = Callable[[Camera, Frame, dict[str, Any], dict[str, float]], Awaitable[None]]
+Evaluate = Callable[[Camera, np.ndarray], Awaitable[tuple[dict[str, Any], Supports]]]
+ResultSink = Callable[[Camera, Frame, dict[str, Any], Supports], Awaitable[None]]
 ErrorSink = Callable[[str], None]
 
 
