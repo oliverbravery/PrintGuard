@@ -2776,11 +2776,15 @@ test("switching the review off says what it deletes, and asks twice while a prin
   await expect(toggle).not.toBeChecked();
   await expect(page.getByText("only keeps alert snapshots for risk history")).toBeVisible();
   await expect.poll(() => sent(page, "settings.update")).toMatchObject({ patch: { feedback: "off" } });
+});
 
-  await page.reload();
+test("switching the review off takes one press with no prints waiting", async ({ page }) => {
   await dashboard(page, {}, "/settings/storage");
+  const toggle = page.getByRole("switch", { name: "Ask me to review frames after a print" });
+  await expect(toggle).toBeChecked();
   await toggle.click();
   await expect(toggle).not.toBeChecked();
+  await expect.poll(() => sent(page, "settings.update")).toMatchObject({ patch: { feedback: "off" } });
 });
 
 test("the toolpath leaves room to reach the fields on a phone held sideways, and is exposed as an image", async ({ page }) => {

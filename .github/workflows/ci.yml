@@ -380,7 +380,7 @@ jobs:
       - name: Seed the last release with a user's data
         working-directory: web
         env: &upgrade
-          PRINTGUARD_URL: http://localhost:8000
+          PRINTGUARD_URL: http://127.0.0.1:8000
           PRINTGUARD_CAMERA_HOST: ${{ matrix.camera_host }}
           PRINTGUARD_SEEDED: ${{ runner.temp }}/seeded.json
         run: npx playwright test --project=upgrade --grep seeds
