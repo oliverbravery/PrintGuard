@@ -39,11 +39,16 @@ def same_choice(monitor: dict[str, Any], selection: dict[str, Any]) -> bool:
 
     Args:
         monitor: The monitor as it stands now.
-        selection: The choice that check started with. Its time limit and
-            whether it names a failure can change without spoiling the answer.
+        selection: The choice that check started with. Its time limit can
+            change without spoiling the answer, and so can whether it names a
+            failure, unless that was all it was asked for.
+
+    Returns:
+        Whether pictures can still be shared and the answer still counts.
     """
     current = monitor.get("verification", {})
-    return all(current.get(key) == selection[key] for key in ("verifier", "context_plugin", "verify"))
+    kept = ("verifier", "context_plugin", "verify") if selection["verify"] else ("verifier", "context_plugin", "verify", "identify")
+    return all(current.get(key) == selection[key] for key in kept)
 
 
 def workers(engine: Engine, selection: dict[str, Any]) -> tuple[Plugin, Plugin | None]:

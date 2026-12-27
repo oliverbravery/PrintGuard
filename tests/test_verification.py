@@ -13,6 +13,7 @@ from test_second_opinion import CLOUD, installed
 
 from printguard.engine import monitors, verification, watchdog
 from printguard.engine.engine import Engine
+from printguard.server import plugins as server_plugins
 from printguard.server.plugins import WasmPluginRuntime
 
 
@@ -157,15 +158,17 @@ async def test_an_ordinary_patch_cannot_grant_access_and_a_new_camera_needs_fres
         assert "verification" not in engine.monitors[mid]
 
 
-async def test_a_printers_webcam_moving_to_another_address_needs_fresh_consent(platform):
+@pytest.mark.parametrize("patch", [{"config": {"base_url": "http://other", "api_key": "k"}}, {"provider": "klipper", "config": {"base_url": "http://other"}}])
+async def test_a_printers_webcam_moving_to_another_address_needs_fresh_consent(platform, patch):
     for host in ("http://op", "http://other"):
         platform.responses[f"{host}/api/settings"] = (200, {"plugins": {"classicwebcam": {"stream": "/webcam/?action=stream"}}})
+    platform.responses["http://other/server/webcams/list"] = (200, {"result": {"webcams": [{"name": "webcam", "stream_url": "/webcam/?action=stream"}]}})
     async with running_engine(platform, [20]) as (engine, _):
         printer_id = await _register_printer(engine)
         await until(lambda: engine.cameras.get(f"{printer_id}-webcam"))
         mid = await enable(engine, camera_id=f"{printer_id}-webcam")
-        await engine.request({"cmd": "printer.update", "id": printer_id, "patch": {"config": {"base_url": "http://other", "api_key": "k"}}})
-        await until(lambda: engine.cameras.get(f"{printer_id}-webcam").source["url"].startswith("http://other"))
+        await engine.request({"cmd": "printer.update", "id": printer_id, "patch": patch})
+        await until(lambda: (camera := engine.cameras.get(f"{printer_id}-webcam")) and camera.source["url"].startswith("http://other"))
         await until(lambda: "verification" not in engine.monitors[mid])
 
 
@@ -328,6 +331,67 @@ async def test_a_held_cancel_reads_the_printer_first_in_case_it_moved_on_since_t
         assert not commands(platform)
 
 
+@pytest.mark.parametrize("stood_down", ["paused by hand", "switched off"])
+async def test_a_held_cancel_stays_withdrawn_when_the_monitor_watches_again(platform, stood_down):
+    started, release = held(platform, "confirmed")
+    async with running_engine(platform, [20]) as (engine, _):
+        mid = await enable(engine, printer_id=await _register_printer(engine), on_defect="cancel")
+        platform.failing = True
+        await asyncio.wait_for(started.wait(), 3)
+        platform.failing = False
+        for on in (False, True):
+            if stood_down == "switched off":
+                await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"enabled": on}})
+            else:
+                await read(engine, platform, "Printing" if on else "Paused")
+        release.set()
+        await until(lambda: mid not in engine.watchdog.responding)
+        assert not commands(platform)
+
+
+async def test_a_camera_loss_pause_does_not_follow_another_monitors_cancel(platform, quick_faults):
+    platform.action_delay_s = 0.3
+    platform.plugin_runtime.check = AsyncMock(return_value="confirmed")
+    async with running_engine(platform, [20, 20]) as (engine, _):
+        await engine.request({"cmd": "settings.update", "patch": {"fault_grace_s": 0.1}})
+        printer_id = await _register_printer(engine)
+        await enable(engine, printer_id=printer_id, on_defect="cancel", cooldown_s=600)
+        await engine.request({"cmd": "monitor.update", "id": list(engine.monitors)[1], "patch": {"printer_id": printer_id, "pause_on_camera_loss": True}})
+        platform.failing = True
+        await until(lambda: commands(platform))
+        platform.failing = False
+        engine.cameras.values()[1].frame_source.online = False
+        await until(lambda: len(engine.watchdog.responding) == 2)
+        await until(lambda: not engine.watchdog.responding)
+        assert commands(platform) == ["cancel"]
+
+
+async def test_two_prints_alerting_at_once_each_keep_their_own_record(platform):
+    platform.plugin_runtime.check = AsyncMock(return_value="confirmed")
+    http, sending, answer = platform.http, asyncio.Event(), asyncio.Event()
+
+    async def slow_notifier(method, url, **request):
+        if url == "http://ntfy/topic":
+            sending.set()
+            await answer.wait()
+        return await http(method, url, **request)
+
+    platform.http = slow_notifier
+    async with running_engine(platform, [20]) as (engine, _):
+        mid = await enable(engine, printer_id=await _register_printer(engine), on_defect="cancel", cooldown_s=600)
+        await read(engine, platform, "Printing")
+        platform.failing = True
+        await asyncio.wait_for(sending.wait(), 3)
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"on_defect": "pause"}})
+        platform.device_progress = 3.0
+        await next_print(engine, platform, "swapped for another file")
+        await until(lambda: commands(platform) == ["cancel", "pause"])
+        platform.failing = False
+        answer.set()
+        await until(lambda: mid not in engine.watchdog.responding)
+        assert sorted((kept["action"], kept["progress"], kept["on_defect"]) for kept in engine.reviews.alert_frames(mid)) == [("cancel", 40.0, "cancel"), ("pause", 3.0, "pause")]
+
+
 async def test_a_notifier_still_answering_for_the_last_print_does_not_leave_the_next_one_unprotected(platform):
     platform.plugin_runtime.check = AsyncMock(return_value="confirmed")
     http, sending, answer = platform.http, asyncio.Event(), asyncio.Event()
@@ -363,6 +427,23 @@ async def test_changing_how_long_to_wait_or_what_to_name_keeps_the_answer_on_its
         release.set()
         await until(lambda: engine.monitors[mid].get("last_verification") == "dismissed" and mid not in engine.watchdog.responding)
         assert not commands(platform) and not _pushes(platform)
+
+
+async def test_turning_the_last_check_off_stops_a_queued_one_sharing_its_picture(platform):
+    _, release = held(platform)
+    async with running_engine(platform, [20, 20, 20]) as (engine, events):
+        for mid in engine.monitors:
+            await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"notify": True, "consecutive": 1}})
+            await choose(engine, mid, verifier="second-opinion", verify=False, identify=True)
+        check = platform.plugin_runtime.check
+        platform.failing = True
+        await until(lambda: sum(e["event"] == "alert" for e in events) == 3 and check.await_count == 2)
+        platform.failing = False
+        [queued] = set(engine.monitors) - {call.args[2]["monitor_id"] for call in check.await_args_list}
+        await choose(engine, queued, identify=False)
+        release.set()
+        await until(lambda: len(_pushes(platform)) == 3)
+        assert check.await_count == 2
 
 
 async def test_a_print_paused_by_hand_during_the_check_is_left_paused(platform):
@@ -596,6 +677,17 @@ async def test_an_alert_still_queued_when_its_print_ends_is_checked_without_the_
         asked = [call.args[2] for call in platform.plugin_runtime.check.await_args_list]
         assert [evidence["progress"] for evidence in asked] == [40.0, 40.0, None]
         assert asked[2]["jpeg"] and not asked[2]["latest_jpeg"]
+
+
+async def test_a_busy_hub_does_not_cut_a_check_short(platform, monkeypatch):
+    platform.plugin_runtime = WasmPluginRuntime()
+    platform.responses[CLOUD] = (200, {"choices": [{"finish_reason": "stop", "message": {"content": "dismissed"}}]})
+    monkeypatch.setattr(server_plugins, "QUEUE_TIMEOUT_S", 0.0)
+    async with running_engine(platform, [20]) as (engine, _):
+        mid = await enable(engine, printer_id=await _register_printer(engine), on_defect="cancel")
+        platform.failing = True
+        await until(lambda: engine.monitors[mid].get("last_verification"))
+        assert engine.monitors[mid]["last_verification"] == "dismissed" and not commands(platform)
 
 
 async def test_the_whole_time_allowed_is_the_endpoints_to_use(platform):

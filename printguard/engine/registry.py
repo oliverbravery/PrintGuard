@@ -287,14 +287,14 @@ class Printer:
         restarted = state["status"] == "preparing" and self.reported_status in ("printing", "paused")
         changed = state != self.device_state
         self.device_state = state
+        over = state["status"] in ENDED_STATUSES
+        job = None if over else state.get("job") or self._last_job
+        swapped = self._last_job is not None and job != self._last_job
+        if restarted or swapped or (self.online and over != (self.reported_status in ENDED_STATUSES)):
+            self._runs += 1
+        self._last_job = job
         if self.online:
-            over = state["status"] in ENDED_STATUSES
-            job = None if over else state.get("job") or self._last_job
-            swapped = self._last_job is not None and job != self._last_job
-            if restarted or swapped or over != (self.reported_status in ENDED_STATUSES):
-                self._runs += 1
             self.reported_status = state["status"]
-            self._last_job = job
         if self.tracked_print:
             pending = self._pending_until
             rewound = 0 < (state.get("layer") or 0) < (previous.get("layer") or 0)

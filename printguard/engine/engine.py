@@ -51,7 +51,7 @@ from .scheduler import Scheduler, infer_squares
 from .settings import CHECKS, require_broker
 from .sockets import SocketBroker, SocketRefused
 from .tokens import new_token, stored_token
-from .watchdog import GRACE_DEFAULT_S, Watch, Watchdog
+from .watchdog import GRACE_DEFAULT_S, Supports, Watch, Watchdog
 
 logger = logging.getLogger(__name__)
 
@@ -1049,7 +1049,7 @@ class Engine:
     def _on_pipeline_error(self, message: str) -> None:
         self.emit({"event": "error", "message": message})
 
-    async def _infer_camera(self, camera: Camera, rgb: np.ndarray) -> tuple[dict[str, Any], dict[str, tuple[Watch, float]]]:
+    async def _infer_camera(self, camera: Camera, rgb: np.ndarray) -> tuple[dict[str, Any], Supports]:
         """Scores a camera's frame, checking the whole view when Standard is about to alert on it.
 
         A check that fails cannot hold back a defect the detector has already found.
@@ -1062,7 +1062,7 @@ class Engine:
         """
         watching = {mid: self.watchdog.watch_of(monitor) for mid in self.monitors if (monitor := self._watching_through(mid, camera))}
 
-        def supporting(threshold: float) -> dict[str, tuple[Watch, float]]:
+        def supporting(threshold: float) -> Supports:
             return {mid: (watch, threshold) for mid, watch in watching.items()}
 
         frames = vision.squares(rgb) if camera.crop else [rgb]
@@ -1078,7 +1078,7 @@ class Engine:
             self._on_pipeline_error(f"The whole view from '{camera.name}' could not be checked, so its alert goes ahead: {logs.describe(exc)}")
             return result, supporting(1.0)
 
-    async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any], supports: dict[str, tuple[Watch, float]]) -> None:
+    async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any], supports: Supports) -> None:
         """Scores a frame for every monitor that has watched the same print through its camera since before it was scored.
 
         Each monitor is read afresh when its turn comes and again after
@@ -1508,10 +1508,19 @@ class Engine:
             await asyncio.gather(task, return_exceptions=True)
 
     def _unbind_camera(self, camera_id: str) -> None:
-        for monitor in self.monitors.values():
-            if monitor["camera_id"] == camera_id:
-                monitor["camera_id"] = ""
-                self._start_over(monitor)
+        for monitor in self._camera_replaced(camera_id):
+            monitor["camera_id"] = ""
+
+    def _camera_replaced(self, camera_id: str) -> list[dict[str, Any]]:
+        """Has the monitors on a camera start over, since what it shows now may not be what a verifier was allowed to see.
+
+        Returns:
+            Those monitors.
+        """
+        monitors = [monitor for monitor in self.monitors.values() if monitor["camera_id"] == camera_id]
+        for monitor in monitors:
+            self._start_over(monitor)
+        return monitors
 
     def _start_over(self, monitor: dict[str, Any]) -> None:
         """Forgets what a monitor gathered through a camera or printer it no longer has."""
@@ -1661,9 +1670,6 @@ class Engine:
     async def _move_camera(self, camera: Camera, source: dict[str, Any]) -> None:
         """Releases a camera's source and attaches it again at a new address.
 
-        Its monitors start over, as they do when given another camera, since
-        what is there now may not be what a verifier was allowed to see.
-
         The re-attach tick leaves the camera alone while it is taken down, so
         it is never opened at the address it is leaving. A restart can be
         taking it down at the same time, which is why what is taking it down
@@ -1676,9 +1682,7 @@ class Engine:
             camera.source = source
         finally:
             self._detaching[camera.id] -= 1
-        for monitor in self.monitors.values():
-            if monitor["camera_id"] == camera.id:
-                self._start_over(monitor)
+        self._camera_replaced(camera.id)
         self._schedule_attach(camera)
 
     async def _cmd_printer_add(self, message: dict[str, Any]) -> None:
@@ -1727,6 +1731,7 @@ class Engine:
         if was[0] != existing.provider:
             for camera in [c for c in self.cameras.values() if c.printer_id == existing.id]:
                 await self._drop_camera(camera.id)
+                self._camera_replaced(camera.id)
         self._schedule_reconcile(existing)
 
     async def _cmd_printer_remove(self, message: dict[str, Any]) -> None:
@@ -1998,7 +2003,9 @@ class Engine:
             self.bed_photos.pending.pop(message["id"], None)
         vote = self.watchdog.uses_vote(updated)
         rule_changed = vote != self.watchdog.uses_vote(existing) or (not vote and updated["consecutive"] != existing["consecutive"])
-        if rule_changed or updated["threshold"] != existing["threshold"] or not monitor_watching(updated, self.printers):
+        if not monitor_watching(updated, self.printers):
+            self.watchdog.stand_down(updated["id"])
+        elif rule_changed or updated["threshold"] != existing["threshold"]:
             self.watchdog.drop_streak(updated["id"])
         if not monitor_on(updated):
             updated["alert"] = None

@@ -54,6 +54,8 @@ def picture(url: str) -> Image.Image:
     (["printing a", "idle", "printing", "printing b"], 2),
     (["printing a", "printing b"], 2),
     (["printing a", "offline", "printing b"], 2),
+    (["printing a", "unknown a", "printing a"], 1),
+    (["printing a", "unknown b"], 2),
     (["printing a", "preparing a", "printing a"], 2),
     (["paused", "offline", "preparing", "printing"], 2),
 ])
