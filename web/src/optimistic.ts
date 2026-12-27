@@ -30,9 +30,10 @@ function withMonitorPatch(monitor: Monitor, patch: Partial<Monitor>): Monitor {
   return { ...monitor, ...(rebound && { verification: undefined, last_verification: undefined }), ...patch };
 }
 
-function withVerificationPatch(monitor: Monitor, patch: Partial<Verification>): Monitor {
-  if (!monitor.verification && !("verifier" in patch)) return monitor;
-  return { ...monitor, verification: { ...monitor.verification, ...patch } as Verification };
+function withVerificationPatch(monitor: Monitor, { camera_id, printer_id, ...choice }: Partial<Monitor & Verification>): Monitor {
+  if (camera_id !== monitor.camera_id || printer_id !== monitor.printer_id) return monitor;
+  if (!monitor.verification && !("verifier" in choice)) return monitor;
+  return { ...monitor, verification: { ...monitor.verification, ...choice } as Verification };
 }
 
 export function applyOptimistic(engine: EngineState, overlay: Record<string, OptimisticEntry>): EngineState {

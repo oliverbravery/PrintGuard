@@ -30,10 +30,16 @@ def platform():
     return result
 
 
+async def choose(engine, mid, **choice):
+    """Changes how a monitor's alerts are checked, as the dashboard does for the camera and printer it shows."""
+    bound = {key: engine.monitors[mid][key] for key in ("camera_id", "printer_id")}
+    await engine.request({"cmd": "monitor.verification", "id": mid, **bound, **choice})
+
+
 async def enable(engine, **patch):
     mid = next(iter(engine.monitors))
     await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"notify": True, "consecutive": 1, **patch}})
-    await engine.request({"cmd": "monitor.verification", "id": mid, "verifier": "second-opinion", "context_plugin": "layer-supports"})
+    await choose(engine, mid, verifier="second-opinion", context_plugin="layer-supports")
     return mid
 
 
@@ -141,11 +147,26 @@ async def test_an_ordinary_patch_cannot_grant_access_and_a_new_camera_needs_fres
         with pytest.raises(RuntimeError, match="no verification setting"):
             await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"verification": selection}})
         with pytest.raises(RuntimeError, match="separate context"):
-            await engine.request({"cmd": "monitor.verification", "id": mid, "verifier": "second-opinion", "context_plugin": "second-opinion"})
+            await choose(engine, mid, verifier="second-opinion", context_plugin="second-opinion")
+        before = {key: engine.monitors[mid][key] for key in ("camera_id", "printer_id")}
         await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"camera_id": engine.cameras.values()[1].id}})
         with pytest.raises(RuntimeError, match="Choose a verifier"):
-            await engine.request({"cmd": "monitor.verification", "id": mid, "timeout_s": 45})
+            await choose(engine, mid, timeout_s=45)
+        with pytest.raises(RuntimeError, match="camera or printer has changed"):
+            await choose(engine, mid, verifier="second-opinion", **before)
         assert "verification" not in engine.monitors[mid]
+
+
+async def test_a_printers_webcam_moving_to_another_address_needs_fresh_consent(platform):
+    for host in ("http://op", "http://other"):
+        platform.responses[f"{host}/api/settings"] = (200, {"plugins": {"classicwebcam": {"stream": "/webcam/?action=stream"}}})
+    async with running_engine(platform, [20]) as (engine, _):
+        printer_id = await _register_printer(engine)
+        await until(lambda: engine.cameras.get(f"{printer_id}-webcam"))
+        mid = await enable(engine, camera_id=f"{printer_id}-webcam")
+        await engine.request({"cmd": "printer.update", "id": printer_id, "patch": {"config": {"base_url": "http://other", "api_key": "k"}}})
+        await until(lambda: engine.cameras.get(f"{printer_id}-webcam").source["url"].startswith("http://other"))
+        await until(lambda: "verification" not in engine.monitors[mid])
 
 
 def commands(platform):
@@ -433,10 +454,10 @@ async def test_the_whole_time_allowed_is_the_endpoints_to_use(platform):
         mid = await enable(engine)
         chosen = engine.monitors[mid]["verification"]
         for asked, kept in ((5, 10), (45, 45), (600, 60)):
-            await engine.request({"cmd": "monitor.verification", "id": mid, "timeout_s": asked})
+            await choose(engine, mid, timeout_s=asked)
             assert engine.monitors[mid]["verification"] == platform.state["monitors"][0]["verification"] == {**chosen, "timeout_s": kept}
         with pytest.raises(RuntimeError, match="timeout_s"):
-            await engine.request({"cmd": "monitor.verification", "id": mid, "timeout_s": "long"})
+            await choose(engine, mid, timeout_s="long")
         platform.failing = True
         await until(lambda: engine.monitors[mid].get("last_verification") == "dismissed")
         [outbound] = [r for r in platform.http_requests if r["url"] == CLOUD]
@@ -573,7 +594,7 @@ async def test_a_saved_selection_survives_a_restart_but_a_camera_removal_clears_
 
 
 async def identify(engine, mid, *, verify=False):
-    await engine.request({"cmd": "monitor.verification", "id": mid, "verifier": "second-opinion", "identify": True, "verify": verify})
+    await choose(engine, mid, verifier="second-opinion", identify=True, verify=verify)
 
 
 async def test_a_suspected_type_reaches_the_matching_history_snapshot_push_and_restart(platform):
@@ -644,8 +665,8 @@ async def test_turning_both_options_off_skips_the_worker(platform):
         mid = await enable(engine)
         command = {"cmd": "monitor.verification", "id": mid, "verifier": "second-opinion", "verify": False, "identify": False}
         with pytest.raises(RuntimeError, match="identify failures"):
-            await engine.request({**command, "identify": "false"})
-        await engine.request(command)
+            await choose(engine, mid, identify="false")
+        await choose(engine, mid, verify=False, identify=False)
         platform.failing = True
         await until(lambda: _pushes(platform))
         platform.plugin_runtime.check.assert_not_awaited()

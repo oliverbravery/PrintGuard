@@ -32,7 +32,7 @@ function Verification({ monitor, plugins }: { monitor: Monitor; plugins: PluginR
   if (!verifiers.length && !verifier) return null;
   const selected = verifiers.find((p) => p.id === verifier);
   const sources = workers.filter((p) => p.id !== verifier && p.granted.includes("print:context") && p.granted.includes("print:preview"));
-  const choose = (patch: Partial<VerificationChoice>) => updateVerification(monitor.id, patch);
+  const choose = (patch: Partial<VerificationChoice>) => updateVerification(monitor, patch);
   const acts = monitor.on_defect !== "none" && Boolean(monitor.printer_id);
   const canVerify = acts || monitor.notify;
   const filtering = canVerify && verify;
@@ -41,8 +41,10 @@ function Verification({ monitor, plugins }: { monitor: Monitor; plugins: PluginR
   return (
     <Section title="Alert checks">
       <p className="text-sm text-text-2">
-        {!canVerify && !identify
-          ? "Checks are inactive. Turn on push notifications, or link a printer and choose Pause or Cancel in Tune."
+        {!verifier
+          ? "A verifier can look at an alert before this monitor pauses, cancels or sends a push."
+          : !selected ? "The verifier isn't available, so alerts go ahead without a check."
+          : !canVerify && !identify ? "Checks are inactive. Turn on push notifications, or link a printer and choose Pause or Cancel in Tune."
           : filtering && acts ? `PrintGuard asks the verifier before it ${monitor.on_defect === "pause" ? "pauses" : "cancels"} the print. It may miss a real failure, and a dismissed alert stays in your history.`
           : filtering ? "A verifier can dismiss a push notification and may miss a real failure. The alert stays in your history."
           : "The model can suggest a failure type without silencing notifications."}

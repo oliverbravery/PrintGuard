@@ -1661,6 +1661,9 @@ class Engine:
         """
         self._detaching[camera.id] += 1
         try:
+        Its monitors start over, as they do when given another camera, since
+        what is there now may not be what a verifier was allowed to see.
+
             await self._cancel_attach(camera.id)
             await self._detach(camera)
             camera.source = source
@@ -1673,6 +1676,9 @@ class Engine:
         record = sanitise_printer(printer_id, message.get("printer", {}))
         INTEGRATIONS[record["provider"]].require(record["config"])
         reports.require_storable(record["config"].values())
+        for monitor in self.monitors.values():
+            if monitor["camera_id"] == camera.id:
+                self._start_over(monitor)
         printer = Printer(id=printer_id, name=record["name"], provider=record["provider"], model=record["model"], config=record["config"])
         self.printers.add(printer)
         self._schedule_reconcile(printer)
@@ -1991,13 +1997,15 @@ class Engine:
     async def _cmd_monitor_verification(self, message: dict[str, Any]) -> None:
         """Chooses what checks a monitor's alerts, or changes part of that choice.
 
-        Only a command naming a verifier makes one, so a setting changed as
-        another tab moves the monitor to a new camera cannot share that one.
+        A command names the camera and printer it was chosen for, so one that
+        arrives after another tab moved the monitor cannot share the new ones.
 
         Raises:
             LookupError: If there is no such monitor.
             PermissionError: If a plugin cannot take its role.
-            ValueError: If no verifier has been chosen, or a value is not of the kind its setting takes.
+            ValueError: If the monitor has another camera or printer by now, no
+                verifier has been chosen, or a value is not of the kind its
+                setting takes.
         """
         monitor = self.monitors.get(message["id"])
         if not monitor:
@@ -2009,6 +2017,8 @@ class Engine:
             verification.workers(self, selection)
         monitor = self.monitors[monitor["id"]] = monitor.copy()
         verification.clear(monitor)
+        if any(message.get(key) != monitor[key] for key in ("camera_id", "printer_id")):
+            raise ValueError("This monitor's camera or printer has changed, so choose its alert checks again")
         if selection["verifier"]:
             monitor["verification"] = selection
 

@@ -16,6 +16,7 @@ const plugins = [
 
 const sent = (page: Page, prefix = "monitor.verification") =>
   page.evaluate((start) => (window as any).__sent.filter((cmd: any) => cmd.cmd.startsWith(start)).map(({ req_id: _id, ...cmd }: any) => cmd), prefix);
+const bound = { id: "m1", camera_id: "c1", printer_id: "" };
 const chosen = async (page: Page) => (await sent(page)).at(-1);
 
 test("pairing a layer plugin requires a chosen verifier and explains forwarding", async ({ page }) => {
@@ -26,16 +27,17 @@ test("pairing a layer plugin requires a chosen verifier and explains forwarding"
   const verifier = page.getByRole("combobox", { name: "Verifier" });
   const source = page.getByRole("combobox", { name: "Layer context plugin" });
   await expect(verifier).toHaveValue("");
+  await expect(page.getByText(/^A verifier can look at an alert/)).toBeVisible();
   await expect(verifier.locator("option")).toHaveCount(2);
   await expect(source).toHaveCount(0);
   await verifier.selectOption("second-opinion");
   const verification = { verifier: "second-opinion", context_plugin: "" };
-  await expect.poll(() => chosen(page)).toMatchObject({ id: "m1", ...verification });
+  await expect.poll(() => chosen(page)).toMatchObject({ ...bound, ...verification });
   await emit(page, { event: "state", ...state({ verification }) });
   await expect(page.getByText(/may send it to another service/)).toBeVisible();
   await source.selectOption("layer-supports");
   const pair = { ...verification, context_plugin: "layer-supports" };
-  await expect.poll(() => chosen(page)).toEqual({ cmd: "monitor.verification", id: "m1", context_plugin: "layer-supports" });
+  await expect.poll(() => chosen(page)).toEqual({ cmd: "monitor.verification", ...bound, context_plugin: "layer-supports" });
   await emit(page, { event: "state", ...state({ verification: pair, last_verification: "dismissed" }) });
   await expect(page.getByText(/nothing was paused, cancelled or pushed/)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
@@ -51,7 +53,7 @@ test("identifying a failure is separate from filtering a push", async ({ page })
   await dashboard(page, { engine: engine({ plugins, monitors: [monitor({ verification: selection, on_defect: "pause" })] }) }, "/monitors/m1");
   await page.getByRole("tab", { name: "Configure" }).click();
   await page.getByRole("switch", { name: "Identify failures" }).click();
-  await expect.poll(() => chosen(page)).toEqual({ cmd: "monitor.verification", id: "m1", identify: true });
+  await expect.poll(() => chosen(page)).toEqual({ cmd: "monitor.verification", ...bound, identify: true });
   await expect(page.getByRole("switch", { name: "Verify alerts" })).not.toBeChecked();
 });
 
@@ -65,7 +67,7 @@ test("a monitor that pauses says it asks first, and its wait is saved once the s
   await expect(wait).toHaveValue("20");
   for (let step = 0; step < 5; step += 1) await wait.press("ArrowRight");
   await expect(wait).toHaveValue("45");
-  await expect.poll(() => sent(page)).toEqual([{ cmd: "monitor.verification", id: "m1", timeout_s: 45 }]);
+  await expect.poll(() => sent(page)).toEqual([{ cmd: "monitor.verification", ...bound, printer_id: "p1", timeout_s: 45 }]);
   await page.getByRole("switch", { name: "Verify alerts" }).click();
   await expect(wait).toHaveCount(0);
 });
@@ -80,12 +82,36 @@ test("moving a monitor to another camera leaves its verifier off until it's chos
   await emit(page, { event: "state", ...state({ camera_id: "c2", verification: undefined }) });
   await expect(wait).toHaveCount(0);
   await expect(page.getByRole("combobox", { name: "Verifier" })).toHaveValue("");
-  await expect.poll(() => sent(page)).toEqual([{ cmd: "monitor.verification", id: "m1", timeout_s: 25 }]);
+  await expect.poll(() => sent(page)).toEqual([{ cmd: "monitor.verification", ...bound, timeout_s: 25 }]);
 
   await emit(page, { event: "state", ...state() });
   await page.getByRole("combobox", { name: "Camera", exact: true }).selectOption("c2");
   await expect(wait).toHaveCount(0);
   await expect.poll(() => sent(page, "monitor.update")).toEqual([{ cmd: "monitor.update", id: "m1", patch: { camera_id: "c2" } }]);
+});
+
+test("a verifier chosen as another tab moves the monitor is only asked for on the camera it was chosen for", async ({ page }) => {
+  const state = (over = {}) => engine({ plugins, cameras: [camera(), camera({ id: "c2", name: "Office" })], monitors: [monitor(over)] });
+  await dashboard(page, { engine: state() }, "/monitors/m1");
+  await page.getByRole("tab", { name: "Configure" }).click();
+  const verifier = page.getByRole("combobox", { name: "Verifier" });
+  await verifier.selectOption("second-opinion");
+  const verification = { verifier: "second-opinion", context_plugin: "", verify: true, identify: false, timeout_s: 20 };
+  await emit(page, { event: "state", ...state({ camera_id: "c2" }) });
+  await expect(verifier).toHaveValue("");
+  await emit(page, { event: "state", ...state({ camera_id: "c2", verification }) });
+  await page.getByRole("switch", { name: "Identify failures" }).click();
+  await expect.poll(() => sent(page)).toEqual([
+    { cmd: "monitor.verification", ...bound, verifier: "second-opinion", context_plugin: "" },
+    { cmd: "monitor.verification", ...bound, camera_id: "c2", identify: true },
+  ]);
+});
+
+test("a chosen verifier that has gone is not said to be checking anything", async ({ page }) => {
+  const verification = { verifier: "retired", context_plugin: "", verify: true, identify: false, timeout_s: 20 };
+  await dashboard(page, { engine: engine({ plugins, monitors: [monitor({ verification, on_defect: "pause", printer_id: "p1" })] }) }, "/monitors/m1");
+  await page.getByRole("tab", { name: "Configure" }).click();
+  await expect(page.getByText(/isn't available, so alerts go ahead without a check/)).toBeVisible();
 });
 
 test("a suspected cause appears with the snapshot and in its lightbox", async ({ page }) => {

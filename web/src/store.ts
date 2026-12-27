@@ -12,7 +12,7 @@ import { readStored, writeStored } from "./storage";
 import { published, resumePublishers, stopPublishing } from "./stream";
 import { applyTheme } from "./theme";
 import { withPreview, type ParsedToolpath } from "./toolpath";
-import type { AdapterConfig, Camera, CameraSource, CatalogueEntry, EngineLink, EngineState, LayoutSection, MonitorHistory, PluginNode, Review, ScorePoint, UpdateRelease, Verification } from "./types";
+import type { AdapterConfig, Camera, CameraSource, CatalogueEntry, EngineLink, EngineState, LayoutSection, Monitor, MonitorHistory, PluginNode, Review, ScorePoint, UpdateRelease, Verification } from "./types";
 import { openIn } from "./urls";
 import { connectHub } from "./ws";
 
@@ -117,7 +117,7 @@ interface PgStore {
   isPending(cmd: string, id?: string): boolean;
   updateCamera(id: string, patch: Record<string, unknown>): void;
   updateMonitor(id: string, patch: Record<string, unknown>): void;
-  updateVerification(id: string, patch: Partial<Verification>): void;
+  updateVerification(monitor: Monitor, patch: Partial<Verification>): void;
   updatePrint(id: string, patch: Record<string, unknown>): void;
   updateSettings(patch: Record<string, unknown>, scope?: string): void;
   flushUpdates(): void;
@@ -550,8 +550,8 @@ export const useStore = create<PgStore>((set, get) => {
       queueUpdate(`monitor:${id}`, "monitor", id, patch);
     },
 
-    updateVerification(id, patch) {
-      queueUpdate(`verification:${id}`, "verification", id, patch);
+    updateVerification({ id, camera_id, printer_id }, patch) {
+      queueUpdate(`verification:${id}:${camera_id}:${printer_id}`, "verification", id, { camera_id, printer_id, ...patch });
     },
 
     updatePrint(id, patch) {
