@@ -172,6 +172,30 @@ async def test_a_printers_webcam_moving_to_another_address_needs_fresh_consent(p
         await until(lambda: "verification" not in engine.monitors[mid])
 
 
+async def test_a_webcam_found_while_the_old_one_is_let_go_needs_fresh_consent(platform):
+    platform.responses["http://op/api/settings"] = (200, {"plugins": {"classicwebcam": {"stream": "/webcam/?action=stream"}}})
+    platform.responses["http://other/server/webcams/list"] = (200, {"result": {"webcams": [{"name": "webcam", "stream_url": "/webcam/?action=stream"}]}})
+    release_camera, letting_go, let_go = platform.release_camera, asyncio.Event(), asyncio.Event()
+
+    async def slow_release(camera_id, source):
+        letting_go.set()
+        await let_go.wait()
+        await release_camera(camera_id, source)
+
+    async with running_engine(platform, [20]) as (engine, _):
+        printer_id = await _register_printer(engine)
+        await until(lambda: engine.cameras.get(f"{printer_id}-webcam"))
+        mid = await enable(engine, camera_id=f"{printer_id}-webcam")
+        platform.release_camera = slow_release
+        change = asyncio.create_task(engine.request({"cmd": "printer.update", "id": printer_id, "patch": {"provider": "klipper", "config": {"base_url": "http://other"}}}))
+        await asyncio.wait_for(letting_go.wait(), 3)
+        await engine.request({"cmd": "printer.cameras.refresh"})
+        found, shared = engine.cameras.get(f"{printer_id}-webcam").source["url"], "verification" in engine.monitors[mid]
+        let_go.set()
+        await change
+        assert found.startswith("http://other") and not shared
+
+
 def commands(platform):
     """The commands the printer was sent."""
     return [r["json"]["command"] for r in platform.http_requests if r["method"] == "POST" and "/api/job" in r["url"]]
@@ -347,6 +371,40 @@ async def test_a_held_cancel_stays_withdrawn_when_the_monitor_watches_again(plat
         release.set()
         await until(lambda: mid not in engine.watchdog.responding)
         assert not commands(platform)
+
+
+@pytest.mark.parametrize("withdrawn", ["switched off", "paused for another monitor"])
+async def test_a_cancel_withdrawn_as_its_alert_fires_is_never_sent(platform, withdrawn):
+    platform.plugin_runtime.check = AsyncMock(return_value="confirmed")
+    async with running_engine(platform, [20]) as (engine, _):
+        printer_id = await _register_printer(engine)
+        mid = await enable(engine, printer_id=printer_id, on_defect="cancel")
+
+        async def withdraw():
+            if withdrawn == "switched off":
+                for on in (False, True):
+                    await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"enabled": on}})
+            else:
+                await engine.watchdog._act(engine.monitors[mid], lambda: "pause", read_first=False)
+
+        as_an_alert_fires(engine, withdraw)
+        platform.failing = True
+        await until(lambda: engine.monitors[mid].get("last_verification") and mid not in engine.watchdog.responding)
+        assert "cancel" not in commands(platform)
+
+
+async def test_a_print_swapped_in_during_an_outage_gets_a_grace_period_and_a_pause_of_its_own(platform, quick_faults, monkeypatch):
+    monkeypatch.setattr(watchdog.Watchdog, "poll_devices", AsyncMock(return_value=3600.0))
+    async with running_engine(platform, [20]) as (engine, events):
+        await engine.request({"cmd": "settings.update", "patch": {"fault_grace_s": 0.15}})
+        printer_id = await _register_printer(engine)
+        await read(engine, platform, "Printing")
+        await engine.request({"cmd": "monitor.update", "id": next(iter(engine.monitors)), "patch": {"printer_id": printer_id, "pause_on_camera_loss": True}})
+        engine.cameras.values()[0].frame_source.online = False
+        platform.device_job = "cube.gcode"
+        await until(lambda: commands(platform))
+        assert commands(platform) == ["pause"]
+        assert sum(e["event"] == "warning" and "is offline" in e["message"] for e in events) == 2
 
 
 async def test_a_camera_loss_pause_does_not_follow_another_monitors_cancel(platform, quick_faults):

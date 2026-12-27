@@ -1514,6 +1514,9 @@ class Engine:
     def _camera_replaced(self, camera_id: str) -> list[dict[str, Any]]:
         """Has the monitors on a camera start over, since what it shows now may not be what a verifier was allowed to see.
 
+        Args:
+            camera_id: The camera, which need not be registered any more.
+
         Returns:
             Those monitors.
         """
@@ -1730,8 +1733,8 @@ class Engine:
             await self._tidy_up(f"close the old connection to printer '{existing.name}'", INTEGRATIONS[was[0]].close(was[1]))
         if was[0] != existing.provider:
             for camera in [c for c in self.cameras.values() if c.printer_id == existing.id]:
-                await self._drop_camera(camera.id)
                 self._camera_replaced(camera.id)
+                await self._drop_camera(camera.id)
         self._schedule_reconcile(existing)
 
     async def _cmd_printer_remove(self, message: dict[str, Any]) -> None:
@@ -1939,13 +1942,13 @@ class Engine:
             raise RuntimeError(f"{printer.name} is already being sent a file, so {record.name} was not sent")
         self._starting.add(printer.id)
         try:
-            await self.watchdog.refresh(printer)
-            if self.printers.get(printer.id) is not printer:
-                raise LookupError(f"no printer {printer.id}")
             try:
                 data = await self.platform.files.read(record.file_key)
             except FileNotFoundError:
                 raise RuntimeError(f"print {record.id!r} has lost its file") from None
+            await self.watchdog.refresh(printer)
+            if self.printers.get(printer.id) is not printer:
+                raise LookupError(f"no printer {printer.id}")
             status = printer.device_state["status"] if printer.device_state else DeviceStatus.UNKNOWN.value
             if status != DeviceStatus.IDLE.value:
                 raise RuntimeError(f"{printer.name} is {status}, so {record.name} was not sent")

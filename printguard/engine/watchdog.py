@@ -338,6 +338,8 @@ class Watchdog:
     def watch_of(self, monitor: dict[str, Any]) -> Watch:
         """What a monitor holds about the print its printer is on, starting over if that is a new one.
 
+        A new print has a grace period of its own for a camera that is already down.
+
         Args:
             monitor: The monitor as it stands now.
 
@@ -349,6 +351,8 @@ class Watchdog:
         print_run = printer.print_run if printer else None
         if mid in self._watches and self._watches[mid].print_run != print_run:
             self.start_over(mid)
+            self._forget(f"offline:{mid}")
+            self._forget(f"stalled:{mid}")
         return self._watches.setdefault(mid, Watch(print_run))
 
     def _still_acting(self, monitor_id: str, watch: Watch, called_off: int) -> dict[str, Any] | None:
@@ -713,10 +717,10 @@ class Watchdog:
         watch = self.watch_of(monitor)
         watch.cooldown_until = time.monotonic() + max(monitor["cooldown_s"], NOTIFY_COOLDOWN_S if _asks_first(monitor) else 0)
         self._responses[watch] = mid
-        self._schedule(f"the defect response for '{monitor['name']}'", self._respond(monitor, watch, frame, score, ts))
+        self._schedule(f"the defect response for '{monitor['name']}'", self._respond(monitor, watch, watch.called_off, frame, score, ts))
         return streak, True
 
-    async def _respond(self, monitor: dict[str, Any], watch: Watch, frame: Frame, score: float, ts: float) -> None:
+    async def _respond(self, monitor: dict[str, Any], watch: Watch, called_off: int, frame: Frame, score: float, ts: float) -> None:
         """Acts on the printer, announces the alert, notifies and then records it.
 
         A monitor that verifies its alerts asks before it pauses or cancels.
@@ -750,6 +754,7 @@ class Watchdog:
         Args:
             monitor: The monitor that alerted.
             watch: What it holds about the print the alert is for.
+            called_off: What ``watch.called_off`` was when it alerted.
             frame: The frame that set the alert off.
             score: That frame's defect score.
             ts: When the frame was scored.
@@ -757,7 +762,7 @@ class Watchdog:
         mid = monitor["id"]
         try:
             selection = monitor.get("verification")
-            action, called_off = defect_action(monitor), watch.called_off
+            action = defect_action(monitor)
             asks_first = _asks_first(monitor) and self._watches.get(mid) is watch
             verdict = failure = None
             if asks_first:

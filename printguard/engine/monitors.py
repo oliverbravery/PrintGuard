@@ -45,7 +45,14 @@ VERIFICATION_DEFAULTS = {"context_plugin": "", "verify": True, "identify": False
 
 
 def defect_action(monitor: dict[str, Any]) -> str:
-    """What a monitor does to its printer on a defect, which is ``none`` when no printer is linked."""
+    """What a monitor does to its printer on a defect.
+
+    Args:
+        monitor: The stored monitor.
+
+    Returns:
+        ``pause``, ``cancel`` or ``none``, which it always is with no printer linked.
+    """
     return monitor["on_defect"] if monitor["printer_id"] else "none"
 
 
