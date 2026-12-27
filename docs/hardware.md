@@ -6,7 +6,7 @@
 
 </div>
 
-What hardware you actually need, which Docker image to pull, how the three detection models compare, and how PrintGuard picks a runtime or uses a GPU.
+Start with the desktop app or the default Docker image. Try a different model or enable GPU acceleration if your cameras are too slow.
 
 - [How much hardware you need](#how-much-hardware-you-need)
 - [Image variants](#image-variants)
@@ -22,14 +22,14 @@ What hardware you actually need, which Docker image to pull, how the three detec
 
 I start with Standard and check the frame rate with all my cameras running. On a smaller computer like a Raspberry Pi, try Light if the feeds are slow. The new Standard uses 49.1 MiB of ONNX weights. Its memory use also depends on the runtime, number of workers, video resolution and camera adjustments. I haven't measured this version on a Pi yet.
 
-PrintGuard doesn't require a fixed frame rate. The scheduler measures how fast your machine can actually run inference and splits that budget fairly across active cameras, so adding another camera just lowers each camera's detection rate smoothly instead of letting a queue pile up. See [scheduling inference](architecture.md#scheduling-inference) for how that works.
+PrintGuard shares processing time across active cameras. Adding a camera can lower the detection rate on the others. The [scheduler](architecture.md#scheduling-inference) takes the latest available frame each time.
 
 > [!TIP]
-> Keep an eye on the **Capacity** and **Latency** readouts in the top bar (or **Settings** -> **Detection**). If capacity is well above the combined frame rate of your cameras, you've got plenty of headroom to add more.
+> Check Capacity and Latency in the top bar or under Detection in Settings. To see if you can add another camera, compare Capacity with the combined frame rate of all your cameras.
 
 ## Image variants
 
-Every release builds three Docker image variants. They all run the exact same PrintGuard engine and dashboard; the only difference is the GPU runtime bundled inside.
+The three Docker images run the same app. Choose one based on the hardware you want to use for detection.
 
 | Tag | Architectures | Extra runtime | When to use it |
 |---|---|---|---|
@@ -54,13 +54,15 @@ flowchart TD
     gpu -- "NVIDIA RTX 30+ with Container Toolkit" --> nvidia["latest-nvidia"]
 ```
 
-If you're using the macOS or Windows desktop app, you don't need to pick a variant: the app already ships with the right runtimes for your OS.
+The macOS and Windows apps include the runtimes for your computer.
 
 ## Detection models
 
-I recommend Standard. New installs start on it. An upgrade keeps your model selection and monitor settings, and one from version 2, which had no selection, moves to Standard. If you're already using Standard, 3.2.0 loads the new weights. To use the settings I tested, choose Standard in **Settings** -> **Detection**, then choose **Use 0.85 and two out of three** in each monitor's **Tune** tab if those settings differ.
+I recommend Standard. It's the default for new installs. [Upgrading](monitoring.md#after-an-upgrade) keeps your monitor settings, so check them before comparing your results with mine.
 
-I replayed 4,691 saved frames from 268 prints on 52 test hubs. A catch needs an alert on a frame showing a verified failure. A good print counts once if it triggered any alert. In **Progress**, both lines start on Legacy. Light changed in 3.1 and Standard in 3.2. I drew Obico 2023 and 2025 as horizontal lines so you can see where Light and Standard overtook each one. **Bars** shows each model separately. **Latency** uses a logarithmic scale to fit them all.
+I replayed 4,691 saved frames from 268 prints on 52 test hubs. I counted a failure as caught if the alert came on a picture that showed the failure. A good print with several alerts counts as one false alarm.
+
+In Settings, open Detection and choose Progress to compare versions. Both lines start at Legacy. Light changed in 3.1 and Standard in 3.2. The horizontal lines show Obico's 2023 and 2025 models. Choose Bars to compare individual models. Latency uses a logarithmic scale.
 
 | Model | ONNX size | Mean per frame | Caught out of 47 failures | Flagged out of 221 good prints |
 |---|---:|---:|---:|---:|
@@ -109,7 +111,7 @@ That same benchmark also works out how many inference workers to run in parallel
 
 ## Execution providers by platform
 
-ONNX Runtime picks the first device offered by its providers that can actually run the model, preferring GPU -> NPU -> CPU. PrintGuard doesn't install NPU drivers for you, so NPUs are used only where the OS provider exposes them.
+ONNX Runtime tries a GPU first, then an NPU and finally the CPU. To use an NPU, install the driver for your device.
 
 | Platform | Provider | Notes |
 |---|---|---|
@@ -120,7 +122,9 @@ ONNX Runtime picks the first device offered by its providers that can actually r
 | Linux `amd64` (`latest-nvidia`) | TensorRT RTX | Requires the NVIDIA Container Toolkit on the host |
 | Linux `arm64` (standard image) | ONNX Runtime CPU | CPU only (Raspberry Pi 4/5 and similar ARM boards) |
 
-If no accelerator works, PrintGuard keeps running on CPU without crashing. On `amd64` images that means OpenVINO's CPU path (even on `latest-nvidia`); elsewhere it's ONNX Runtime's built-in CPU provider. That also covers accelerators that show up but fail to compile or run the model (for example a GPU out of memory or an incompatible driver). When that happens, PrintGuard logs `<device> cannot run the model, so detection is not using it` with the reason, displays a startup warning on the dashboard until restart, and reports the fallback device under **Compute**. Even when ONNX Runtime is pinned, that fallback applies; on **Automatic**, the CPU path still has to beat LiteRT, so **Compute** may show `litert cpu` instead.
+Check Compute to see which device is running the model. If an accelerator can't load or run it, the dashboard shows a warning until restart and the logs give the reason.
+
+ONNX Runtime can still use the CPU, even if you selected it manually. On `amd64` Docker images it uses OpenVINO for this, including on `latest-nvidia`. Elsewhere it uses its built-in CPU provider. On Automatic you may see `litert cpu` if LiteRT was faster.
 
 ## Intel GPU
 
@@ -181,7 +185,7 @@ The image already bundles the CUDA 12 runtime, so the Container Toolkit on the h
 
 ## Reading and pinning the runtime
 
-The **Compute** readout tells you what hardware is actually running inference (shown in the top bar on wide screens 1600px and up, and always under **Settings** -> **Detection** as **Active compute**):
+Look under Detection in Settings for the Compute readout. It also appears in the top bar on screens at least 1600 pixels wide.
 
 | Readout | Meaning |
 |---|---|
@@ -193,7 +197,7 @@ The **Compute** readout tells you what hardware is actually running inference (s
 
 Windows ML and TensorRT devices follow the same `<vendor> <device>` naming style.
 
-Under **Settings** -> **Detection**, **Runtime** lets you choose:
+Choose a Runtime under Detection in Settings.
 
 | Option | Behaviour |
 |---|---|
