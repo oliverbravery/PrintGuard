@@ -1924,7 +1924,9 @@ class Engine:
             PermissionError: If the file is tagged for other printers.
             RuntimeError: If the service cannot print the format, the printer
                 is not idle or is already being sent a file, the file has gone
-                from the store, or the service rejects the file.
+                from the store, the file or printer was removed or the printer
+                was given another connection meanwhile, or the service rejects
+                the file.
         """
         record = self.prints.get(message["id"])
         if not record:
@@ -1941,22 +1943,22 @@ class Engine:
         if printer.id in self._starting:
             raise RuntimeError(f"{printer.name} is already being sent a file, so {record.name} was not sent")
         self._starting.add(printer.id)
+        connection = printer.connection
         try:
             try:
                 data = await self.platform.files.read(record.file_key)
             except FileNotFoundError:
                 raise RuntimeError(f"print {record.id!r} has lost its file") from None
             await self.watchdog.refresh(printer)
-            if self.printers.get(printer.id) is not printer:
-                raise LookupError(f"no printer {printer.id}")
+            if self.printers.get(printer.id) is not printer or printer.connection != connection or self.prints.get(record.id) is not record:
+                raise RuntimeError(f"{printer.name} or {record.name} was changed or removed meanwhile, so nothing was sent")
             status = printer.device_state["status"] if printer.device_state else DeviceStatus.UNKNOWN.value
             if status != DeviceStatus.IDLE.value:
                 raise RuntimeError(f"{printer.name} is {status}, so {record.name} was not sent")
             filename = printer_filename(record.name, record.ext)
-            config = printer.config
             self.bed_photos.before_start(printer, record)
-            await adapter.print_file(self.service_http, config, filename, data)
-            if printer.config is config and self.prints.get(record.id) is record:
+            await adapter.print_file(self.service_http, printer.config, filename, data)
+            if printer.connection == connection and self.prints.get(record.id) is record:
                 printer.track_print(record, filename)
         except asyncio.CancelledError:
             self.emit({"event": "error", "message": f"Sending {record.name} to {printer.name} was interrupted, so check whether it started", "req_id": message.get("req_id")})
