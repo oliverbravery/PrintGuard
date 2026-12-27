@@ -1,37 +1,36 @@
 # Changelog
 
-All notable changes to PrintGuard are documented in this file, by hand, in the pull
-request that ships them. Each version's section is published verbatim as its GitHub
-release notes.
-
-The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
-[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+I use each version's entry here as its GitHub release notes. I follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [3.2.0] - 2026-12-27
 
 ### Added
 
-- You can include a labelled build plate photo in a print review. Take one after removing the print, pick one from the recording or turn on automatic suggestions in Settings, under Storage.
-- The Second opinion plugin checks an alert with a vision language model or a decision model you choose before PrintGuard pauses, cancels or sends a push. A dismissal stops all three and leaves the alert in History. An unsure answer, error or timeout lets the alert go ahead, and fault warnings never wait.
-- You can choose how long each monitor waits for the model, from 10 to 60 seconds.
-- You can ask for a suspected failure type in History, MQTT and pushes without letting the model dismiss anything.
-- Plugins can compare a camera picture with the expected shape of the current layer on supported prints started from the library. You can pair a layer plugin with a verifier in Configure.
-- Settings, Detection now shows how Standard and Light have changed since Legacy. You can compare them with Obico 2023 and 2025 on the same prints, switch between lines and bars, and check each defect type.
+- Second opinion lets you use a vision model to check for false alarms. If it dismisses an alert, your print carries on and you won't get a notification. You can still see the alert in History.
+- You can ask Second opinion to suggest what went wrong without letting it dismiss alerts. You'll see the suspected cause in History, MQTT and notifications that waited for the check.
+- Each monitor can wait 10 to 60 seconds for a check. If the model's unsure or the check fails or times out, PrintGuard goes ahead as usual. Fault warnings never wait.
+- For supported prints started from the library, a plugin can compare the camera picture with the current layer. Choose a layer plugin and a verifier in Configure.
+- You can include a labelled build plate photo in a review. Take one after removing the print, pick one from the recording or turn on automatic suggestions under Storage in Settings.
+- Under Detection in Settings you can compare Standard, Light and Legacy with Obico 2023 and 2025 on the same prints. Switch between lines and bars or look at one defect type at a time.
 
 ### Changed
 
-- I recommend the new Standard and made it the default on new installs. In a replay of 268 prints it caught 26 of 47 failures, up from 18 with the previous Standard. False alarms fell from 25 good prints to 7 out of 221.
-- Standard can now alert when the latest frame and one of the previous two cross the threshold. It checks the whole view before acting. Upgrades from 3.x keep your model choice, threshold and consecutive count. Upgrades from 2.x keep the threshold and count and move to Standard. To match my test, pick Standard and choose "Use 0.85 and two out of three" under Tune.
-- I capped the feedback inbox's storage requests over a rolling month. If it hits a limit, your hub keeps the frames and tries again after midnight UTC.
+- I made Standard the default on new installs. I replayed 268 prints and it caught 26 of 47 failures, up from 18 with the previous version. It flagged 7 of 221 good prints, down from 25.
+- Standard can now alert when the latest frame and one of the previous two reach your threshold. It checks the whole view before acting.
+- Upgrades keep your threshold and consecutive count. If you're on 3.x, you keep your model too. Upgrading from 2.x switches you to Standard. To match my tests, pick Standard and choose "Use 0.85 and two out of three" in Tune.
+- I rewrote the setup guide and plugin instructions. Review now lists the pictures and print details you'll share when you click Send.
+- I limited the number of storage requests the training inbox can make over 32 days. If it reaches the limit, your hub keeps the frames and tries again after midnight UTC.
 
 ### Fixed
 
-- Changing the detection model and runtime in quick succession no longer leaves a different model running from the one Settings shows.
-- Editing a printer's connection starts its defect count again. The dashboard warns you if a camera or printer change turns off a monitor's verifier. A frame being captured or scored when a print changes can't stop the next print.
-- PrintGuard drops pending pauses and cancellations when it sees a new print, including when you reprint the same file and both the layer count and progress go backwards. Turning detection off or choosing Alert only stops retries too. A push still tells you if a command already sent failed.
-- If a printer refuses to cancel and the camera then drops out, PrintGuard still tries the pause you set for that.
-- Two monitors on one printer no longer both pause or cancel the same print.
-- A print isn't sent if you remove its printer, change the connection, delete the file or retag it for a different printer before the upload starts.
+- If you change the detection model and runtime in quick succession, PrintGuard now runs the model shown in Settings.
+- Editing a printer's connection resets its defect count. The dashboard warns you if changing a camera or printer switches off a monitor's verifier.
+- A frame from a previous print can no longer stop the next one, even if the print changes while PrintGuard is capturing or checking the picture.
+- Starting another print clears pending pauses and cancellations. PrintGuard recognises a reprint of the same file when the layer number goes backwards and progress drops or reads zero.
+- Switching off detection or choosing Alert only stops retries. If the printer rejected a command, the notification tells you which one failed.
+- If a printer refuses to cancel and the camera then drops out, PrintGuard still tries to pause the print if you've enabled that option.
+- Once a printer accepts a pause or cancellation, other monitors watching the same print won't send the command again.
+- PrintGuard skips a file upload if you remove the printer, change its connection, delete the file or assign it to another printer before the upload starts.
 
 ### Security
 
@@ -1050,7 +1049,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
   `devices:` entry and it registers itself, ready to name and bind to a monitor, so a Raspberry
   Pi with webcams attached needs nothing else on it. The camera registry's **This machine** tab
   lists them too, and `PRINTGUARD_CAMERAS=off` leaves them to be added by hand.
-  [docs/printers.md](docs/printers.md#cameras-plugged-into-the-hub) has the line to add.
+  [USB camera setup](docs/cameras.md#cameras-plugged-into-the-hub) has the line to add.
 - Pushover as an alert channel, alongside ntfy, Telegram and Discord. Create an application at
   [pushover.net/apps/build](https://pushover.net/apps/build), then paste its API token and your
   user key into the Alerts tab in Settings. Defect snapshots arrive as an attachment. Priority
