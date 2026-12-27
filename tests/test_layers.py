@@ -46,20 +46,26 @@ def picture(url: str) -> Image.Image:
     return Image.open(io.BytesIO(base64.b64decode(url.removeprefix(vision.JPEG_PREFIX))))
 
 
-@pytest.mark.parametrize("reads, ended", [
-    (["printing a", "paused a", "printing a"], 0),
-    (["printing a", "offline", "printing a"], 0),
-    (["preparing", "printing a"], 0),
-    (["printing a", "idle a", "idle b", "printing b"], 1),
-    (["printing a", "printing b"], 1),
-    (["printing a", "offline", "printing b"], 1),
+@pytest.mark.parametrize("reads, prints", [
+    (["printing a", "paused a", "printing a"], 1),
+    (["printing a", "offline", "printing a"], 1),
+    (["preparing", "printing a"], 1),
+    (["printing a", "idle a", "idle b", "printing b"], 2),
+    (["printing a", "idle", "printing", "printing b"], 2),
+    (["printing a", "printing b"], 2),
+    (["printing a", "offline", "printing b"], 2),
+    (["printing a", "preparing a", "printing a"], 2),
+    (["paused", "offline", "preparing", "printing"], 2),
 ])
-def test_a_print_ends_once_when_it_is_over_or_swapped_for_another_job(reads: list[str], ended: int) -> None:
+def test_a_print_is_told_apart_from_the_one_before_it(reads: list[str], prints: int) -> None:
     printer = Printer("p", "Workshop", "klipper", {})
+    runs = []
     for read in reads:
         status, _, job = read.partition(" ")
         printer.observe({"status": status, "job": job or None})
-    assert printer.prints_ended == ended
+        if status not in ("idle", "offline") and printer.print_run not in runs:
+            runs.append(printer.print_run)
+    assert len(runs) == prints
 
 
 @pytest.mark.parametrize("status", ["idle", "error", "offline", "unknown", "printing"])

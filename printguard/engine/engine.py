@@ -51,7 +51,7 @@ from .scheduler import Scheduler, infer_squares
 from .settings import CHECKS, require_broker
 from .sockets import SocketBroker, SocketRefused
 from .tokens import new_token, stored_token
-from .watchdog import GRACE_DEFAULT_S, Watchdog
+from .watchdog import GRACE_DEFAULT_S, Watch, Watchdog
 
 logger = logging.getLogger(__name__)
 
@@ -1049,40 +1049,45 @@ class Engine:
     def _on_pipeline_error(self, message: str) -> None:
         self.emit({"event": "error", "message": message})
 
-    async def _infer_camera(self, camera: Camera, rgb: np.ndarray) -> tuple[dict[str, Any], dict[str, float]]:
+    async def _infer_camera(self, camera: Camera, rgb: np.ndarray) -> tuple[dict[str, Any], dict[str, tuple[Watch, float]]]:
         """Scores a camera's frame, checking the whole view when Standard is about to alert on it.
 
         A check that fails cannot hold back a defect the detector has already found.
 
         Returns:
-            The classify() result, and the highest alert threshold the whole
-            view supports for each monitor that was watching when this began. One
-            that started since is left out, as the frame may predate its print.
+            The classify() result, and for each monitor that was watching when
+            this began what it was watching and the highest alert threshold the
+            whole view supports. One that started since is left out, as the frame
+            may predate its print.
         """
-        watching = [mid for mid in self.monitors if self._watching_through(mid, camera)]
+        watching = {mid: self.watchdog.watch_of(monitor) for mid in self.monitors if (monitor := self._watching_through(mid, camera))}
+
+        def supporting(threshold: float) -> dict[str, tuple[Watch, float]]:
+            return {mid: (watch, threshold) for mid, watch in watching.items()}
+
         frames = vision.squares(rgb) if camera.crop else [rgb]
         if self.settings["model"] != "standard":
-            return await infer_squares(self.platform, frames), dict.fromkeys(watching, 1.0)
+            return await infer_squares(self.platform, frames), supporting(1.0)
         result = await infer_squares(self.platform, frames, screen=not any(self.watchdog.supported(mid) for mid in watching))
-        current = [monitor for mid in watching if (monitor := self._watching_through(mid, camera))]
+        current = [monitor for mid, watch in watching.items() if (monitor := self._watching_through(mid, camera, watch))]
         if not any(self.watchdog.would_respond(monitor, result["defect_score"]) for monitor in current):
-            return result, dict.fromkeys(watching, 0.0)
+            return result, supporting(0.0)
         try:
-            return result, dict.fromkeys(watching, await self.platform.confirm(rgb))
+            return result, supporting(await self.platform.confirm(rgb))
         except Exception as exc:
             self._on_pipeline_error(f"The whole view from '{camera.name}' could not be checked, so its alert goes ahead: {logs.describe(exc)}")
-            return result, dict.fromkeys(watching, 1.0)
+            return result, supporting(1.0)
 
-    async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any], supports: dict[str, float]) -> None:
-        """Scores a frame for every monitor that has watched through its camera since before it was scored.
+    async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any], supports: dict[str, tuple[Watch, float]]) -> None:
+        """Scores a frame for every monitor that has watched the same print through its camera since before it was scored.
 
         Each monitor is read afresh when its turn comes and again after
         anything awaited, since one edited, switched off or removed while an
         earlier monitor's frame was being kept must not be acted on as it was.
         """
         score = result["defect_score"]
-        for monitor_id, supported in supports.items():
-            monitor = self._watching_through(monitor_id, camera)
+        for monitor_id, (watch, supported) in supports.items():
+            monitor = self._watching_through(monitor_id, camera, watch)
             if monitor is None:
                 continue
             ts = time.time()
@@ -1125,10 +1130,12 @@ class Engine:
                 except Exception as exc:
                     self.report_failure(f"keeping a frame of '{monitor['name']}' for review", exc)
 
-    def _watching_through(self, monitor_id: str, camera: Camera) -> dict[str, Any] | None:
-        """The monitor as it stands now, if it is still watching through this camera."""
+    def _watching_through(self, monitor_id: str, camera: Camera, watch: Watch | None = None) -> dict[str, Any] | None:
+        """The monitor as it stands now, if it is still watching through this camera, and still that print when one is given."""
         monitor = self.monitors.get(monitor_id)
-        return monitor if monitor and monitor["camera_id"] == camera.id and monitor_watching(monitor, self.printers) else None
+        if not monitor or monitor["camera_id"] != camera.id or not monitor_watching(monitor, self.printers):
+            return None
+        return monitor if watch in (None, self.watchdog.watch_of(monitor)) else None
 
     async def note_alert(self, monitor_id: str, alert: dict[str, Any], frame: Frame) -> None:
         """Records a fired alert in a monitor's history and keeps the frame that fired it.
@@ -1654,6 +1661,9 @@ class Engine:
     async def _move_camera(self, camera: Camera, source: dict[str, Any]) -> None:
         """Releases a camera's source and attaches it again at a new address.
 
+        Its monitors start over, as they do when given another camera, since
+        what is there now may not be what a verifier was allowed to see.
+
         The re-attach tick leaves the camera alone while it is taken down, so
         it is never opened at the address it is leaving. A restart can be
         taking it down at the same time, which is why what is taking it down
@@ -1661,14 +1671,14 @@ class Engine:
         """
         self._detaching[camera.id] += 1
         try:
-        Its monitors start over, as they do when given another camera, since
-        what is there now may not be what a verifier was allowed to see.
-
             await self._cancel_attach(camera.id)
             await self._detach(camera)
             camera.source = source
         finally:
             self._detaching[camera.id] -= 1
+        for monitor in self.monitors.values():
+            if monitor["camera_id"] == camera.id:
+                self._start_over(monitor)
         self._schedule_attach(camera)
 
     async def _cmd_printer_add(self, message: dict[str, Any]) -> None:
@@ -1676,9 +1686,6 @@ class Engine:
         record = sanitise_printer(printer_id, message.get("printer", {}))
         INTEGRATIONS[record["provider"]].require(record["config"])
         reports.require_storable(record["config"].values())
-        for monitor in self.monitors.values():
-            if monitor["camera_id"] == camera.id:
-                self._start_over(monitor)
         printer = Printer(id=printer_id, name=record["name"], provider=record["provider"], model=record["model"], config=record["config"])
         self.printers.add(printer)
         self._schedule_reconcile(printer)
@@ -2010,6 +2017,8 @@ class Engine:
         monitor = self.monitors.get(message["id"])
         if not monitor:
             raise LookupError(f"no monitor {message['id']}")
+        if any(message.get(key) != monitor[key] for key in ("camera_id", "printer_id")):
+            raise ValueError("This monitor's camera or printer has changed, so choose its alert checks again")
         if "verifier" not in message and "verification" not in monitor:
             raise ValueError("Choose a verifier for this monitor first")
         selection = sanitise_verification({**monitor.get("verification", {}), **message})
@@ -2017,8 +2026,6 @@ class Engine:
             verification.workers(self, selection)
         monitor = self.monitors[monitor["id"]] = monitor.copy()
         verification.clear(monitor)
-        if any(message.get(key) != monitor[key] for key in ("camera_id", "printer_id")):
-            raise ValueError("This monitor's camera or printer has changed, so choose its alert checks again")
         if selection["verifier"]:
             monitor["verification"] = selection
 

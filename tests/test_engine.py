@@ -1012,6 +1012,93 @@ async def test_only_frames_under_the_current_model_rule_and_threshold_can_suppor
         assert await score(0.99)
 
 
+async def test_a_monitor_just_given_a_printer_keeps_the_frames_it_counts_towards_its_first_vote() -> None:
+    platform, seen = FakePlatform(infer_s=0.005), []
+
+    async def two_hits(rgb) -> dict:
+        seen.append(len(seen) in (2, 3))
+        return {"prediction": "failure" if seen[-1] else "success", "defect_score": float(seen[-1])}
+
+    async with running_engine(platform, [15]) as (engine, events):
+        mid, _ = await _linked_monitor(engine, platform, "Paused")
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"printer_id": ""}})
+        platform.infer = two_hits
+        await until(lambda: len(seen) > 5)
+        assert len(_of(events, "alert")) == 1
+
+
+@pytest.mark.parametrize("model", ["standard", "light", "legacy"])
+@pytest.mark.parametrize("change", ["another print", "another printer"])
+async def test_a_frame_still_being_scored_is_not_held_against_what_the_monitor_watches_next(model: str, change: str) -> None:
+    platform = FakePlatform(infer_s=0.005)
+    platform.state["settings"] = {"model": model}
+    scoring, release = asyncio.Event(), asyncio.Event()
+    infer = platform.infer
+
+    async def held(rgb) -> dict:
+        if scoring.is_set():
+            return await infer(rgb)
+        scoring.set()
+        await release.wait()
+        return {"prediction": "failure", "defect_score": 1.0}
+
+    async with running_engine(platform, [20]) as (engine, events):
+        mid, _ = await _linked_monitor(engine, platform, "Printing")
+        await engine.request({"cmd": "printer.add", "printer": {"name": "B", "provider": "octoprint", "config": {"base_url": "http://other", "api_key": "k"}}})
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"on_defect": "cancel", "standard_vote": False, "consecutive": 1}})
+        platform.infer = held
+        await asyncio.wait_for(scoring.wait(), 3)
+        if change == "another print":
+            platform.device_job = "cube.gcode"
+            await engine.watchdog.refresh(engine.printers.values()[0])
+        else:
+            await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"printer_id": engine.printers.values()[1].id}})
+        release.set()
+        await asyncio.sleep(0.3)
+        assert not _of(events, "alert") and not platform.action_started.is_set()
+
+
+@pytest.mark.parametrize("change, then_sent", [("off", []), ("pause instead", ["pause"]), ("another camera", []), ("paused by hand", []), ("monitor.remove", []), ("printer.remove", [])])
+async def test_a_refused_cancel_is_only_tried_again_while_the_monitor_still_asks_for_it(monkeypatch, change: str, then_sent: list[str]) -> None:
+    monkeypatch.setattr(watchdog, "ACT_RETRY_S", 0.2)
+    platform = FakePlatform(infer_s=0.005)
+    platform.reject_actions = True
+    async with running_engine(platform, [30, 30]) as (engine, _):
+        mid, _ = await _linked_monitor(engine, platform, "Printing")
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"on_defect": "cancel", "cooldown_s": 600}})
+        platform.failing = True
+        await asyncio.wait_for(platform.action_started.wait(), 3)
+        platform.failing = False
+        await asyncio.sleep(0.1)
+        platform.reject_actions = False
+        edits = {"off": {"enabled": False}, "pause instead": {"on_defect": "pause"}, "another camera": {"camera_id": engine.cameras.values()[1].id}}
+        if change in edits:
+            await engine.request({"cmd": "monitor.update", "id": mid, "patch": edits[change]})
+        elif change == "paused by hand":
+            platform.device_status = "Paused"
+            await engine.watchdog.refresh(engine.printers.values()[0])
+        else:
+            await engine.request({"cmd": change, "id": mid if change == "monitor.remove" else engine.monitors[mid]["printer_id"]})
+        await until(lambda: mid not in engine.watchdog.responding)
+        sent = [request["json"]["command"] for request in platform.http_requests if request["method"] == "POST" and request["url"].endswith("/api/job")]
+        assert sent == ["cancel", *then_sent]
+
+
+async def test_two_monitors_on_one_printer_stop_its_print_once() -> None:
+    platform = FakePlatform(infer_s=0.005)
+    platform.action_delay_s = 0.2
+    async with running_engine(platform, [20, 20]) as (engine, events):
+        _, _ = await _linked_monitor(engine, platform, "Printing")
+        for mid in engine.monitors:
+            await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"printer_id": engine.printers.values()[0].id, "on_defect": "pause", "cooldown_s": 600}})
+        platform.failing = True
+        await until(lambda: len(engine.watchdog.responding) == 2)
+        platform.failing = False
+        await until(lambda: not engine.watchdog.responding)
+        assert sorted(alert["action"] for alert in _of(events, "alert")) == ["none", "pause"]
+        assert platform.http_calls.count(("POST", "http://op/api/job")) == 1
+
+
 @pytest.mark.parametrize("patch, sent_to", [({"config": {"base_url": "http://new", "api_key": "k"}}, ["http://op"]), ({"name": "Renamed"}, ["http://op"] * watchdog.ACT_ATTEMPTS)])
 async def test_a_failed_cancel_is_never_tried_again_on_the_printer_that_replaced_it(monkeypatch, patch: dict, sent_to: list[str]) -> None:
     monkeypatch.setattr(watchdog, "ACT_RETRY_S", 0.1)
@@ -1041,8 +1128,9 @@ async def test_a_connection_changed_as_an_alert_fires_never_sends_the_new_printe
         await until(lambda: _pushes(platform))
         platform.failing = False
         assert not platform.action_started.is_set()
-        assert [alert["action"] for alert in _of(events, "alert")] == ["failed"]
-        assert any("connection was changed" in error["message"] for error in _of(events, "error"))
+        assert [alert["action"] for alert in _of(events, "alert")] == ["none"]
+        [push] = [request for request in platform.http_requests if request["url"] == "http://ntfy/topic"]
+        assert push["headers"]["Message"].startswith("No cancel sent")
 
 
 @pytest.mark.parametrize("statuses, action", [(["Operational"], "cancel"), (["Operational", "Printing"], "failed")])

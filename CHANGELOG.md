@@ -28,7 +28,9 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 
 - Changing the detection model and runtime in quick succession no longer leaves a different model running from the one Settings shows.
 - Editing a printer's connection starts its defect count again, so a replacement printer isn't stopped for the old one's print.
-- A pause or cancel that has to be retried is never sent to the next print or to a replacement printer.
+- A pause or cancel that has to be retried is never sent to the next print or to a replacement printer. It also stops if you turn detection off or choose Alert only.
+- If a printer refuses to cancel and the camera then drops out, PrintGuard still tries the pause you set for that.
+- Two monitors on one printer no longer both pause or cancel the same print.
 
 ### Security
 

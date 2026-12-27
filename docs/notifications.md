@@ -38,7 +38,7 @@ PrintGuard leaves the printer alone if the print stops, another one starts or yo
 
 The dashboard, history, MQTT and other plugins still see a dismissed alert. On a monitor set to pause or cancel they see it once the check is over. A plugin that sends its own notifications may still buzz your phone. Fault warnings and [camera loss pauses](#faults-and-the-grace-period) never wait for a check.
 
-Each monitor checks one alert at a time per print and starts checks at least 30 seconds apart. Repeated detections during the check share that decision, unless the printer has since finished that print. The next print's alerts get their own check. A dismissal doesn't use up the 30 second push allowance. If an alert-only monitor triggers again within those 30 seconds, the next eligible push goes out unchecked. A monitor set to pause or cancel waits them out whatever its cooldown, so it never acts on an unchecked repeat.
+Each monitor checks one alert at a time per print and starts checks at least 30 seconds apart. Repeated detections during the check share that decision, unless the printer has since finished that print. The next print's alerts get their own check. Moving the slider doesn't affect a check that's already running. A dismissal doesn't use up the 30 second push allowance. If an alert-only monitor triggers again within those 30 seconds, the next eligible push goes out unchecked. A monitor set to pause or cancel waits them out whatever its cooldown, so it never acts on an unchecked repeat.
 
 ## Channels
 
@@ -61,7 +61,7 @@ Home Assistant receives the same defects and snapshots over MQTT (see [API & MCP
 | Recovery | A faulted camera or printer stays healthy again | Sent quietly on channels that support quiet notices (see [Channels](#channels)) |
 | Plugin notice | Sent by a [plugin](plugins.md) with `alert:send` permission | The plugin's title and message, no snapshot, sent quietly like a recovery |
 
-If a monitor is set to **Alert only**, the notification makes that clear so you know the print is still running. When PrintGuard tries to pause or cancel a print, it retries up to three times over 45 seconds before reporting failure. Elegoo printers get up to 135 seconds, because a Centauri Carbon 2 waits until its current move finishes before replying. If the printer refuses a pause because the print is already paused or finished (or refuses a cancel because it's already finished), PrintGuard treats that as done.
+If a monitor is set to **Alert only**, the notification makes that clear so you know the print is still running. When PrintGuard tries to pause or cancel a print, it retries up to three times over 45 seconds before reporting failure. Elegoo printers get up to 135 seconds, because a Centauri Carbon 2 waits until its current move finishes before replying. If the printer refuses a pause because the print is already paused or finished (or refuses a cancel because it's already finished), PrintGuard treats that as done. Turning detection off or choosing a milder action also applies to any tries still to come.
 
 A monitor's [cooldown](monitoring.md#monitor-settings) holds back the whole defect response (including pause/cancel). On top of that, pushes with the exact same outcome are rate-limited to at least 30 seconds apart per monitor regardless of cooldown, though a successful pause will still push immediately after a failed one.
 
