@@ -1,11 +1,13 @@
 # Layer supports
 
-I use this example to tell a verifier when the slicer has marked supports on the current layer. A camera can make thin supports look like loose strands of filament.
+Thin supports can look like spaghetti on camera. This example tells a plugin such as [Second opinion](../../../plugins/second-opinion) when your slicer has marked supports on the current layer.
 
-1. In Settings -> Plugins, install `oliverbravery/PrintGuard/docs/examples/layer-supports` and enable it.
-2. In the monitor's Configure tab, choose a verifier that accepts print previews, then select Layer supports under Layer context plugin.
-3. Start a supported print from the PrintGuard library. The hub needs to match the running job and read the current layer from the printer.
+1. Open Plugins in Settings. Install `oliverbravery/PrintGuard/docs/examples/layer-supports` from GitHub and enable it.
+2. Open your monitor's Configure tab. Under Alert checks, choose a verifier that accepts print previews and set Layer context plugin to Layer supports.
+3. Start a print from the PrintGuard library. PrintGuard needs to match the file to the running print and read the current layer from your printer.
 
-The worker looks for `;TYPE:Support` or `; FEATURE: Support` comments, including support interfaces. It returns the preview, the layer number and a short note. If the slicer leaves out those comments or the raw layer isn't available, the note gives just the layer number.
+The [worker](worker.js) looks for `;TYPE:Support` or `; FEATURE: Support` in that layer's G-code, including support interfaces. If it can't find either, the note gives just the layer number and total layer count.
 
-The example has no network permission. Your verifier can still forward the note and preview to its own service. See [Writing plugins](../../plugin-development.md) for the worker API.
+The verifier gets the note and a preview if available. It can forward both to a service even though Layer supports has no network permission of its own.
+
+See [Writing plugins](../../plugin-development.md) for the worker API.

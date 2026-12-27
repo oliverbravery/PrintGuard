@@ -1,7 +1,7 @@
 # Alert sounds
 
-Sounds a horn, a bell or an alarm the moment a defect is caught, so a print failing in the next room is heard rather than noticed later. Each monitor picks its own sound in its settings, or none.
+Plays a sound in your browser when PrintGuard raises a defect alert. Keep the dashboard open on the device you want to hear it from.
 
-![Choosing a sound in a monitor's settings](shots/settings.png)
+Open the monitor's Configure tab and turn on Sound an alert. Pick a horn, bell or alarm to hear a preview. You can give each printer a different sound.
 
-The sounds ship with the plugin and play in the browser tab, so there is nothing to configure and no account. It only reads the dashboard state to know when an alert fires.
+![Choosing a sound for a monitor](shots/settings.png)

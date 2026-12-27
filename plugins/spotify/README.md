@@ -1,7 +1,13 @@
 # Spotify
 
-Puts the cover of whatever is playing behind the dashboard, with the track and its playback controls in a row under your monitors. Pair it with the Glass theme and the dashboard frosts over the art.
+Shows what's playing on **Spotify** underneath your monitors. With the Glass theme, the album cover becomes your dashboard background.
 
-![The dashboard with a cover behind the glass](shots/dashboard.jpg)
+![Album art behind the monitors and playback controls below them](shots/dashboard.jpg)
 
-You sign in to your own Spotify account through PrintGuard, which holds the tokens for the plugin. It reaches api.spotify.com for the player and i.scdn.co for covers, and nowhere else. Playback control needs Spotify Premium, since the API refuses it on free accounts. It needs PrintGuard 3.0.0 or newer.
+## Set it up
+
+1. Open Spotify under Plugins in Settings and click Create one to register an app with Spotify.
+2. Copy the redirect URI from PrintGuard into your Spotify app.
+3. Paste the app's client ID into PrintGuard and click Connect.
+
+You need Spotify Premium to control playback from the dashboard. The plugin works with PrintGuard 3.0.0 or newer.
