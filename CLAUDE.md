@@ -151,7 +151,9 @@ essentials a change must respect:
   poking internals.
 - **Prose: English, no em dashes.** Never use `—` in docs, changelog entries, commit
   messages, PR descriptions or UI copy. Use a comma, colon, brackets or a spaced hyphen.
-  Concise and factual, no filler or salesmanship.
+  Use [Second opinion](plugins/second-opinion/README.md) as the reference for docs and dashboard copy.
+  Start with what it does for the reader. Use a printing example where it helps. Keep setup steps short,
+  put limits beside the feature and cut repeated reassurance. Use first person for my decisions and experience.
 - **Anything published is written in the first person, as the maintainer.** PR titles and
   descriptions, issue and PR comments, commit messages and release notes all go out under the
   maintainer's account, so never write in the third person, never mention having been asked,

@@ -472,7 +472,7 @@ test("a plugin zip over 12 MB is refused before it is sent", async ({ page }) =>
   await page.evaluate(() => (location.hash = "#/settings/plugins"));
   await page.locator("input[type=file]").setInputFiles({ name: "big.zip", mimeType: "application/zip", buffer: Buffer.alloc(12 * 1024 * 1024 + 1) });
 
-  await expect(page.getByText("big.zip is over 12 MB, the most a plugin can be")).toBeVisible();
+  await expect(page.getByText("big.zip exceeds the 12 MB limit.")).toBeVisible();
   expect(await page.evaluate(() => (window as any).__sent.filter((cmd: any) => cmd.cmd === "plugin.install").length)).toBe(0);
 });
 

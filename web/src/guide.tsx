@@ -26,8 +26,8 @@ export interface GuideSection {
 }
 
 const WATCH_STATES: { led: string; when: string; then: string }[] = [
-  { led: "led-on", when: "Printing, or no printer linked", then: "Watching and scoring every frame" },
-  { led: "led-off", when: "Printer is preparing a print, idle, paused or errored", then: "On standby, saving CPU" },
+  { led: "led-on", when: "Printing, or no printer linked", then: "Checking the camera for failures" },
+  { led: "led-off", when: "Preparing, idle, paused or reporting an error", then: "On standby" },
 ];
 
 function setting(scope: string, toggle: ReactNode) {
@@ -59,20 +59,20 @@ function StandardSwitch() {
 
 const AUTO_UPDATE = setting("settings:updates", <AutoUpdateToggle />);
 
+const OVERVIEW = (
+  <>
+    PrintGuard watches your camera for problems such as spaghetti or a print coming loose from the bed.
+    It runs on your own hardware. You can get a snapshot on your phone or have PrintGuard pause or cancel a failing print.
+  </>
+);
+
 export const INTRO: GuideSection[] = [
   {
     id: "what",
     led: "led-infer",
     title: "What PrintGuard does",
     shot: "alert",
-    body: (
-      <>
-        PrintGuard runs a vision model locally on your own hardware to watch your printer cameras for failures. If a
-        defect stays on screen for long enough, it pauses or cancels the print and sends you a snapshot alert. Your
-        pictures stay on your network unless you set up external alerts or MQTT, allow a plugin to send them, or
-        share them for model training.
-      </>
-    ),
+    body: OVERVIEW,
   },
   {
     id: "sources",
@@ -81,21 +81,20 @@ export const INTRO: GuideSection[] = [
     shot: "cameras",
     body: (
       <>
-        A camera can be any USB webcam plugged into the hub or an RTSP, RTMP, MJPEG or WebRTC (WHEP) stream. Connecting
-        a printer is optional, though linking one lets PrintGuard see when it's actually printing and stop it if a print
-        goes bad.
+        Start with a USB webcam, a camera stream or your printer's own camera. You can use a camera on its own.
+        Link a printer if you want PrintGuard to start watching automatically when a print starts.
       </>
     ),
   },
   {
     id: "monitors",
     led: "led-infer",
-    title: "Monitors bring them together",
+    title: "What a monitor does",
     shot: "tuning",
     body: (
       <>
-        A monitor links one camera (and optionally one printer) and holds its own alert threshold, consecutive frame
-        count and defect action. You can adjust all of these per monitor in the Tune and Configure tabs.
+        A monitor tells PrintGuard which camera to watch and what to do if a print fails.
+        Choose the camera and optional printer in Configure. Set the alert threshold and printer action in Tune.
       </>
     ),
   },
@@ -106,8 +105,8 @@ export const INTRO: GuideSection[] = [
     shot: "standby",
     body: (
       <>
-        A monitor only goes on standby when its linked printer explicitly tells PrintGuard it isn't printing, so idle
-        printers don't waste CPU. If the printer drops off the network mid-print, PrintGuard keeps watching just in case.
+        With Auto-detect on, PrintGuard uses the printer's status to decide when to watch.
+        If the printer loses its network connection mid-print, detection keeps running.
       </>
     ),
     visual: (
@@ -130,8 +129,8 @@ export const INTRO: GuideSection[] = [
     title: "Pick a detection model",
     body: (
       <>
-        I recommend Standard. It caught the most failed prints in my tests and it's the default on new installs.
-        Light is quicker if you're running several cameras or a slower computer. You can switch any time in Settings, Detection.
+        I recommend Standard. It caught the most failed prints in my tests. Try Light if your computer struggles
+        to keep up with your cameras. You can change models under Detection in Settings.
       </>
     ),
     visual: <ModelPicker />,
@@ -142,10 +141,9 @@ export const INTRO: GuideSection[] = [
     title: "Review finished prints",
     body: (
       <>
-        The Standard and Light models were trained on over 9,000 frames sent in by PrintGuard users. I couldn't have
-        built them without that data. After each print, PrintGuard keeps a handful of frames locally in the monitor's
-        Review tab so you can label and send them for future models. Nothing leaves your hub unless you press Send, and
-        uploads are anonymous with a random hub ID and no monitor names, camera URLs or credentials.
+        I use pictures shared by PrintGuard users to train the detection models. After a print you can flag
+        failures and correct false alarms in Review. Click Send to share the selected pictures
+        and the earlier frames shown with them. Training uploads are optional.
       </>
     ),
     visual: <ReviewOptIn />,
@@ -157,8 +155,7 @@ export const INTRO: GuideSection[] = [
     shownWhen: (engine) => engine.installs_updates,
     body: (
       <>
-        New releases bring fixes and better detection, and PrintGuard can install them for you. You can change this any
-        time under Settings, in Updates.
+        You can change how the desktop app handles updates under Updates in Settings.
       </>
     ),
     visual: AUTO_UPDATE,
@@ -170,9 +167,8 @@ export const INTRO: GuideSection[] = [
     shot: "checklist",
     body: (
       <>
-        Add a camera first, then create a monitor to start watching it. Hook up your printer and an alert channel like
-        ntfy or Telegram to get automatic pauses and phone notifications. You can open the full guide any time from the
-        ? button in the top bar.
+        Add a camera and create a monitor to start watching. If your printer has a webcam, add the printer first.
+        Open the guide with the ? button in the top bar.
       </>
     ),
     action: { label: "Register a camera", dialog: "camera" },
@@ -199,9 +195,8 @@ export const WHATS_NEW: Release[] = [
         title: "Standard is now the default",
         body: (
           <>
-            I recommend switching to the new Standard. On the same 268 saved prints, it caught 26 of 47 failures,
-            up from 18 with the previous Standard. It raised false alarms on 7 of 221 good prints, down from 25.
-            If you're already using Standard, you've got the new model.
+            I replayed the same 268 prints with both versions of Standard. The new model caught 26 of 47 failures,
+            up from 18. It flagged 7 of 221 good prints, down from 25. If you already use Standard, you have the new model.
           </>
         ),
         visual: setting("settings:model", <StandardSwitch />),
@@ -212,9 +207,9 @@ export const WHATS_NEW: Release[] = [
         title: "Get a second opinion",
         body: (
           <>
-            You can now ask a vision model to suggest what went wrong or check an alert before the print is paused or your phone goes off.
-            Install Second opinion in Settings, Plugins and choose it in the monitor's Configure tab. It sends pictures
-            to the service you choose. A model can miss a failure, and an alert it dismisses won't stop the print.
+            Second opinion sends pictures to a vision model you choose. It can suggest what went wrong or check
+            for a false alarm. If it dismisses an alert, PrintGuard skips the pause, cancellation and notification.
+            A model can miss a real failure. Choose which checks to use in your monitor's Configure tab.
           </>
         ),
         action: { to: "/settings/plugins", label: "Browse plugins" },
@@ -230,10 +225,8 @@ export const WHATS_NEW: Release[] = [
         title: "Start and stop detection",
         body: (
           <>
-            Each monitor's Control tab can start and stop detection by hand. With a printer linked, Auto-detect starts it
-            when the printer starts printing and stops it when the print ends. A monitor can also pause its printer when
-            the camera has been offline or frozen for longer than the fault grace period, which you can switch on in its
-            Tune tab.
+            Start or stop detection in the monitor's Control tab. With a printer linked, Auto-detect follows
+            the printer's status. To pause a print if the camera disconnects or freezes, open Tune.
           </>
         ),
         action: { label: "Open monitors", to: "/" },
@@ -241,12 +234,11 @@ export const WHATS_NEW: Release[] = [
       {
         id: "updates",
         led: "led-on",
-        title: "Updates install themselves",
+        title: "Automatic desktop updates",
         shownWhen: (engine) => engine.installs_updates,
         body: (
           <>
-            The desktop app can download new releases and install them for you. It's off on hubs set up before this
-            release, so switch it on here and this is the last release you need to download by hand.
+            If you set up PrintGuard before 3.1, automatic installs are off by default. You can turn them on here.
           </>
         ),
         visual: AUTO_UPDATE,
@@ -285,14 +277,7 @@ export const GUIDE: GuideSection[] = [
     id: "what",
     led: "led-infer",
     title: "What PrintGuard does",
-    body: (
-      <>
-        PrintGuard watches your printer cameras with a local vision model, pauses or cancels the print if a failure
-        holds, and sends a snapshot to your phone. There's no cloud account or subscription, and your camera frames stay
-        on your own hardware unless they're going to your alert channels, your MQTT broker or a plugin you've let send
-        them, or you share them after a print to help train future models.
-      </>
-    ),
+    body: OVERVIEW,
   },
   {
     id: "cameras",
@@ -301,9 +286,9 @@ export const GUIDE: GuideSection[] = [
     shot: "cameras",
     body: (
       <>
-        A camera can be a USB webcam plugged into the hub, an RTSP, RTMP, MJPEG or WebRTC (WHEP) stream URL, or even the
-        camera on the phone or laptop you're using right now. Printers that expose a webcam get added automatically. The
-        model only looks inside the crop box you set in the camera editor, so crop it tightly around the build plate.
+        PrintGuard adds webcams it finds on your printers. You can also use a USB webcam, your phone or laptop
+        camera or an RTSP, RTMP, MJPEG or WebRTC (WHEP) stream. Set a crop around your build plate so the model
+        can see the whole print.
       </>
     ),
     action: { label: "Open cameras", to: "/cameras" },
@@ -317,9 +302,8 @@ export const GUIDE: GuideSection[] = [
       <>
         Connect <strong>OctoPrint</strong>, <strong>Klipper (Moonraker)</strong>, <strong>Creality</strong>,{" "}
         <strong>Elegoo</strong>, <strong>FlashForge</strong>, <strong>Prusa (PrusaLink)</strong>, <strong>Bambu Lab</strong> or{" "}
-        <strong>Ultimaker</strong> so PrintGuard can read print status, progress and temperatures, preheat the heaters
-        and pause or cancel a failing print. Linking a printer is optional; without one, a monitor still watches and
-        alerts.{" "}
+        <strong>Ultimaker</strong> to follow a print and pause or cancel it if it fails. Available controls
+        depend on your printer.{" "}
         <a className={link} href={docs("printers.md")} target="_blank" rel="noreferrer">
           Setup guides <NewTab />
         </a>
@@ -334,10 +318,9 @@ export const GUIDE: GuideSection[] = [
     shot: "prints",
     body: (
       <>
-        Drop sliced files onto the library to inspect their toolpath in your browser, rename them and tweak first-layer
-        temperatures before uploading. Each saved file keeps its preview, estimated time and filament usage from your
-        slicer. Tag a file with the printers it was sliced for so it can only start on those machines. When you start a
-        print, the bed camera pops up first so you can make sure the plate is clear.
+        Drop a sliced file here to preview the layers and adjust first layer temperatures before uploading.
+        Tag it with the printers you sliced it for. When you click Print, check the bed camera if available
+        to make sure the plate is clear.
       </>
     ),
     action: { label: "Open the library", to: "/prints" },
@@ -349,9 +332,8 @@ export const GUIDE: GuideSection[] = [
     shot: "alert",
     body: (
       <>
-        A monitor links one camera (and optionally one printer) together with its own thresholds and defect response.
-        PrintGuard shares inference time fairly across every active monitor. Each monitor shows whether it's watching,
-        on standby or has no signal, and switches to defect during an alert.
+        Give each camera a monitor and choose what should happen if a print fails. For two views of the same
+        printer, link both monitors to it. Each can have its own alert threshold.
       </>
     ),
     action: { label: "Add a monitor", dialog: "monitor" },
@@ -363,9 +345,9 @@ export const GUIDE: GuideSection[] = [
     shot: "tuning",
     body: (
       <>
-        <strong>Alert threshold</strong> sets the score a frame needs to count as a defect. Standard normally needs
-        the latest frame and at least one of the previous two to reach it, then checks the whole view. You can choose
-        consecutive detections instead in Tune.
+        Each picture gets a risk score. With Two out of three on, the latest score and at least one of
+        the previous two must reach your threshold. Standard then checks the whole view before raising an alert.
+        To require consecutive detections instead, open Tune.
       </>
     ),
   },
@@ -375,16 +357,15 @@ export const GUIDE: GuideSection[] = [
     title: "Detection models",
     body: (
       <>
-        PrintGuard ships with three models so you can trade accuracy against speed. Settings charts all three against
-        Obico's open models on unseen printers, right next to your host's live speed readout, making it easy to pick the
-        right one for your hardware.{" "}
+        I recommend Standard for most printers. Try Light if you need a higher frame rate. Legacy is my
+        original model. Open Detection to compare my test results with Obico and see how fast your computer runs the model.{" "}
         <a
           className={link}
           href="https://oliverbravery.uk/blog/rebuilding-printguards-brain"
           target="_blank"
           rel="noreferrer"
         >
-          How the new models were trained <NewTab />
+          How I trained the original 3.0 models <NewTab />
         </a>
       </>
     ),
@@ -398,8 +379,8 @@ export const GUIDE: GuideSection[] = [
     body: (
       <>
         Set up <strong>ntfy</strong>, <strong>Pushover</strong>, <strong>Telegram</strong>, <strong>Discord</strong> or{" "}
-        <strong>Desktop notifications</strong> (in the desktop app) and PrintGuard sends a snapshot the moment a defect
-        triggers. Remember to switch push notifications on for each monitor in its Configure tab.
+        the desktop app's own notifications. Turn on Push notifications in your monitor's Configure tab.
+        If you use Verify alerts, the notification waits for the result.
       </>
     ),
     action: { label: "Set up alerts", to: "/settings/alerts" },
@@ -407,25 +388,24 @@ export const GUIDE: GuideSection[] = [
   {
     id: "failsafe",
     led: "led-warn",
-    title: "Built to fail safe",
+    title: "Camera and printer faults",
     shot: "standby",
     body: (
       <>
-        An independent watchdog warns you if a camera disconnects, a feed freezes or a printer stops replying for longer
-        than the grace period (two minutes by default). Monitors only go on standby when a printer confirms it isn't
-        printing, so a lost connection won't quietly stop detection.
+        PrintGuard warns you if a feed freezes or a camera or printer disconnects. The default grace period
+        is two minutes. If your Wi-Fi camera often drops out briefly, adjust the delay under Alerts in Settings.
       </>
     ),
   },
   {
     id: "customise",
     led: "led-on",
-    title: "Make it yours",
+    title: "Layout and colours",
     shot: "customise",
     body: (
       <>
-        Hit the six-dot button above the fleet list to reorder, pin or hide monitors, and switch between Light, Dark, Glass or your own
-        custom colour themes. Both your layout and theme are saved on the hub so every device you open it on matches.
+        Use the six dots above the monitor list to rearrange, pin or hide monitors.
+        Choose a theme or make your own in Settings. Your layout and colours apply on all your devices.
       </>
     ),
     action: { label: "Open settings", to: "/settings/appearance" },
@@ -433,12 +413,11 @@ export const GUIDE: GuideSection[] = [
   {
     id: "integrate",
     led: "led-infer",
-    title: "Automate & integrate",
+    title: "Home Assistant, API and MCP",
     body: (
       <>
-        Control PrintGuard from scripts or AI agents using the <strong>REST API</strong> or <strong>MCP</strong>{" "}
-        server with scoped tokens (read ⊂ control ⊂ manage), or expose every monitor in{" "}
-        <strong>Home Assistant</strong> via MQTT discovery.{" "}
+        Connect your MQTT broker to add each monitor to <strong>Home Assistant</strong>. For scripts or AI agents,
+        create a token with the access you need for the REST API or MCP server.{" "}
         <a className={link} href={docs("api.md")} target="_blank" rel="noreferrer">
           API reference <NewTab />
         </a>
@@ -453,9 +432,9 @@ export const GUIDE: GuideSection[] = [
     shot: "plugins",
     body: (
       <>
-        Extend the dashboard or hub with plugins from the catalogue, a GitHub repo or a zip file. Everything runs in a
-        sandbox and can only touch what you approve. <strong>Picture in picture</strong>, <strong>Alert sounds</strong>,{" "}
-        <strong>Progress reports</strong>, <strong>Second opinion</strong> and <strong>Spotify</strong> are ready to install in the catalogue.{" "}
+        Try Picture in picture to keep a print in view while you work, or Progress reports to get updates on your
+        phone. You can install plugins from the catalogue, GitHub or a zip file. Check the permissions before you
+        enable one.{" "}
         <a className={link} href={docs("plugin-development.md")} target="_blank" rel="noreferrer">
           Writing a plugin <NewTab />
         </a>
@@ -466,13 +445,12 @@ export const GUIDE: GuideSection[] = [
   {
     id: "privacy",
     led: "led-on",
-    title: "Your frames stay yours",
+    title: "Where your pictures go",
     body: (
       <>
-        All inference happens on your own machine, and defect snapshots only go to the alert channels and MQTT broker
-        you configure. PrintGuard keeps a handful of frames locally after each print so you can review them and
-        optionally send them to me to help train future models. Nothing is ever sent unless you click Send, and you can
-        switch the review flow off under Settings, in Storage.
+        Detection runs on your hub. Alerts, MQTT and plugins with camera and network access can send pictures
+        to other services. For example, Second opinion sends frames to the model you choose.
+        I only receive training pictures when you click Send in Review. You can turn reviews off under Storage in Settings.
       </>
     ),
   },
@@ -482,10 +460,9 @@ export const GUIDE: GuideSection[] = [
     title: "Report a bug",
     body: (
       <>
-        Found a problem? Hit the <Bug className="inline h-[1.15em] w-[1.15em] align-[-0.2em]" aria-hidden /> icon in
-        the top bar to send me an anonymous bug report, no GitHub account required. It attaches a diagnostics bundle
-        with all passwords, keys and tokens stripped out, and no camera frames unless you attach them yourself. You can
-        also download the exact same zip to read it first or post it on GitHub yourself.
+        Click the <Bug className="inline h-[1.15em] w-[1.15em] align-[-0.2em]" aria-hidden /> icon to send me
+        a report without a GitHub account. It includes redacted logs and device addresses. You can download
+        the diagnostics first to check them. Camera pictures are only included if you attach them.
       </>
     ),
     action: { label: "Report a bug", dialog: "report" },

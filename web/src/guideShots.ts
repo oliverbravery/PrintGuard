@@ -1,6 +1,6 @@
 export const SHOT_SIZES = {
   alert: [2016, 1608],
-  alerts: [1508, 1796],
+  alerts: [1508, 1722],
   cameras: [512, 420],
   checklist: [1320, 1084],
   customise: [510, 1062],

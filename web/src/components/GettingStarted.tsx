@@ -51,14 +51,14 @@ export function GettingStarted() {
     {
       n: 1,
       title: "Register a camera",
-      why: "Add the camera feed you want PrintGuard to watch.",
+      why: "Choose a webcam or enter a stream URL.",
       done: engine.cameras.length > 0,
       dialog: "camera",
     },
     {
       n: 2,
       title: "Frame the print",
-      why: "Crop the feed tightly around the print bed so the model focuses on the print.",
+      why: "Crop the picture around the build plate.",
       done: engine.cameras.some((c) => c.crop),
       ...(engine.cameras[0] ? { to: `/cameras/${engine.cameras[0].id}` } : { dialog: "camera" as const }),
       optional: true,
@@ -66,7 +66,7 @@ export function GettingStarted() {
     {
       n: 3,
       title: "Connect a printer",
-      why: "Let PrintGuard pause or cancel prints automatically when something fails.",
+      why: "Start watching automatically and pause or cancel failed prints.",
       done: engine.printers.length > 0,
       dialog: "printer",
       optional: true,
@@ -74,7 +74,7 @@ export function GettingStarted() {
     {
       n: 4,
       title: "Set up alerts",
-      why: "Get a snapshot on your phone as soon as a defect is spotted.",
+      why: "Get a snapshot on your phone when a print fails.",
       done: Object.keys(savedChannels(engine)).length > 0,
       to: "/settings/alerts",
       optional: true,
@@ -82,7 +82,7 @@ export function GettingStarted() {
     {
       n: 5,
       title: "Add a monitor",
-      why: "Link a camera and printer together to start watching.",
+      why: "Choose which camera to watch.",
       done: engine.monitors.length > 0,
       dialog: "monitor",
     },
@@ -96,8 +96,7 @@ export function GettingStarted() {
         <div className="border-b border-rule px-4 py-4">
           <h2 className="text-xl font-bold tracking-[-0.02em]">Get PrintGuard watching</h2>
         <p className="mt-1 text-sm text-text-1">
-          Add a camera and create a monitor to get started. Connect a printer and an alert channel too
-          if you want auto-pause and phone notifications.
+          Add a camera, then create a monitor to watch it. If your printer has a webcam, connect the printer first.
         </p>
         <Progress label="Setup progress" value={doneCount} total={steps.length} className="mt-4" />
         </div>

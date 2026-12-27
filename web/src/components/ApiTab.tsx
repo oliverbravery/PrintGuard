@@ -28,7 +28,7 @@ export function ApiTab() {
       <div>
         <span className="label block">API &amp; MCP access</span>
         <span className="text-xs text-text-2 block mt-1">
-          Generate bearer tokens for the REST API and MCP server. Control includes read access, and manage includes everything.
+          Create a token for the REST API or MCP server. Read lets you check status and view pictures. Control adds printer actions. Manage also lets you change settings.
         </span>
       </div>
 

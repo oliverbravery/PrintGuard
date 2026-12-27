@@ -1,32 +1,33 @@
 # Second opinion
 
-I use this plugin to check a possible print failure and see what might have gone wrong. You can ask for a suspected cause without letting a model silence your phone.
+Second opinion lets you use a vision model to check for false alarms or work out what's gone wrong with a print. You can run one locally with [Ollama](https://docs.ollama.com/api/openai-compatibility) or use a service such as [OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) or [OpenRouter](https://openrouter.ai/docs/guides/features/decisions).
+
+## Verify alerts
+
+If **PrintGuard** mistakes your supports for spaghetti, the model can dismiss the alert. Your print carries on and you won't get a notification. You can still see the alert in History.
+
+By default, PrintGuard waits up to 20 seconds for an answer before pausing or cancelling a print or sending a notification. If the model's unsure or the check fails or times out, PrintGuard goes ahead as usual.
+
+## Identify failures
+
+The model can also spot problems such as warping or a print coming loose from the bed. PrintGuard saves the suspected cause in History and publishes it over MQTT.
+
+You can use both options together, but a second model can miss a real failure too. With just Identify failures on, PrintGuard won't wait for the model before pausing or cancelling a print.
 
 ## Set it up
 
-1. Install and enable Second opinion in Settings → Plugins. Save a key on the plugin page if your endpoint needs one.
-2. Open a monitor and go to Configure → Second opinion. Pick a model type from the table below. All monitors using this plugin share one connection.
-3. Check the URL and model, then choose No API key or Send my saved API key. Keys require HTTPS. Changing the model type or URL clears this choice.
-4. In Alert checks, select Second opinion as the verifier. Choose what it does on this monitor. Choose Off to stop sending pictures.
+1. Install and enable Second opinion under Plugins in Settings. Save your API key there if you need one.
+2. Open your monitor's Configure tab and scroll down to Second opinion.
+3. For Ollama or OpenAI, choose Vision language model and enter the Chat Completions URL and model name. Choosing Vision decision model fills these in for OpenRouter.
+4. Choose No API key or Send my saved API key. API keys require HTTPS.
+5. Under Alert checks, set Verifier to Second opinion. Verify alerts is on by default.
 
-| Model type | Example URL | Model |
-|---|---|---|
-| Vision language model, [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) | `http://localhost:11434/v1/chat/completions` for [Ollama](https://docs.ollama.com/api/openai-compatibility), or `https://api.openai.com/v1/chat/completions` | The name of a vision model your server accepts |
-| Vision decision model, [Decisions API](https://openrouter.ai/docs/guides/features/decisions) | `https://openrouter.ai/api/v1/decisions` | [google/gemini-decision-2](https://openrouter.ai/google/gemini-decision-2) or another image model supporting choice questions |
+All monitors share the same connection. To stop checks on one monitor, set its Verifier to Off.
 
-In Docker, `localhost` is the container itself. Use an address the hub can reach.
+## What gets sent
 
-![Choosing a model type and what to check](shots/settings.png)
+Each check sends up to two camera frames and a preview of the current layer if available. A layer context plugin can replace the preview and add a note. Identify failures sends pictures even with notifications off.
 
-## What gets checked
+HTTP sends pictures unencrypted. A cloud provider may store them and charge you per check.
 
-- **Verify alerts** asks the model before PrintGuard pauses, cancels or sends an alert-only push. Only a dismissal stops it. Errors, uncertain replies and timeouts let the alert go ahead. A model can dismiss a real failure, so check your history.
-- **Identify failures** adds a suspected cause and a short description to History, MQTT and any push that waited for the check. You can use this with push off. On its own it runs after a pause or cancellation and never holds one up.
-
-I send one request per check, even with both switches on. A language model replies with a single label. A decision model scores a fixed list of answers. I require at least 85% for a dismissal and 80% for a failure. These scores are estimates. Changing the set of labels can change the answer. PrintGuard supplies a fixed description for each suspected cause. Unknown means it couldn't give you a specific one.
-
-## What leaves the hub
-
-The service receives the triggering picture, a newer picture if available and a preview of the expected print when PrintGuard can match the current layer. A layer plugin's image replaces the preview and its note goes with the pictures. Second opinion doesn't request raw G-code.
-
-HTTP sends pictures unencrypted. Use it only on a network you trust. A cloud provider may charge for each check and keep a copy of the pictures. The hub waits up to 20 seconds for an answer. If a local model takes longer to load, raise **Wait up to** under Alert checks to as much as 60.
+![Second opinion using Ollama with both checks enabled](shots/settings.png)

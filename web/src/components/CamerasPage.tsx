@@ -33,9 +33,9 @@ function CameraEditor({ camera }: { camera: Camera }) {
   );
   const managed = Boolean(owner) || Boolean(camera.declared);
   const removalHint = owner
-    ? "Added automatically by its printer integration. Remove the printer if you want to remove this camera."
+    ? "This camera belongs to a printer. Removing the printer also removes the camera."
     : camera.declared
-      ? "Passed into the container at startup. Remove its devices entry from your Docker config to remove it."
+      ? "To remove this camera, delete its devices entry in Docker Compose and recreate the container."
       : null;
   const detectFpsCeiling = Math.min(UNCAPPED_DETECT_FPS, Math.ceil(camera.max_fps));
   const covered = useCovered();
@@ -77,7 +77,7 @@ function CameraEditor({ camera }: { camera: Camera }) {
               min={0}
               max={2}
               step={0.1}
-              hint="The preview sharpens at display size, so it looks a bit stronger here than what the model actually sees."
+          hint="Sharpening looks stronger in this preview than in the smaller picture the model checks."
               onChange={(v) => updateCamera(camera.id, { sharpness: v })}
             />
             <Slider
@@ -87,7 +87,7 @@ function CameraEditor({ camera }: { camera: Camera }) {
               max={detectFpsCeiling}
               step={0.5}
               format={(v) => `${v} fps`}
-              hint="Lower this to cut CPU load on the hub. Defects will take a little longer to confirm at lower rates."
+          hint="Lower rates use less CPU time but can delay alerts."
               onChange={(v) => updateCamera(camera.id, { detect_fps: v >= detectFpsCeiling ? UNCAPPED_DETECT_FPS : v })}
             />
           </div>
@@ -229,7 +229,7 @@ function AddCamera({ onDeviceAdd }: { onDeviceAdd: (name: string, source: Camera
         return;
       }
       if (!hlsPlayable) {
-        toast("alert", "This browser records VP8, which the dashboard can't play, so this camera is monitored but has no live view. Chrome, Edge and Safari record H.264.");
+        toast("alert", "Detection is running, but this browser records VP8. Try Chrome, Edge or Safari for a live preview.");
       }
       await new Promise((r) => setTimeout(r, 800));
       if (!mounted.current) {
@@ -281,8 +281,7 @@ function AddCamera({ onDeviceAdd }: { onDeviceAdd: (name: string, source: Camera
       {tab === "machine" && (
         <div className="space-y-3">
           <p className="text-sm text-text-1">
-            USB webcams plugged straight into the machine running PrintGuard. They live on the hub itself, so they keep
-            watching even when every browser tab is closed.
+            Choose a USB webcam connected to the computer running PrintGuard. You can close this tab once it's set up.
           </p>
           <DevicePicker
             onAdd={onDeviceAdd}
@@ -299,8 +298,8 @@ function AddCamera({ onDeviceAdd }: { onDeviceAdd: (name: string, source: Camera
           }}
         >
           <p className="text-sm text-text-1">
-            Streams this phone or laptop's camera straight to the hub. It reconnects automatically if the hub restarts
-            and resumes whenever you reopen this page here.
+            Use this device's camera. Leave the tab open while you print. The camera reconnects if the hub restarts
+            or you reopen this page on the same device.
           </p>
           <select className="field" aria-label="Camera" value={deviceId} onChange={(e) => setDeviceId(e.target.value)}>
             <option value="">Select a camera…</option>

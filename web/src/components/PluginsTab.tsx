@@ -531,7 +531,7 @@ export function PluginsTab() {
 
   const installFromRepo = () => {
     const source = parseRepo(repo);
-    if (!source) return toast("error", `${REPO_HINT}, that did not look like either`);
+    if (!source) return toast("error", `Enter a GitHub repository as ${REPO_HINT}.`);
     if (installPlugin(source)) setRepo("");
   };
 
@@ -539,8 +539,8 @@ export function PluginsTab() {
     <div className="space-y-4">
       <div>
         <span className="block text-sm text-text-2">
-          Plugins are third-party code and always install switched off. Verified plugins match PrintGuard's catalogue by
-          hash; check the code before enabling anything else.
+          Plugins start off disabled. Verified plugins match the code in the catalogue. Check the permissions before
+          you enable a plugin and read the code if it's from another source.
         </span>
       </div>
 
@@ -631,7 +631,7 @@ export function PluginsTab() {
             const chosen = event.target.files?.[0];
             event.target.value = "";
             if (!chosen) return;
-            if (chosen.size > MAX_ZIP_BYTES) return toast("error", `${chosen.name} is over 12 MB, the most a plugin can be`);
+            if (chosen.size > MAX_ZIP_BYTES) return toast("error", `${chosen.name} exceeds the 12 MB limit.`);
             try {
               installPlugin({ kind: "file", filename: chosen.name }, await readZip(chosen));
             } catch {

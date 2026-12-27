@@ -103,7 +103,7 @@ export function ReportDialog() {
     <Dialog title="Report a bug" onClose={close}>
       <div className="space-y-3">
         <p className="text-sm text-text-1">
-          Tell me what went wrong and it comes straight to me, anonymously and with no account needed.
+          Tell me what went wrong. You can send a report without an account. Leave an email address if you'd like a reply.
         </p>
         <textarea
           className="field min-h-28"
@@ -152,12 +152,13 @@ export function ReportDialog() {
         <details className="text-xs text-text-2">
           <summary className="cursor-pointer pointer-coarse:min-h-11 pointer-coarse:py-3.5 hover:text-text-1">What's sent with your report</summary>
           <p className="mt-1.5 leading-relaxed">
-            Your description, any files you attach, the URL this dashboard is open at, your browser's user agent and
-            window size, plus a diagnostics bundle containing the PrintGuard version and platform, your camera, printer
-            and monitor config (with all passwords, keys and tokens stripped), the names of your alert channels,
-            performance stats, recent alerts/warnings/errors and recent logs (also scrubbed of credentials). Camera and
-            printer names and addresses are included, though no camera frames are sent unless you attach them yourself.
-            You can download the exact same bundle below to read it first or attach it to a GitHub issue yourself.
+            I get your description, any attachments and the dashboard URL, browser details and window size.
+            Camera pictures are only included if you attach them.
+          </p>
+          <p className="mt-1.5 leading-relaxed">
+            The diagnostics zip includes the PrintGuard version, platform, monitor settings, camera and printer names
+            and addresses, alert channel names, performance figures, recent alerts, warnings, errors and logs.
+            PrintGuard removes passwords, keys and tokens. Download the zip below to check it before sending.
           </p>
         </details>
         {reportResult && !reportResult.ok && (

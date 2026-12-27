@@ -17,8 +17,8 @@ export function AutoUpdateToggle() {
         onChange={(next) => updateSettings(next ? { auto_update: true, update_check: true } : { auto_update: false }, "updates")}
       />
       <span className="block text-sm text-text-2">
-        Downloads each release in the background and asks before restarting PrintGuard to install it. If you don't
-        answer, it installs by itself once no monitor is watching a print.
+        The app downloads updates and asks before restarting. If you don't answer within an hour, it waits
+        until no monitor is watching and no linked print is paused or preparing.
       </span>
     </div>
   );

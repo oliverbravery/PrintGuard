@@ -90,9 +90,8 @@ export function HomeAssistantTab() {
           </div>
           <Toggle label="Use TLS" on={!!mqtt.tls} onChange={(on) => setMqttField("tls", on)} />
           <span className="block text-sm text-text-2">
-            Each monitor shows up as a Home Assistant device via MQTT discovery, with its defect sensor, score, state,
-            latest snapshot, enable switch and printer pause, resume and cancel controls. Keep in mind that anyone with
-            access to your broker can control PrintGuard.
+            Each monitor appears as a device in Home Assistant. You can see the latest alert and control a linked
+            printer. Anyone who can publish commands to your MQTT broker can control PrintGuard.
           </span>
         </div>
       )}
@@ -110,7 +109,7 @@ export function HomeAssistantTab() {
         </span>
       )}
       <span className="block text-sm text-text-2">
-        Broker settings open a live connection, so changes apply once you click Save.
+        Click Save broker settings to reconnect with these details.
       </span>
     </div>
   );

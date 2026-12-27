@@ -1,7 +1,9 @@
 # Picture in picture
 
-Puts a pop-out button on every monitor that floats its camera above your other windows, using the browser's own picture in picture. The feed keeps playing while you work in another app, and closing the floating window puts it back on the dashboard.
+Lets you keep an eye on a print while you work in another window.
 
-![The pop-out button on a monitor](shots/monitor.png)
+Click the overlapping squares beside the camera feed. The video opens in a small window that stays on top. Close it to return the video to the dashboard.
 
-It reads the dashboard to know which cameras exist and views their streams, and nothing else. Works wherever the browser offers picture in picture, so Firefox on Android sits this one out.
+![The picture in picture button beside the camera feed](shots/monitor.png)
+
+This uses your browser's picture in picture controls. It won't work in Firefox on Android.
