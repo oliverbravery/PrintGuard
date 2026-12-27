@@ -97,10 +97,13 @@ def test_a_late_or_different_job_cannot_claim_an_old_start(monkeypatch) -> None:
     assert printer.active_print is None
 
 
-def test_restarting_the_same_filename_does_not_reuse_the_previous_layer_index() -> None:
+@pytest.mark.parametrize("progress", [0, 45])
+def test_a_layer_reset_cannot_reuse_the_previous_layer_index(progress: int) -> None:
     _, printer, _ = started()
-    printer.observe(printing(2))
-    printer.observe(printing(1))
+    printer.observe({**printing(2), "progress": 40})
+    run = printer.print_run
+    printer.observe({**printing(1), "progress": progress})
+    assert (printer.print_run == run) == (progress == 45)
     assert printer.active_print is None
 
 

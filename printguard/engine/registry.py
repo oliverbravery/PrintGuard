@@ -223,6 +223,7 @@ class Printer:
     _runs: int = 0
     _last_job: str | None = None
     _last_layer: int = 0
+    _layer_progress: float = 0.0
     _expected_job: str | None = None
     _pending_until: float | None = None
 
@@ -267,7 +268,7 @@ class Printer:
         """What tells the print it is on from the next one, and from one on the printer an edit replaces it with.
 
         It changes when a print starts, ends, goes back to preparing or an
-        earlier layer, or is swapped for another job.
+        earlier layer with progress reset, or is swapped for another job.
         """
         return self.connection, self._runs
 
@@ -287,7 +288,10 @@ class Printer:
         """
         layer = state.get("layer") or 0
         restarted = state["status"] == "preparing" and self.reported_status in ("printing", "paused")
-        restarted |= 0 < layer < self._last_layer
+        progress = state.get("progress", 0.0)
+        # A slicer can restart the layer count for each object on the plate.
+        layer_reset = 0 < layer < self._last_layer
+        restarted |= layer_reset and (progress == 0 or progress < self._layer_progress)
         changed = state != self.device_state
         self.device_state = state
         over = state["status"] in ENDED_STATUSES
@@ -296,7 +300,8 @@ class Printer:
         if restarted or swapped or (self.online and over != (self.reported_status in ENDED_STATUSES)):
             self._runs += 1
             self._last_layer = 0
-        self._last_layer = layer or self._last_layer
+        if layer:
+            self._last_layer, self._layer_progress = layer, progress
         self._last_job = job
         if self.online:
             self.reported_status = state["status"]
@@ -304,7 +309,7 @@ class Printer:
             pending = self._pending_until
             if pending is not None and time.monotonic() >= pending:
                 self.clear_print()
-            elif pending is None and restarted:
+            elif pending is None and (restarted or layer_reset):
                 self.clear_print()
             elif state["status"] in ("printing", "preparing", "paused") and state.get("job") == self._expected_job:
                 self._pending_until = None

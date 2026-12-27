@@ -53,7 +53,7 @@ def klipper_stats(platform):
         if "/printer/objects/query" in url:
             if not stats:
                 raise OSError("offline")
-            return 200, {"result": {"status": {"print_stats": stats}}}
+            return 200, {"result": {"status": {"print_stats": stats, "virtual_sdcard": {"progress": platform.device_progress / 100}}}}
         if url.endswith("/server/files/upload"):
             stats.update(state="printing", filename="cube.gcode", info={"current_layer": 1, "total_layer": 2})
             return 201, {"print_started": True}
@@ -374,9 +374,13 @@ async def test_a_held_cancel_reads_the_printer_first_in_case_it_moved_on_since_t
 
 
 @pytest.mark.parametrize("offline", [False, True])
-async def test_a_held_cancel_cannot_stop_a_reprint_of_the_same_file(platform, klipper_stats, offline):
+@pytest.mark.parametrize("before, after, restarted", [(40, 2, True), (0, 0, True), (40, 40, False), (40, 42, False)])
+async def test_a_held_cancel_tells_a_reprint_from_the_next_object_on_the_plate(platform, klipper_stats, offline, before, after, restarted):
     started, release = held(platform, "confirmed")
-    klipper_stats.update(state="printing", filename="cube.gcode", info={"current_layer": 12})
+    platform.device_progress = before
+    cancel = "http://kl/printer/print/cancel"
+    platform.responses[cancel] = (200, {"result": "ok"})
+    klipper_stats.update(state="printing", filename="cube.gcode", print_duration=60, info={"current_layer": 12})
     async with running_engine(platform, [20]) as (engine, _):
         await engine.request({"cmd": "printer.add", "printer": {"name": "P", "provider": "klipper", "config": {"base_url": "http://kl"}}})
         printer = engine.printers.values()[0]
@@ -388,10 +392,11 @@ async def test_a_held_cancel_cannot_stop_a_reprint_of_the_same_file(platform, kl
         if offline:
             klipper_stats.clear()
             await engine.watchdog.refresh(printer)
-        klipper_stats.update(state="printing", filename="cube.gcode", info={"current_layer": 1})
+        platform.device_progress = after
+        klipper_stats.update(state="printing", filename="cube.gcode", print_duration=65, info={"current_layer": 1})
         release.set()
         await until(lambda: mid not in engine.watchdog.responding)
-        assert ("POST", "http://kl/printer/print/cancel") not in platform.http_calls
+        assert platform.http_calls.count(("POST", cancel)) == (0 if restarted else 1)
 
 
 @pytest.mark.parametrize("stood_down", ["paused by hand", "switched off"])

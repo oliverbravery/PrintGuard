@@ -211,7 +211,7 @@ Start the job from **Prints**. The printer must confirm the matching job within 
 - Bambu Lab reports the current layer over MQTT. PrintGuard uses the first sliced plate in the uploaded `.3mf`.
 - Klipper and Elegoo on Moonraker need the slicer to send [SET_PRINT_STATS_INFO](https://www.klipper3d.org/G-Codes.html#set_print_stats_info). Set `TOTAL_LAYER` at the start of the print and `CURRENT_LAYER` at each layer change, starting at 1.
 
-I use the layer markers in the file and skip the reference if the printer's layer number is missing or its reported total disagrees with the file. Print progress alone can't tell you which layer is printing.
+I use the layer markers in the file and skip the reference if the printer's layer number is missing or its reported total disagrees with the file. If the layer count goes backwards, I stop using the reference for the rest of that print. Print progress alone can't tell you which layer is printing.
 
 Both the uploaded file and the unpacked toolpath must fit in 32 MiB. Binary `.bgcode` is unsupported. The hub indexes up to 20,000 layers in eight seconds. The drawing covers up to a million straight extrusion moves and is unavailable from the first extruding arc onwards. A separate permission lets a plugin read the current layer's G-code if it fits in 128 KiB, including any slicer comments and, on the last layer, the file's end code.
 
