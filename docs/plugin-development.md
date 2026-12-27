@@ -690,7 +690,7 @@ plugin.gate((request, ctx) => request.path.startsWith("/api/") || Boolean(ctx.st
 | `tick_s` | 5 to 86400 s (evaluated on a 5 s clock, so 7 rounds up to 10) |
 | Effects per call | 32 (extras dropped) |
 | `plugin.js` execution | 4 s timeout (enforced in Chromium; an infinite loop in Safari/WebKit freezes the tab) |
-| Worker execution | 96 MB RAM, 400M wasmtime fuel, 5 s queue timeout |
+| Worker execution | 96 MB RAM, 400M wasmtime fuel, 5 s queue timeout (an alert check waits for as long as its monitor allows) |
 | Worker output | 512 KB combined (store + effects + route body, or just the result of a private check) |
 | Alert check | 10 to 60 s in total as the user chooses, 20 by default. Covers any wait for one of the two slots, preparation and a single HTTP request |
 | Check images | JPEG data URLs, 512 pixels on the longest side and 80 KiB per JPEG before base64 |

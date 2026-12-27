@@ -107,11 +107,14 @@ test("a verifier chosen as another tab moves the monitor is only asked for on th
   ]);
 });
 
-test("a chosen verifier that has gone is not said to be checking anything", async ({ page }) => {
-  const verification = { verifier: "retired", context_plugin: "", verify: true, identify: false, timeout_s: 20 };
-  await dashboard(page, { engine: engine({ plugins, monitors: [monitor({ verification, on_defect: "pause", printer_id: "p1" })] }) }, "/monitors/m1");
+test("a verifier or layer plugin that has gone is not said to be checking anything", async ({ page }) => {
+  const choice = { verifier: "second-opinion", context_plugin: "retired", verify: true, identify: false, timeout_s: 20 };
+  const state = (verification: object) => engine({ plugins, monitors: [monitor({ verification, on_defect: "pause", printer_id: "p1" })] });
+  await dashboard(page, { engine: state(choice) }, "/monitors/m1");
   await page.getByRole("tab", { name: "Configure" }).click();
-  await expect(page.getByText(/isn't available, so alerts go ahead without a check/)).toBeVisible();
+  await expect(page.getByText("The layer context plugin isn't available, so alerts go ahead without a check.")).toBeVisible();
+  await emit(page, { event: "state", ...state({ ...choice, verifier: "retired", context_plugin: "" }) });
+  await expect(page.getByText("The verifier isn't available, so alerts go ahead without a check.")).toBeVisible();
 });
 
 test("a suspected cause appears with the snapshot and in its lightbox", async ({ page }) => {
