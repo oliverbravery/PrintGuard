@@ -65,7 +65,7 @@ The catalogue only shows plugins for your platform. If a plugin needs a newer ve
 
 I review the code in the default catalogue. Verified means the plugin's manifest and code match the exact version I reviewed. If you use a different `catalogue_url`, PrintGuard checks against that catalogue instead.
 
-Anything else appears as third party. Read the code before you enable it. Both run in the same sandbox.
+Other plugins appear as third party. Read the code before you enable one. PrintGuard runs all plugins in the same sandbox.
 
 A matching zip also counts as verified. PrintGuard loads its README, icon and screenshots from the commit listed in the catalogue.
 
@@ -89,9 +89,23 @@ Check which URLs the plugin can contact, where it signs you in and which other p
 
 Installing [Second opinion](../plugins/second-opinion#set-it-up) doesn't send any pictures. Set up the model, then open a monitor's Configure tab and choose Second opinion under Alert checks.
 
+### Connecting a model
+
+| Service | What to enter in Second opinion |
+|---|---|
+| Ollama on the same computer as the desktop app | Choose Vision language model, enter `http://localhost:11434/v1/chat/completions` and use the name of the vision model you installed |
+| OpenAI | Choose Vision language model, enter `https://api.openai.com/v1/chat/completions` and the name of a model that accepts images |
+| OpenRouter | Choose Vision decision model. This fills in `https://openrouter.ai/api/v1/decisions` and `google/gemini-decision-2` |
+
+If you run PrintGuard in Docker, `localhost` points to the container. Use an address the container can reach. Choose whether to send your saved API key again if you change the URL or model type. Keys require HTTPS.
+
+### What the model decides
+
 Verify alerts is on when you select a verifier. A model can dismiss a real failure, so only use it if you're happy for it to stop a pause, cancellation or notification. You can turn on Identify failures on its own to get a suspected cause in History and MQTT.
 
-The model gets up to two camera frames and a preview of the current layer when available. Identify failures can send these even with notifications off. Set Verifier to Off to stop checks on that monitor.
+A language model replies with a single label. A decision model scores a list of possible answers. For Second opinion I set the minimum score at 85% to dismiss an alert and 80% to confirm a failure. A lower score counts as unsure.
+
+Second opinion sends the picture that triggered the alert, a newer frame if available and a preview of the current layer if PrintGuard has one. It doesn't send the G-code file. Identify failures can send these even with notifications off. Set Verifier to Off to stop checks on that monitor.
 
 If your verifier accepts print previews, you can also choose a layer context plugin. The [Layer supports example](examples/layer-supports) tells the model when the slicer marked supports. The verifier can forward the note and image even if the layer plugin has no network permission.
 

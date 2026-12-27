@@ -59,7 +59,7 @@ Install the desktop app on the computer you want to leave running. It stays in t
 
 </div>
 
-Turn on Start at login in the tray menu to start PrintGuard automatically. The app asks before restarting to install an update. If you don't answer within an hour, it waits until no monitor is watching a print or keeping one paused.
+Turn on Start at login in the tray menu to start PrintGuard automatically. The app asks before restarting to install an update. If you don't answer within an hour, it waits for monitoring to finish, including any paused prints or printers preparing a job.
 
 > [!NOTE]
 > The macOS app is signed and notarised. Windows SmartScreen may warn you about an unsigned build. There's also a portable `PrintGuard-windows-x64.zip` on the [releases page](https://github.com/oliverbravery/PrintGuard/releases/latest). On Linux, use [Docker](#docker-for-an-always-on-server-or-nas).

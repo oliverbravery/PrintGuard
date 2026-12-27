@@ -6,23 +6,23 @@
 
 </div>
 
-PrintGuard is designed as a modular monolith. One Python engine makes every decision, a hub server hosts it, and the React dashboard, REST API, MCP server and Home Assistant MQTT bridge are thin transports that just send it commands. Everything the engine needs from hardware, the network or disk sits behind a single `Platform` contract so the test suite can simulate the whole engine in memory against a fake. The only exceptions are printer/notifier adapters that wrap a vendor client library (listed under [The platform contract](#the-platform-contract)).
+The Python engine decides when a print is failing and what to do about it. The hub runs the engine and connects it to cameras, printers and storage. The dashboard displays the state and sends commands. Tests use an in-memory implementation of [`Platform`](#the-platform-contract) to run the engine without a printer.
 
-- [The shape of it](#the-shape-of-it)
+- [How the hub works](#how-the-hub-works)
 - [The platform contract](#the-platform-contract)
 - [The protocol](#the-protocol)
 - [Resources and monitors](#resources-and-monitors)
 - [Scheduling inference](#scheduling-inference)
 - [The defect pipeline](#the-defect-pipeline)
 - [Failing safely](#failing-safely)
-- [The programmatic surface](#the-programmatic-surface)
+- [REST, MCP and MQTT](#rest-mcp-and-mqtt)
 - [Plugins](#plugins)
 - [Updates and bug reports](#updates-and-bug-reports)
 - [Logging](#logging)
 - [Configuration](#configuration)
 - [Repository layout](#repository-layout)
 
-## The shape of it
+## How the hub works
 
 ```mermaid
 flowchart LR
@@ -307,21 +307,59 @@ Standard and Light end with a temperature-scaled sigmoid so their output is dire
 
 `_on_result` fans out each inference to the monitors on that camera that have watched the same print since before the scheduler asked for the frame, so a frame from before a print started never counts against it. It records into in-memory [`engine/history.py`](../printguard/engine/history.py) (1,440 one-minute rollup buckets = 24 hours of watching, plus the latest 50 alerts). Alert snapshots persist on disk via [Print reviews](#print-reviews).
 
-Standard screens each view with MobileNetV4 unless a monitor on that camera had a hit in the last two observations. A skipped view scores zero. The main TinyViT scores the remaining views and the highest score wins. The watchdog keeps two flags per monitor. It needs a full three observations, with the latest and one previous score at or above the threshold. A second TinyViT checks the whole transformed frame, resized directly to 224 × 224. A score below 0.75, or below the monitor's threshold if that's lower, vetoes an alert without consuming the cooldown or losing earlier evidence. If that check errors, the alert goes ahead and the error is reported. Monitors on one camera share inference, including the final check. The startup benchmark times the main detector. Live latency includes all stages.
+### How Standard checks a frame
+
+1. MobileNetV4 checks each view unless a monitor on that camera had a hit in the last two readings. Skipped views score zero.
+2. TinyViT scores the remaining views. The highest score counts. Monitors on the same camera share this work.
+3. For Two out of three, the watchdog keeps two flags per monitor. It needs three readings, including a hit on the latest and at least one of the previous two.
+4. Before an alert, a second TinyViT checks the entire adjusted frame at 224 × 224. This check is shared too. It must reach 0.75 or the monitor's threshold if lower.
+
+A low final score leaves earlier readings intact and doesn't start a cooldown. If the check itself errors, PrintGuard reports the error and lets the alert through. The startup benchmark times the main detector. Live latency covers all stages.
 
 Saved consecutive counts keep the streak rule, as do Light and Legacy. Standard checks the whole view under either rule, and only for a frame that would otherwise set off a response, so not during a cooldown. Changing the rule, threshold, model, camera view, linked printer or that printer's connection clears the history used for alerts. Single-image classification runs only the main detector.
 
-The dashboard sends `monitor.verification` with `id`, the `camera_id` and `printer_id` on screen, and whichever of `verifier`, `context_plugin` (empty strings turn them off), `verify`, `identify` and `timeout_s` (10 to 60, 20 by default) it's changing. It's refused if the monitor has another camera or printer by then, so a choice made as another tab moves the monitor can't share the new camera. Neither ordinary monitor patches nor plugin commands can select a worker. Removing or replacing the selected plugin from another source, or changing the monitor's camera, that camera's address, its printer or its connection settings, clears the selection. A camera or printer change that clears a selection raises a warning naming the monitor. The last verdict is transient. An optional suspected cause and its fixed description stay with the saved alert frame.
+### Selecting a verifier
 
-The watchdog keeps a monitor's cooldown, check and response in a `Watch`, which belongs to one print. `Printer.print_run` tells prints apart. It changes with the printer's connection and whenever a print starts, ends, goes back to preparing, reports an earlier layer with lower or zero progress, or is swapped for another job. Some files count layers from one again for each object on the plate, so an earlier layer alone doesn't reset a print with steady or increasing positive progress. When it does, or the monitor gets another camera or printer, a new `Watch` takes the old one's place so the next print starts afresh. A frame counts only towards the `Watch` it was captured for.
+The dashboard sends `monitor.verification` with the monitor `id`, the `camera_id` and `printer_id` on screen and the fields being changed.
 
-With `verify` on, a monitor that pauses or cancels waits for its [verifier](notifications.md#checking-an-alert) inside `_respond`, before the printer is touched or the alert is emitted. It stays in `responding`, so it fires no second alert and its review stays open. The wait ends with its `Watch`. The printer is read again before a held action goes out, and nothing is sent if the monitor has stood down since, even if it's watching again. A camera loss pause still goes ahead meanwhile and takes the place of the held action. The cooldown lasts at least `NOTIFY_COOLDOWN_S` from when the check began.
+| Field | Meaning |
+|---|---|
+| `verifier`, `context_plugin` | Plugin IDs. An empty string clears the selection |
+| `verify`, `identify` | Whether to check for false alarms or suggest a failure type |
+| `timeout_s` | Time allowed for a check, 10 to 60 seconds. The default is 20 |
 
-Alert-only pushes and identification without `verify` run in a separate task, started before the frame is stored, that releases the response slot without waiting for the check. Of those, only alert-only pushes wait. A diagnosis can arrive before or after the snapshot is stored and is linked by monitor and alert timestamp. Up to two checks run concurrently. `timeout_s` covers the wait for a slot, the preparation and the HTTP request, which has no separate limit here. A check that starts after its print has ended gets the alert's picture without the printer's progress, layer data or a newer frame. `Watchdog.close` gives an alert still waiting on a check `CLOSE_PUSH_S` to go ahead unchecked. The optional context worker receives [layer data](printers.md#layer-previews-for-plugins) from a confirmed library job. The selected verifier gets its own permitted data and a bounded note or picture. `PluginRuntime.check` returns a private result with no store writes or effects. An HTTP descriptor uses the same network policy as `plugin.http`, returning the answer only to that verifier. See the [worker contract](plugin-development.md#checking-defect-alerts).
+The engine rejects the command if the monitor's camera or printer has changed. This stops an old tab from sharing pictures from a newly linked camera. Ordinary monitor updates and plugin commands can't select workers.
 
-Triggering an alert starts `cooldown_s` (cleared when that print ends, preserved across pauses). Push notifications enforce a 30 s floor per monitor/outcome. Printer actions retry 3 times (`1 s` apart within `ACT_DEADLINE_S`) and only ever go to the `print_run` that set them off, treating already-paused/finished states appropriately. Each try checks that the monitor still asks for the action. `Printer.commanding` makes monitors on one printer take turns, and `Watch.called_off` stops one that was waiting once the print is stopped. A failed stop can be tried again after `ACT_FAILED_COOLDOWN_S` whatever the cooldown, and one the printer took without stopping after the longer of the two. Streaks clear on standby, camera swap, disconnect or stall. All notifiers fire in parallel with a 30 s timeout each.
+Removing a plugin or replacing it from another source clears the selection. Changing the camera, its address, the printer or its connection details also clears the selection and raises a warning naming the monitor.
 
-Disk writes always run *after* print protection: inference and watchdog alerts happen first, and state/storage errors emit `error` events without ever interrupting a pause or alert.
+The last verdict lives in memory. The suspected failure type and its description stay with the saved alert frame.
+
+### Keeping a response with its print
+
+Each monitor has a `Watch` that holds the cooldown, check and response for one print. The watchdog replaces it when `Printer.print_run` changes or the monitor switches to a different camera or printer. A frame only counts towards the `Watch` it was captured for.
+
+`Printer.print_run` changes when the printer connection changes or a print starts, ends, goes back to preparing or gives way to another job. An earlier layer also counts as a restart if progress drops or reads zero. Some slicers restart the layer count for each object on the plate while progress keeps going.
+
+With `verify` on, `_respond` asks the [verifier](notifications.md#checking-an-alert) before attempting a pause or cancellation and before emitting the alert. The monitor stays in `responding` so its review stays open and it can't raise another alert. The cooldown lasts at least `NOTIFY_COOLDOWN_S` from the start of the check.
+
+The wait ends with the `Watch`. PrintGuard checks the printer again before acting. If the monitor stopped watching in the meantime, the action is dropped even if detection has restarted. A camera loss pause can still take its place.
+
+For alert-only notifications and identification without verification, the engine starts a separate task before saving the picture. This frees the response slot. An alert-only notification waits for the result. A printer action never waits for identification alone. A diagnosis can arrive before or after the picture is saved, so the engine matches it by monitor and alert timestamp.
+
+The hub runs up to two checks at once. `timeout_s` includes queuing, preparation and the HTTP request. If the print has already ended when the check starts, the verifier only gets the original picture. On shutdown, `Watchdog.close` gives a pending alert `CLOSE_PUSH_S` to go ahead unchecked.
+
+The context worker gets [layer data](printers.md#layer-previews-for-plugins) from a confirmed library job. The verifier receives a bounded note or picture alongside the data its own permissions allow. `PluginRuntime.check` returns a private result without store writes or effects. HTTP requests follow the `plugin.http` network policy. Only the verifier gets the response. See the [worker contract](plugin-development.md#checking-defect-alerts).
+
+### Cooldowns and retries
+
+An alert starts `cooldown_s`. Pausing keeps the cooldown and ending the print clears it. Notifications with the same outcome are at least 30 seconds apart per monitor. All channels run in parallel with a 30 second timeout each.
+
+- Printer actions get up to three attempts, a second apart, within `ACT_DEADLINE_S`. Each attempt checks the original `print_run` and the current monitor settings.
+- `Printer.commanding` serialises commands to one printer. `Watch.called_off` cancels a waiting action once the print stops.
+- After a failed stop, the monitor can try again after `ACT_FAILED_COOLDOWN_S`. If the printer accepted the command but kept printing, the longer of that delay and the monitor cooldown applies.
+- Standby, switching cameras, disconnects and stalls clear the detection streak.
+
+PrintGuard attempts the printer action and sends the alert before writing to disk. Storage failures emit `error` events.
 
 ### Print reviews
 
@@ -337,9 +375,13 @@ Disk writes always run *after* print protection: inference and watchdog alerts h
 | `added` | Up to 60 | Manually added from the print recording |
 | `bed` | One | Optional, unscored photo from the camera or recording |
 
-[`engine/bed_photos.py`](../printguard/engine/bed_photos.py) uses camera demand independently of inference and allows the same 25 seconds for a fresh frame as opening a camera. With `bed_photos` enabled and reviews on, a pending JPEG stays in memory for up to 30 minutes awaiting a matching print. The engine can also capture a confirmed finish if no start photo was kept. See [Build plate photos](feedback.md#build-plate-photos).
+[`engine/bed_photos.py`](../printguard/engine/bed_photos.py) can wake the camera without starting detection. It waits up to `CAMERA_OPEN_WAIT_S` (25 seconds) for a fresh frame and drops it if the printer has moved on.
 
-`review.bed` takes a finished review ID and captures a fresh photo, uses a recording `index` or discards the candidate with `remove: true`. The `review` reply exposes it under `bed`, outside the normal frame list. If the last photo is removed or expires and no print frames remain, the review goes from `ready` to `dismissed`. Only `review.send` with an explicit `bed` containing the current photo's `id` and `state` queues it. It shares the same limits and retries. The Worker accepts a single JPEG with `kind: bed`, `capture_stage` and `bed_state`. The pull script writes these rows into `bed.jsonl` separately from the defect dataset.
+With reviews and `bed_photos` on, a JPEG taken before printing stays in memory for up to 30 minutes waiting for the matching print. If there's no start photo, the engine can take one when the printer reports a successful finish. See [Build plate photos](feedback.md#build-plate-photos).
+
+`review.bed` takes a finished review ID. It captures a fresh photo, uses a recording `index` or discards the photo with `remove: true`. The `review` reply includes it under `bed`, outside the normal frame list. If removing the photo or letting it expire leaves no frames, the review changes from `ready` to `dismissed`.
+
+To queue the photo, `review.send` needs a `bed` object with the current photo's `id` and `state`. The usual upload limits and retries apply. The Worker accepts a single JPEG with `kind: bed`, `capture_stage` and `bed_state`. The pull script writes these rows to `bed.jsonl` separately from the defect dataset.
 
 `sample` holds frames over the threshold in memory as JPEGs, at most two with the Standard vote or `consecutive - 1` otherwise. When `on_score` says a frame fired, the held frames are kept as `streak` and the alert frame's id is reserved before anything is awaited, since `keep_alert` runs in the already scheduled response. A held frame that falls out of the window, or whose streak breaks first, competes as a `spike`. A streak that has fired holds nothing more, so an alert-only monitor re-alerting on a lasting defect keeps only the alert frames. A spaced frame that turns out to be in a streak stays `spaced` and gains the `alert` link, and the frame that fires is never also kept as spaced.
 
@@ -448,7 +490,7 @@ Engine and scheduler constants ([`engine/engine.py`](../printguard/engine/engine
 | `STALE_RETRY_S` | 0.1 s | Retry delay after no new frame or inference error |
 | `ERROR_THROTTLE_S` | 30 s | Per-camera inference error throttle |
 
-## The programmatic surface
+## REST, MCP and MQTT
 
 REST, MCP and the MQTT bridge all stay thin so they can't diverge from the dashboard:
 
@@ -494,7 +536,12 @@ Plugin store writes use key-level diffs (`{"written": {...}, "removed": [...]}`)
 
 [`engine/updates.py`](../printguard/engine/updates.py) checks GitHub releases on boot and every 24 hours (retrying after 15 minutes on failure) while `settings.update_check` is on. Only the lightweight `update` summary (`current`, `latest`, `available`, `download`, `checked_at`, `releases_url`, `ready`) rides in `state`; full release notes fetch on demand via `update.releases` (with `files_url` to resolve relative links).
 
-The desktop app installs its own updates through `platform.updater`, which wraps [Velopack](https://velopack.io) in [`server/desktop.py`](../printguard/server/desktop.py) and reads the `releases.osx.json` or `releases.win.json` feed attached to each GitHub release. While `settings.auto_update` is on (the default for a hub with no saved state), each check downloads a newer release, as a delta when the last one is installed, unless it is `settings.skipped_version`. The downloaded version appears as `update.ready`, which the dashboard offers once per version. While `auto_update` stays on, the engine ticker installs it once `UPDATE_INSTALL_GRACE_S` (1 hour) has passed and no monitor is `watching` or has its printer paused or preparing, and `update.install` installs straight away, downloading first if it has to. Velopack never installs a download at launch by itself, so a skipped release stays skipped. Installing hands the release to Velopack, shuts the app down the same way a termination signal does, and Velopack swaps the bundle and opens it again. `PRINTGUARD_UPDATE_FEED` points the updater at a local feed instead, which is how CI updates an installed app to a version it packed itself.
+The desktop app uses [Velopack](https://velopack.io) through `platform.updater` in [server/desktop.py](../printguard/server/desktop.py). It reads `releases.osx.json` or `releases.win.json` from GitHub. CI sets `PRINTGUARD_UPDATE_FEED` to a local feed to test upgrades.
+
+1. With `settings.auto_update` on (the default on new installs), the app downloads a newer release unless it matches `settings.skipped_version`. It downloads a delta when the previous version is installed.
+2. The dashboard offers `update.ready` once per version. `update.install` starts installation immediately and downloads the update first if necessary.
+3. If automatic installation stays on, the engine waits one hour (`UPDATE_INSTALL_GRACE_S`). It waits longer while a monitor is watching or its linked printer is paused or preparing.
+4. The app hands the release to Velopack and follows its normal shutdown path. Velopack swaps the bundle and restarts the app. It doesn't apply a pending update at launch, so skipped releases stay skipped.
 
 `settings.whats_new_seen` is the last version whose highlights the dashboard has shown. A hub with no saved state starts at its own version, so only a hub that was updated sees them. On its first snapshot, after the introduction, the dashboard opens a What's new dialog with every release in `WHATS_NEW` ([`web/src/guide.tsx`](../web/src/guide.tsx)) newer than that and not newer than the running version, then sets it to the running version. It takes priority over the update offer.
 

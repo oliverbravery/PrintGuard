@@ -6,9 +6,9 @@
 
 </div>
 
-PrintGuard exposes its engine to scripts, AI agents and Home Assistant. Every surface sends the exact same commands as the dashboard, so none of them can drift out of sync with the UI.
+Use the REST API for scripts, MCP for an AI client or MQTT to connect Home Assistant. They use the same PrintGuard engine as the dashboard.
 
-- [Surfaces](#surfaces)
+- [Connection details](#connection-details)
 - [Health and version](#health-and-version)
 - [Authentication and scopes](#authentication-and-scopes)
 - [REST API](#rest-api)
@@ -17,7 +17,7 @@ PrintGuard exposes its engine to scripts, AI agents and Home Assistant. Every su
 - [The resource model](#the-resource-model)
 - [Reading detection state](#reading-detection-state)
 
-## Surfaces
+## Connection details
 
 ```mermaid
 flowchart LR
@@ -56,17 +56,17 @@ It returns `200 OK` as soon as the engine has started. Camera, printer and alert
 
 ## Authentication and scopes
 
-Because PrintGuard has no built-in user login, put a proxy or VPN in front of it first (see [Deployment](deployment.md)). On top of that, the API and MCP server use scoped bearer tokens so you can limit what a script or AI agent is allowed to touch.
+Create a token for each script or MCP client so you can limit its access or revoke it later. The dashboard doesn't require a token. [Protect the hub](deployment.md) before allowing remote access.
 
-Scopes are cumulative:
+Each scope includes the one above it.
 
 | Scope | What it allows |
 |---|---|
 | `read` | Read monitor, printer and camera status, grab live frames, view risk history and alert snapshots, read recent events, inspect the print library and classify an uploaded image |
-| `control` | Everything in `read`, plus pause, resume, cancel, preheating heaters and starting prints from the library |
-| `manage` | Everything in `control`, plus adding, editing and deleting cameras, printers, monitors and print files, changing settings, running connection/alert tests and discovering cameras |
+| `control` | Pause, resume or cancel a print, start or stop detection, set temperatures and start prints from the library |
+| `manage` | Add, edit or delete cameras, printers, monitors and files. Change settings, test connections and discover cameras |
 
-Create tokens under **Settings -> API and MCP**. Give it a name, pick a scope and click **Generate**. The token (prefixed with `pg_`) is shown only once:
+Open API and MCP in Settings. Name the token, choose a scope and click Generate. Copy the token before closing the dialog. PrintGuard only shows it once. Send it in the `Authorization` header.
 
 ```http
 Authorization: Bearer pg_Zr8...agent
@@ -86,9 +86,16 @@ Authorization: Bearer pg_Zr8...agent
 
 ## REST API
 
-Base path: `/api/v1`. Everything uses JSON except live camera frames and alert snapshots (`image/jpeg`), print file downloads, and raw binary bodies uploaded to `/classify` or `/prints`. The OpenAPI schema lives at `/api/v1/openapi.json` (there are no hosted Swagger/ReDoc UI pages so the hub doesn't pull assets from external CDNs).
+Use `/api/v1` as the base path. You can download the OpenAPI schema from `/api/v1/openapi.json`. Requests and replies use JSON except for camera frames and snapshots (`image/jpeg`), print downloads and binary uploads to `/classify` or `/prints`.
 
-Creating or deleting a camera, printer or monitor returns the updated list (as do deleting a print file and `/cameras/refresh-printers`). Every other mutation returns the single modified resource (for `/prints/{id}/start`, that's the printer). The two test endpoints return the engine's `printer_test` or `notify_test` event directly (`event` and `req_id` included).
+What you get back depends on the operation.
+
+| Operation | Response |
+|---|---|
+| Create or delete a camera, printer or monitor, delete a print or refresh printer cameras | Updated list |
+| Start a print | Printer |
+| Test a printer or alert channel | `printer_test` or `notify_test` event, including `event` and `req_id` |
+| Other changes | Updated resource |
 
 | Status | Meaning |
 |---|---|
@@ -225,7 +232,11 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 ## MCP server
 
-Endpoint: `https://<host>/mcp/` (Streamable HTTP, using the same bearer token; `/mcp` without a trailing slash works identically). Tools map 1:1 to REST operations by `operation_id`, sharing the same payloads, responses and error messages. Clients only see tools permitted by their token's scope (or `read` tools if no tokens exist yet). Once any token is created, missing/invalid tokens get `401` before a session opens. Request bodies cap at 42 MB (enough for a base64-encoded 32 MB image), returning `413` above that; at most 2 large (>64 KB) bodies read concurrently with 8 queued and `503` past that.
+Connect to `https://<host>/mcp/` using Streamable HTTP and the same bearer token as the REST API. The trailing slash is optional. Each tool uses the corresponding REST `operation_id` and shares its inputs, outputs and errors.
+
+Your token determines which tools you see. Before you create a token, only `read` tools are available. Once a token exists, a missing or invalid token returns `401` before a session opens.
+
+The body limit is 42 MB, enough for a 32 MB image encoded as base64. Larger requests return `413`. The hub reads two bodies over 64 KB at once and queues up to eight more. Further requests return `503`.
 
 Arguments containing `NaN` or `Infinity` return a tool error, as do any REST errors (forwarding the status code and reason).
 
@@ -262,14 +273,14 @@ npx @modelcontextprotocol/inspector
 
 ## Home Assistant
 
-PrintGuard publishes each monitor to your MQTT broker as a Home Assistant device using standard [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#device-discovery), so you only need Home Assistant's built-in MQTT integration and no custom HACS component.
+Use Home Assistant's built-in MQTT integration. Each monitor appears as a device through [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#device-discovery).
 
-1. Open **Settings -> Home Assistant**.
+1. Open Home Assistant in Settings.
 2. Switch on **Publish to an MQTT broker** and enter your broker's host.
 3. Add username, password and **Use TLS** if your broker requires them.
-4. Click **Save broker settings** (if you change the host or port, re-enter the password). Your monitors show up under Home Assistant's MQTT integration straight away.
+4. Click Save broker settings. If you change the host or port, enter the password again.
 
-Leave the port blank to default to `1883` (or `8883` with TLS). Ports must be whole numbers from 1 to 65535, and enabling MQTT without a host is rejected. TLS verifies the broker's certificate against the host's system trust store, so self-signed certificates are rejected.
+The default port is `1883` or `8883` with TLS. Enter a host and leave the port blank to use the default. A custom port must be a whole number from 1 to 65535. With TLS the hub must trust the broker's certificate.
 
 | Entity | Type | When it appears |
 |---|---|---|
@@ -284,9 +295,11 @@ Leave the port blank to default to `1883` (or `8883` with TLS). Ports must be wh
 | Pause, Resume, Cancel | Buttons | When a printer is linked |
 | Nozzle, Bed | Temperature sensors (°C) | Once reported by the printer |
 
-Control works both ways, so Home Assistant automations can toggle monitors or pause prints. Defects and printer status changes publish immediately, while score, progress and temperatures publish in increments of 5 so they don't spam Home Assistant's recorder database. Entities automatically go unavailable if PrintGuard stops, the bridge is turned off or the broker disconnects. Up to 8 inbound commands execute in parallel (preserving per-monitor order so one slow printer never blocks another).
+You can use Home Assistant automations to switch detection on or off or pause a print. PrintGuard handles up to eight commands at once and preserves the order for each monitor.
 
-The default base topic is `printguard` and the discovery prefix is `homeassistant`; both can be customised in Settings (topics containing `+` or `#` are rejected once with an error). If you connect two PrintGuard hubs to the same broker, give each its own base topic so stopping one doesn't mark the other's entities unavailable.
+Alerts and printer status changes publish immediately. Scores, progress and temperatures update in steps of five to limit writes to Home Assistant's recorder. Devices become unavailable when PrintGuard stops or disconnects from the broker.
+
+If two hubs share a broker, give each a different base topic. Otherwise stopping one can mark the other's devices unavailable. The defaults are `printguard` for the base topic and `homeassistant` for discovery. You can change both in Settings. Leave out `+` and `#`.
 
 Deleting a monitor removes its Home Assistant device and clears its retained topics (if the broker was offline at the time, cleanup runs on reconnect as long as PrintGuard hasn't restarted in between). Unlinking a printer removes its printer entities the same way.
 
@@ -299,7 +312,7 @@ Retained topics published by PrintGuard at QoS 1 (`<base>` = base topic, `<prefi
 | `<base>/monitor/<monitor id>/state` | JSON read by entities: `enabled`, `detection`, `watching`, `defect` (`on`/`off`), `state`, `score`, plus `printer_status`, `progress`, `job`, `nozzle_temp`, `bed_temp` when a printer is linked |
 | `<base>/monitor/<monitor id>/snapshot` | Latest defect alert JPEG |
 
-With **Identify failures** on, I also publish a non-retained message to `<base>/monitor/<monitor id>/diagnosis` at QoS 1. Its JSON contains the original alert's Unix timestamp `ts`, `failure_type` and a short `reason`. It can arrive after a pause or cancellation. History snapshots carry the same type and description under `diagnosis`.
+With Identify failures on, PrintGuard publishes a separate message to `<base>/monitor/<monitor id>/diagnosis` at QoS 1 without retaining it. Use `ts` to match it to the original alert. The message can arrive after a pause or cancellation. History includes the same `failure_type` and `reason` under `diagnosis`.
 
 Command topics subscribed at QoS 1 (never published to by PrintGuard):
 
@@ -319,11 +332,13 @@ Via REST, MQTT lives under `mqtt` in `PATCH /settings` (`enabled`, `host`, `port
 
 ## The resource model
 
-Cameras and printers are independent resources managed in their own collections. Monitors link one camera (`camera_id`) and optionally one printer (`printer_id`), holding thresholds and defect actions. Deleting a camera or printer clears its reference on any monitor using it. Printer-owned cameras disappear with their printer; deployment-declared USB cameras stay offline until you remove their `devices:` entry and delete them.
+A monitor refers to one camera (`camera_id`) and an optional printer (`printer_id`). Deleting either clears that reference. Deleting a printer also removes its webcams. For a USB camera declared in Docker, remove the `devices:` entry before deleting the camera.
 
-Print files are the third resource, carrying `printer_ids` tags (deleting a printer leaves its ID on tagged files so they don't unexpectedly become untagged and eligible for other printers), `meta` (`slicer`, `time_s`, `filament_g`, `filament_mm`, `printer_model`, first-layer `nozzle` and `bed`, all nullable) and `thumbnail` (MIME type or `null`).
+Each print has `printer_ids` tags, a `thumbnail` MIME type or `null` and nullable `meta` fields (`slicer`, `time_s`, `filament_g`, `filament_mm`, `printer_model`, `nozzle` and `bed`). Removing a printer leaves its ID on tagged files so the files stay restricted.
 
-Monitors with [alert checks](notifications.md#checking-an-alert) expose the selected plugin IDs under `verification` (`verifier`, `context_plugin`) alongside the `verify` and `identify` switches and `timeout_s`, the seconds allowed for an answer. The optional `last_verification` is `confirmed`, `dismissed`, `unsure`, `timeout` or `unavailable`. You can only select workers in the dashboard. A dismissed alert is still sent over MQTT and WebSocket, with `action` as `none`.
+Select [alert checks](notifications.md#checking-an-alert) in the dashboard. The monitor's `verification` object contains `verifier` and `context_plugin` IDs, the `verify` and `identify` switches and `timeout_s` in seconds.
+
+The optional `last_verification` value is `confirmed`, `dismissed`, `unsure`, `timeout` or `unavailable`. Dismissed alerts still appear on MQTT and the WebSocket with `action` set to `none`.
 
 Stored secrets are omitted from dashboard, REST and MCP snapshots.
 
@@ -418,7 +433,7 @@ Monitor object (`GET /monitors` and `GET /monitors/{id}`):
 
 ### Prediction against defect score
 
-The 0 to 1 defect score is the [detection model's](hardware.md#detection-models) probability that a frame shows a failing print (0.5 is the boundary). You'll see it in:
+The [model](hardware.md#detection-models) scores each picture from 0 to 1. A higher score means the picture looks more like a failure. You can read the score in these places.
 
 - WebSocket `result` events (`{"event": "result", "monitor_id", "camera_id", "score", "prediction", "ms", "ts"}`, where `prediction` uses that monitor's `threshold`, throttled to 5 Hz per monitor)
 - `monitor.result` in `/monitors` and full `state` snapshots

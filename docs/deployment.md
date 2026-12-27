@@ -89,9 +89,9 @@ This is what I use for my own private hub. Nothing touches the public internet a
 
 ## Option 2: Cloudflare Tunnel and Access
 
-Gives you a public HTTPS URL with zero open firewall ports, while putting every HTTP request, WebSocket and video segment behind Cloudflare Access.
+A tunnel lets you open the dashboard over HTTPS without forwarding a port on your router. Cloudflare Access checks who can connect.
 
-1. In [Cloudflare Zero Trust](https://one.dash.cloudflare.com), go to **Networks -> Tunnels**, create a tunnel, copy its token and add `cloudflared` to your `docker-compose.yaml`:
+1. In [Cloudflare Zero Trust](https://one.dash.cloudflare.com), open Tunnels under Networks. Create a tunnel and copy its token. Add `cloudflared` to your `docker-compose.yaml`.
 
    ```yaml
      cloudflared:
@@ -101,7 +101,7 @@ Gives you a public HTTPS URL with zero open firewall ports, while putting every 
    ```
 
 2. Map a public hostname (such as `hub.example.com`) to `http://printguard:8000`, and add `PRINTGUARD_ORIGINS: "https://hub.example.com"` to your `printguard` service's environment (see [Host and origin checking](#host-and-origin-checking)).
-3. Under **Access -> Applications**, create a self-hosted application for that hostname with a policy allowing only your trusted email addresses.
+3. In Applications under Access, create a self-hosted application for that hostname with a policy allowing only your trusted email addresses.
 4. If the host sits on a shared or untrusted LAN, bind port `8000` to localhost (`"127.0.0.1:8000:8000"`) so traffic can only enter through the tunnel.
 
 ## Option 3: oauth2-proxy on your own domain
@@ -311,6 +311,6 @@ I don't give PrintGuard access to the Docker socket because that would give it c
 
 On a new install, the desktop app downloads updates in the background. It asks before restarting. You can install the update or skip that release.
 
-If you don't answer within an hour, the app waits until no monitor is watching a print or keeping one paused. A camera without a linked printer keeps watching until you stop detection.
+If you don't answer within an hour, the app waits until no monitor is watching and no linked print is paused or preparing. A camera without a linked printer keeps watching until you stop detection.
 
 Turn off Install updates automatically under Updates in Settings to install updates by hand. If you're running from source or the disk image, the app offers the download instead.
