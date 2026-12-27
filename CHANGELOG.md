@@ -26,7 +26,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 ### Fixed
 
 - Changing the detection model and runtime in quick succession no longer leaves a different model running from the one Settings shows.
-- Editing a printer's connection starts its defect count again and stops retrying a pause or cancel, so a replacement printer isn't stopped for the old one's print.
+- Editing a printer's connection starts its defect count again, so a replacement printer isn't stopped for the old one's print.
+- A pause or cancel that has to be retried is never sent to the next print or to a replacement printer.
 
 ### Security
 

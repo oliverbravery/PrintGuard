@@ -26,7 +26,7 @@ from .platform import Frame
 
 if TYPE_CHECKING:
     from .engine import Engine
-    from .registry import Camera, Printer
+    from .registry import Camera, Printer, PrintRun
 
 logger = logging.getLogger(__name__)
 
@@ -80,12 +80,12 @@ class _Check:
     Attributes:
         alert: The alert, which takes the diagnosis when there is one.
         pending: Whether its push waits for the verdict.
-        prints_ended: The printer's count when it fired, since only alerts from the same print share a verdict.
+        print_run: The print it fired on, since only alerts from the same one share a verdict.
     """
 
     alert: dict[str, Any]
     pending: bool
-    prints_ended: int
+    print_run: PrintRun | None
 
 
 class Watchdog:
@@ -216,7 +216,7 @@ class Watchdog:
         adapter = INTEGRATIONS.get(printer.provider)
         if not adapter or self._engine.printers.get(printer.id) is not printer:
             return False
-        asked = (printer.provider, printer.config)
+        asked = printer.connection
         turn = next(self._reads)
         failure: Exception | None = None
         try:
@@ -229,7 +229,7 @@ class Watchdog:
             snapshot = DeviceState(DeviceStatus.OFFLINE).public()
         if (
             self._engine.printers.get(printer.id) is not printer
-            or (printer.provider, printer.config) != asked
+            or printer.connection != asked
             or turn < self._answered.get(printer.id, 0)
         ):
             return False
@@ -606,7 +606,7 @@ class Watchdog:
         A response still in flight is the only one a monitor has, so a defect
         frame that arrives before the printer has answered sends no second
         command. The response is scheduled before this returns and runs once
-        the caller next waits on anything.
+        the caller next waits on anything, for the print the printer is on now.
 
         Args:
             monitor: The monitor record the score belongs to.
@@ -631,10 +631,11 @@ class Watchdog:
             return streak, False
         self._cooldown_until[mid] = time.monotonic() + monitor["cooldown_s"]
         self.responding.add(mid)
-        self._schedule(f"the defect response for '{monitor['name']}'", self._respond(monitor, frame, score, ts))
+        printer = self._engine.printers.get(monitor["printer_id"])
+        self._schedule(f"the defect response for '{monitor['name']}'", self._respond(monitor, frame, score, ts, printer.print_run if printer else None))
         return streak, True
 
-    async def _respond(self, monitor: dict[str, Any], frame: Frame, score: float, ts: float) -> None:
+    async def _respond(self, monitor: dict[str, Any], frame: Frame, score: float, ts: float, print_run: PrintRun | None) -> None:
         """Acts on the printer, announces the alert, notifies and then records it.
 
         The notification goes out before anything is written to disk, so a
@@ -659,11 +660,9 @@ class Watchdog:
         the monitor's own cooldown.
         """
         mid = monitor["id"]
-        printer = self._engine.printers.get(monitor["printer_id"])
-        prints_ended = printer.prints_ended if printer else 0
         try:
             original = monitor
-            action = await self._act(monitor, monitor["on_defect"])
+            action = await self._act(monitor, monitor["on_defect"], print_run)
             monitor = self._engine.monitors.get(mid)
             if monitor is None:
                 return
@@ -676,7 +675,7 @@ class Watchdog:
             picture = await self._engine.platform.encode_jpeg(frame.rgb)
             if picture is None:
                 self._engine.emit({"event": "warning", "monitor_id": mid, "message": f"The alert for '{monitor['name']}' went without a picture, since its frame could not be encoded", "recovered": False})
-            await self._notify(monitor, alert, score, picture, frame if original is monitor else None, prints_ended)
+            await self._notify(monitor, alert, score, picture, frame if original is monitor else None, print_run)
             try:
                 await self._engine.note_alert(mid, alert, frame)
             finally:
@@ -710,10 +709,11 @@ class Watchdog:
         if not ((offline or stalled) and monitor["pause_on_camera_loss"] and printer) or monitor["id"] in self.responding:
             return
         self.responding.add(monitor["id"])
+        print_run = printer.print_run
 
         async def pause() -> None:
             try:
-                action = await self._act(monitor, "pause")
+                action = await self._act(monitor, "pause", print_run)
                 if action == "failed" and monitor["notify"]:
                     await self._engine.send_alerts("PrintGuard warning", f"AUTOMATIC PAUSE FAILED for '{monitor['name']}' after losing its camera, check the printer", None)
                 if action != "pause":
@@ -763,7 +763,7 @@ class Watchdog:
             self._engine.sync_cameras()
             self._announce(monitor, f"Camera '{camera.name}' is back, so you can resume '{printer.name}' when you're ready", recovered=True)
 
-    async def _act(self, monitor: dict[str, Any], wanted: str) -> str:
+    async def _act(self, monitor: dict[str, Any], wanted: str, print_run: PrintRun | None) -> str:
         """Sends an action to a monitor's printer, trying again when it is not taken.
 
         A printer that did not take the command is read again before the next
@@ -771,51 +771,55 @@ class Watchdog:
         nothing left to stop, so the action counts as taken. The tries share
         one deadline, ACT_DEADLINE_S on top of what the adapter says a slow
         action can take, so a printer that never answers cannot hold the alert
-        back for as long as its client is willing to wait. An edit to its
-        connection ends the tries, since the command was for the print there.
+        back for as long as its client is willing to wait. Only the print that
+        set this off is acted on, so an edit to the printer's connection fails
+        the action and the next print is never sent it.
 
         Args:
             monitor: The monitor whose printer is acted on.
             wanted: ``pause``, ``cancel`` or ``none``.
+            print_run: The print to act on, or None without a printer.
 
         Returns:
             The action taken, ``none`` when there is none to take or no
             printer to take it, or ``failed``.
         """
         printer = self._engine.printers.get(monitor.get("printer_id") or "")
-        adapter = INTEGRATIONS.get(printer.provider) if printer else None
-        if wanted == "none" or not adapter or printer is None:
+        if wanted == "none" or printer is None or print_run is None:
+            return "none"
+        connection, prints_ended = print_run
+        provider, config = connection
+        adapter = INTEGRATIONS.get(provider)
+        if not adapter:
             return "none"
         action = DeviceAction.PAUSE if wanted == "pause" else DeviceAction.CANCEL
         stopped = _stopped_statuses(wanted)
-        asked = (printer.provider, printer.config)
-
-        def edited() -> bool:
-            return (printer.provider, printer.config) != asked
-
         deadline = ACT_DEADLINE_S + adapter.slow_action_s
         last_error: Exception = TimeoutError(f"the printer did not answer within {deadline:.0f} s")
         try:
             async with asyncio.timeout(deadline):
                 for _ in range(ACT_ATTEMPTS):
+                    if printer.connection != connection:
+                        last_error = RuntimeError("the printer's connection was changed first")
+                        break
+                    if printer.prints_ended != prints_ended:
+                        return wanted
                     try:
-                        await adapter.send(self._engine.service_http, asked[1], action)
+                        await adapter.send(self._engine.service_http, config, action)
                         return wanted
                     except Exception as exc:
                         last_error = exc
                     await self.refresh(printer)
-                    if not edited() and printer.online and printer.device_state["status"] in stopped:
+                    if printer.connection == connection and printer.online and printer.device_state["status"] in stopped:
                         return wanted
                     await asyncio.sleep(ACT_RETRY_S)
-                    if edited():
-                        break
         except TimeoutError:
             pass
         logger.debug("printer action traceback for '%s'", monitor["name"], exc_info=last_error)
         self._engine.emit({"event": "error", "message": f"{monitor['name']}: automatic {wanted} failed: {logs.describe(last_error)}"})
         return "failed"
 
-    async def _notify(self, monitor: dict[str, Any], alert: dict[str, Any], score: float, image: bytes | None, frame: Frame | None, prints_ended: int) -> None:
+    async def _notify(self, monitor: dict[str, Any], alert: dict[str, Any], score: float, image: bytes | None, frame: Frame | None, print_run: PrintRun | None) -> None:
         """Only an alert-only push can wait for a decision. Printer actions always go straight through."""
         mid, action = monitor["id"], alert["action"]
         now = time.monotonic()
@@ -824,13 +828,13 @@ class Watchdog:
         if selection and frame and image:
             wait = push and action == monitor["on_defect"] == "none"
             running = self._checking.get(mid)
-            shared = running is not None and running.prints_ended == prints_ended
+            shared = running is not None and running.print_run == print_run
             if wait and shared and running.pending:
                 return
             requested = selection["identify"] or (wait and selection["verify"])
             due = now - self._last_checked.get(mid, float("-inf")) >= NOTIFY_COOLDOWN_S
             if requested and due and not shared:
-                check = self._checking[mid] = _Check(alert, wait, prints_ended)
+                check = self._checking[mid] = _Check(alert, wait, print_run)
                 self._schedule(f"checking an alert for '{monitor['name']}'", self._verify(monitor, check, score, frame, image))
                 if wait:
                     return

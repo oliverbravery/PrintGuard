@@ -32,8 +32,8 @@ IDLE_POLL_S = 0.25
 STALE_RETRY_S = 0.1
 ERROR_THROTTLE_S = 30.0
 
-Evaluate = Callable[[Camera, np.ndarray], Awaitable[tuple[dict[str, Any], float]]]
-ResultSink = Callable[[Camera, Frame, dict[str, Any], float], Awaitable[None]]
+Evaluate = Callable[[Camera, np.ndarray], Awaitable[tuple[dict[str, Any], dict[str, float]]]]
+ResultSink = Callable[[Camera, Frame, dict[str, Any], dict[str, float]], Awaitable[None]]
 ErrorSink = Callable[[str], None]
 
 

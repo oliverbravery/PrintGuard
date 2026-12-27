@@ -1049,36 +1049,39 @@ class Engine:
     def _on_pipeline_error(self, message: str) -> None:
         self.emit({"event": "error", "message": message})
 
-    async def _infer_camera(self, camera: Camera, rgb: np.ndarray) -> tuple[dict[str, Any], float]:
+    async def _infer_camera(self, camera: Camera, rgb: np.ndarray) -> tuple[dict[str, Any], dict[str, float]]:
         """Scores a camera's frame, checking the whole view when Standard is about to alert on it.
 
         A check that fails cannot hold back a defect the detector has already found.
 
         Returns:
-            The classify() result and the highest alert threshold the whole view supports.
+            The classify() result, and the highest alert threshold the whole
+            view supports for each monitor that was watching when this began. One
+            that started since is left out, as the frame may predate its print.
         """
+        watching = [mid for mid in self.monitors if self._watching_through(mid, camera)]
         frames = vision.squares(rgb) if camera.crop else [rgb]
         if self.settings["model"] != "standard":
-            return await infer_squares(self.platform, frames), 1.0
-        screen = not any(self.watchdog.supported(m["id"]) for m in self._watchers(camera))
-        result = await infer_squares(self.platform, frames, screen=screen)
-        if not any(self.watchdog.would_respond(m, result["defect_score"]) for m in self._watchers(camera)):
-            return result, 0.0
+            return await infer_squares(self.platform, frames), dict.fromkeys(watching, 1.0)
+        result = await infer_squares(self.platform, frames, screen=not any(self.watchdog.supported(mid) for mid in watching))
+        current = [monitor for mid in watching if (monitor := self._watching_through(mid, camera))]
+        if not any(self.watchdog.would_respond(monitor, result["defect_score"]) for monitor in current):
+            return result, dict.fromkeys(watching, 0.0)
         try:
-            return result, await self.platform.confirm(rgb)
+            return result, dict.fromkeys(watching, await self.platform.confirm(rgb))
         except Exception as exc:
             self._on_pipeline_error(f"The whole view from '{camera.name}' could not be checked, so its alert goes ahead: {logs.describe(exc)}")
-            return result, 1.0
+            return result, dict.fromkeys(watching, 1.0)
 
-    async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any], supports: float) -> None:
-        """Scores a frame for every monitor watching through its camera.
+    async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any], supports: dict[str, float]) -> None:
+        """Scores a frame for every monitor that has watched through its camera since before it was scored.
 
         Each monitor is read afresh when its turn comes and again after
         anything awaited, since one edited, switched off or removed while an
         earlier monitor's frame was being kept must not be acted on as it was.
         """
         score = result["defect_score"]
-        for monitor_id in [monitor["id"] for monitor in self.monitors.values() if monitor["camera_id"] == camera.id]:
+        for monitor_id, supported in supports.items():
             monitor = self._watching_through(monitor_id, camera)
             if monitor is None:
                 continue
@@ -1099,7 +1102,7 @@ class Engine:
                         "ms": self.scheduler.stats()["infer_ms"],
                     }
                 )
-            streak, fired = await self.watchdog.on_score(monitor, frame, score, ts, supports >= monitor["threshold"])
+            streak, fired = await self.watchdog.on_score(monitor, frame, score, ts, supported >= monitor["threshold"])
             monitor = self._watching_through(monitor_id, camera)
             if monitor is not None and self.settings["feedback"] == "ask":
                 printer = self.printers.get(monitor["printer_id"])
@@ -1126,10 +1129,6 @@ class Engine:
         """The monitor as it stands now, if it is still watching through this camera."""
         monitor = self.monitors.get(monitor_id)
         return monitor if monitor and monitor["camera_id"] == camera.id and monitor_watching(monitor, self.printers) else None
-
-    def _watchers(self, camera: Camera) -> list[dict[str, Any]]:
-        """Every monitor watching through this camera, as they stand now."""
-        return [monitor for monitor_id in self.monitors if (monitor := self._watching_through(monitor_id, camera))]
 
     async def note_alert(self, monitor_id: str, alert: dict[str, Any], frame: Frame) -> None:
         """Records a fired alert in a monitor's history and keeps the frame that fired it.
@@ -1701,12 +1700,12 @@ class Engine:
         record = sanitise_printer(existing.id, patch, base)
         INTEGRATIONS[record["provider"]].require(record["config"])
         reports.require_storable(record["config"].values())
-        was = (existing.provider, existing.config)
+        was = existing.connection
         existing.name = record["name"]
         existing.model = record["model"]
         existing.provider = record["provider"]
         existing.config = record["config"]
-        if was != (existing.provider, existing.config):
+        if was != existing.connection:
             existing.device_state = None
             existing.reported_status = None
             existing.clear_print()

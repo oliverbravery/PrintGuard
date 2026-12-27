@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fakes import FakePlatform
-from test_engine import _pushes, _register_printer, running_engine
+from test_engine import _pushes, _register_printer, as_an_alert_fires, running_engine, until
 from test_second_opinion import CLOUD, installed
 
 from printguard.engine import verification, watchdog
@@ -35,12 +35,6 @@ async def enable(engine, **patch):
     await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"notify": True, "consecutive": 1, **patch}})
     await engine.request({"cmd": "monitor.verification", "id": mid, "verifier": "second-opinion", "context_plugin": "layer-supports"})
     return mid
-
-
-async def until(ready):
-    async with asyncio.timeout(5):
-        while not ready():
-            await asyncio.sleep(0.01)
 
 
 async def test_a_real_check_uses_the_matching_layer_without_broadcasting_private_data(platform):
@@ -193,19 +187,27 @@ def held(platform):
     return started, release
 
 
-async def test_a_check_from_the_last_print_does_not_hold_back_the_next_ones_alert(platform):
+@pytest.mark.parametrize("read_idle", ["as the alert fires", "during the check"])
+async def test_a_check_from_the_last_print_does_not_hold_back_the_next_ones_alert(platform, read_idle):
     started, release = held(platform)
     async with running_engine(platform, [20]) as (engine, events):
         printer_id = await _register_printer(engine)
         printer = engine.printers.get(printer_id)
         await engine.watchdog.refresh(printer)
         mid = await enable(engine, printer_id=printer_id)
+
+        async def read(status):
+            platform.device_status = status
+            await engine.watchdog.refresh(printer)
+
+        if read_idle == "as the alert fires":
+            as_an_alert_fires(engine, lambda: read("Operational"))
         platform.failing = True
         await asyncio.wait_for(started.wait(), 3)
         await until(lambda: mid not in engine.watchdog.responding)
-        for status in ("Operational", "Printing"):
-            platform.device_status = status
-            await engine.watchdog.refresh(printer)
+        if read_idle == "during the check":
+            await read("Operational")
+        await read("Printing")
         await until(lambda: platform.plugin_runtime.check.await_count == 2)
         assert sum(event["event"] == "alert" for event in events) == 2
         release.set()
