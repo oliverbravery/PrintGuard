@@ -772,8 +772,8 @@ class Watchdog:
         one deadline, ACT_DEADLINE_S on top of what the adapter says a slow
         action can take, so a printer that never answers cannot hold the alert
         back for as long as its client is willing to wait. Only the print that
-        set this off is acted on, so an edit to the printer's connection fails
-        the action and the next print is never sent it.
+        set this off is acted on, so the action fails once the printer's
+        connection is edited or it is running again after reporting that print over.
 
         Args:
             monitor: The monitor whose printer is acted on.
@@ -787,30 +787,33 @@ class Watchdog:
         printer = self._engine.printers.get(monitor.get("printer_id") or "")
         if wanted == "none" or printer is None or print_run is None:
             return "none"
-        connection, prints_ended = print_run
+        connection, _ = print_run
         provider, config = connection
         adapter = INTEGRATIONS.get(provider)
         if not adapter:
             return "none"
         action = DeviceAction.PAUSE if wanted == "pause" else DeviceAction.CANCEL
-        stopped = _stopped_statuses(wanted)
+
+        def stopped() -> bool:
+            return printer.connection == connection and printer.online and printer.device_state["status"] in _stopped_statuses(wanted)
+
         deadline = ACT_DEADLINE_S + adapter.slow_action_s
         last_error: Exception = TimeoutError(f"the printer did not answer within {deadline:.0f} s")
         try:
             async with asyncio.timeout(deadline):
                 for _ in range(ACT_ATTEMPTS):
-                    if printer.connection != connection:
-                        last_error = RuntimeError("the printer's connection was changed first")
+                    if printer.print_run != print_run:
+                        if stopped():
+                            return wanted
+                        last_error = RuntimeError("the printer moved on to another print or its connection was changed first")
                         break
-                    if printer.prints_ended != prints_ended:
-                        return wanted
                     try:
                         await adapter.send(self._engine.service_http, config, action)
                         return wanted
                     except Exception as exc:
                         last_error = exc
                     await self.refresh(printer)
-                    if printer.connection == connection and printer.online and printer.device_state["status"] in stopped:
+                    if stopped():
                         return wanted
                     await asyncio.sleep(ACT_RETRY_S)
         except TimeoutError:

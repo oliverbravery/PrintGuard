@@ -1045,7 +1045,8 @@ async def test_a_connection_changed_as_an_alert_fires_never_sends_the_new_printe
         assert any("connection was changed" in error["message"] for error in _of(events, "error"))
 
 
-async def test_a_refused_cancel_is_not_tried_again_on_the_next_print(monkeypatch) -> None:
+@pytest.mark.parametrize("statuses, action", [(["Operational"], "cancel"), (["Operational", "Printing"], "failed")])
+async def test_a_refused_cancel_is_not_tried_again_once_its_print_is_over(monkeypatch, statuses: list[str], action: str) -> None:
     monkeypatch.setattr(watchdog, "ACT_RETRY_S", 0.4)
     platform = FakePlatform(infer_s=0.005)
     platform.reject_actions = True
@@ -1056,12 +1057,12 @@ async def test_a_refused_cancel_is_not_tried_again_on_the_next_print(monkeypatch
         await asyncio.wait_for(platform.action_started.wait(), 3)
         platform.failing = False
         await asyncio.sleep(0.1)
-        for status in ("Operational", "Printing"):
+        for status in statuses:
             platform.device_status = status
             await engine.watchdog.refresh(engine.printers.get(engine.monitors[mid]["printer_id"]))
         await until(lambda: _of(events, "alert"))
         assert sum(method == "POST" and url.endswith("/api/job") for method, url in platform.http_calls) == 1
-        assert _of(events, "alert")[0]["action"] == "cancel"
+        assert _of(events, "alert")[0]["action"] == action
 
 
 async def test_a_frame_from_before_a_print_started_is_never_held_against_it() -> None:
