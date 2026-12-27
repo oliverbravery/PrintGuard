@@ -165,6 +165,17 @@ async def test_an_ordinary_patch_cannot_grant_access_and_a_new_camera_needs_fres
         assert "verification" not in engine.monitors[mid]
 
 
+async def test_a_printer_connection_edit_warns_when_it_turns_off_verification(platform):
+    async with running_engine(platform, [20]) as (engine, events):
+        pid = await _register_printer(engine)
+        mid = await enable(engine, printer_id=pid, on_defect="cancel")
+        for key in ("k", "rotated", "again"):
+            await engine.request({"cmd": "printer.update", "id": pid, "patch": {"config": {"base_url": "http://op", "api_key": key}}})
+            assert ("verification" in engine.monitors[mid]) == (key == "k")
+        [warning] = [e for e in events if e["event"] == "warning" and e.get("monitor_id") == mid]
+        assert engine.monitors[mid]["name"] in warning["message"] and "verifier" in warning["message"]
+
+
 @pytest.mark.parametrize("patch", [{"config": {"base_url": "http://other", "api_key": "k"}}, {"provider": "klipper", "config": {"base_url": "http://other"}}])
 async def test_a_printers_webcam_moving_to_another_address_needs_fresh_consent(platform, patch):
     for host in ("http://op", "http://other"):
@@ -622,6 +633,22 @@ async def test_losing_the_camera_pauses_a_print_whose_alert_is_still_being_check
         release.set()
         await until(lambda: mid not in engine.watchdog.responding)
         assert commands(platform) == ["pause"], "the alert's cancel followed a pause the printer had taken"
+
+
+async def test_switching_to_alert_only_after_a_refusal_still_reports_the_failed_cancel(platform, monkeypatch):
+    monkeypatch.setattr(watchdog, "ACT_RETRY_S", 0.2)
+    platform.reject_actions = True
+    platform.plugin_runtime.check = AsyncMock(return_value="confirmed")
+    async with running_engine(platform, [20]) as (engine, events):
+        mid = await enable(engine, printer_id=await _register_printer(engine), on_defect="cancel")
+        platform.failing = True
+        await until(lambda: commands(platform))
+        platform.failing = False
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"on_defect": "none"}})
+        await until(lambda: messages(platform))
+        assert commands(platform) == ["cancel"]
+        assert [e["action"] for e in events if e["event"] == "alert"] == ["failed"]
+        assert messages(platform) == ["AUTOMATIC CANCEL FAILED, check the printer"]
 
 
 async def test_a_printer_refusing_the_cancel_is_still_paused_once_the_camera_is_lost(platform, quick_faults, monkeypatch):

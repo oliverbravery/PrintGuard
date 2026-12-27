@@ -774,7 +774,7 @@ class Watchdog:
                 current = self._still_acting(mid, watch, called_off) if verdict != "dismissed" else None
                 return min(action, defect_action(current), key=ON_DEFECT.index) if current else "none"
 
-            taken = await self._act(monitor, wanted, read_first=asks_first)
+            taken, failed_action = await self._act(monitor, wanted, read_first=asks_first)
             monitor = self._engine.monitors.get(mid)
             if monitor is None:
                 return
@@ -795,7 +795,7 @@ class Watchdog:
                 if picture is None:
                     self._engine.emit({"event": "warning", "monitor_id": mid, "message": f"The alert for '{monitor['name']}' went without a picture, since its frame could not be encoded", "recovered": False})
                 unchecked = not asks_first and selection and verification.same_choice(monitor, selection)
-                await self._notify(monitor, watch, alert, score, picture, frame if unchecked else None)
+                await self._notify(monitor, watch, alert, failed_action or action, score, picture, frame if unchecked else None)
             try:
                 await self._engine.note_alert(mid, alert, frame)
             finally:
@@ -841,7 +841,7 @@ class Watchdog:
 
         async def pause() -> None:
             try:
-                taken = await self._act(monitor, wanted, read_first=True)
+                taken, _ = await self._act(monitor, wanted, read_first=True)
                 if taken == "failed" and monitor["notify"]:
                     message = f"AUTOMATIC PAUSE FAILED for '{monitor['name']}' after losing its camera, check the printer"
                     self._schedule(f"the warning for '{monitor['name']}'", self._engine.send_alerts("PrintGuard warning", message, None))
@@ -893,7 +893,7 @@ class Watchdog:
             self._engine.sync_cameras()
             self._announce(monitor, f"Camera '{camera.name}' is back, so you can resume '{printer.name}' when you're ready", recovered=True)
 
-    async def _act(self, monitor: dict[str, Any], wanted: Callable[[], str], read_first: bool) -> str:
+    async def _act(self, monitor: dict[str, Any], wanted: Callable[[], str], read_first: bool) -> tuple[str, str | None]:
         """Sends an action to a monitor's printer, trying again when it is not taken.
 
         What to send is asked again before every try, so an edit, a removal or
@@ -913,14 +913,14 @@ class Watchdog:
                 when its last answer may predate a wait.
 
         Returns:
-            The action taken, ``none`` when there is none to take or no
-            printer to take it, or ``failed``.
+            The outcome (pause, cancel, none or failed) and, on failure,
+            the last action tried, which a later edit may have changed.
         """
         printer = self._engine.printers.get(monitor["printer_id"])
         adapter = INTEGRATIONS.get(printer.provider) if printer else None
         action = wanted()
         if action == "none" or adapter is None:
-            return "none"
+            return "none", None
         print_run = printer.print_run
         connection, _ = print_run
 
@@ -948,27 +948,28 @@ class Watchdog:
                         for watch in self._watches.values():
                             if watch.print_run == print_run:
                                 watch.called_off += 1
-                        return action
+                        return action, None
                     await self.refresh(printer)
                     if not stopped():
                         await asyncio.sleep(ACT_RETRY_S)
                     if stopped():
-                        return action
+                        return action, None
         except TimeoutError:
             last_error = last_error or TimeoutError(f"the printer did not answer within {deadline:.0f} s")
         if last_error is None:
-            return "none"
+            return "none", None
         logger.debug("printer action traceback for '%s'", monitor["name"], exc_info=last_error)
         self._engine.emit({"event": "error", "message": f"{monitor['name']}: automatic {action} failed: {logs.describe(last_error)}"})
-        return "failed"
+        return "failed", action
 
-    async def _notify(self, monitor: dict[str, Any], watch: Watch, alert: dict[str, Any], score: float, image: bytes | None, frame: Frame | None) -> None:
+    async def _notify(self, monitor: dict[str, Any], watch: Watch, alert: dict[str, Any], wanted: str, score: float, image: bytes | None, frame: Frame | None) -> None:
         """Sends an alert's push, or leaves an alert-only one to go once its check allows it.
 
         Args:
             monitor: The monitor that alerted.
             watch: What it holds about the print the alert is for.
             alert: The alert, holding what was done to the printer.
+            wanted: The action that failed or the one the alert called for.
             score: Defect score of the frame that set it off.
             image: That frame as a JPEG, or None if it could not be encoded.
             frame: The frame to check, or None when there is nothing left to ask about it.
@@ -989,7 +990,7 @@ class Watchdog:
                 if wait:
                     return
         if push:
-            await self._push(monitor, score, action, image, alert.get("diagnosis"))
+            await self._push(monitor, score, action, wanted, image, alert.get("diagnosis"))
 
     async def _check(self, monitor: dict[str, Any], selection: dict[str, Any], watch: Watch, deadline: asyncio.Timeout, frame: Frame, score: float) -> tuple[str, str | None]:
         """Asks a monitor's verifier about an alert, warning when no answer came.
@@ -1042,7 +1043,7 @@ class Watchdog:
             if verdict == "dismissed" and selection["verify"]:
                 return
             if check.pending and current["notify"] and time.monotonic() - self._last_notified.get((mid, "none"), float("-inf")) >= NOTIFY_COOLDOWN_S:
-                await self._push(monitor, score, "none", image, check.alert.get("diagnosis"))
+                await self._push(monitor, score, "none", "none", image, check.alert.get("diagnosis"))
         finally:
             watch.check = None
 
@@ -1056,16 +1057,15 @@ class Watchdog:
                 break
         self._engine.emit({"event": "diagnosis", "monitor_id": mid, "ts": alert["ts"], **diagnosis})
 
-    async def _push(self, monitor: dict[str, Any], score: float, action: str, image: bytes | None, diagnosis: dict[str, str] | None = None) -> None:
+    async def _push(self, monitor: dict[str, Any], score: float, action: str, wanted: str, image: bytes | None, diagnosis: dict[str, str] | None = None) -> None:
         self._last_notified[(monitor["id"], action)] = time.monotonic()
         title = f"PrintGuard: {monitor['name']} defect ({score * 100:.0f}%)"
-        wanted = defect_action(monitor)
         if action in ("pause", "cancel"):
             body = f"Action taken: {action}"
-        elif wanted == "none":
-            body = "Alert only: no printer action configured"
         elif action == "failed":
             body = f"AUTOMATIC {wanted.upper()} FAILED, check the printer"
+        elif wanted == "none":
+            body = "Alert only: no printer action configured"
         else:
             body = f"No {wanted} sent, since the print stopped or the monitor changed first"
         if diagnosis:

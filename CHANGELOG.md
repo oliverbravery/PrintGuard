@@ -27,8 +27,8 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
 ### Fixed
 
 - Changing the detection model and runtime in quick succession no longer leaves a different model running from the one Settings shows.
-- Editing a printer's connection starts its defect count again. A frame being captured or scored when a print changes can't stop the next print.
-- PrintGuard drops pending pauses and cancellations when it sees a new print, even if the filename stays the same and only the layer number goes backwards. Turning detection off or choosing Alert only stops retries too.
+- Editing a printer's connection starts its defect count again. The dashboard warns you if a camera or printer change turns off a monitor's verifier. A frame being captured or scored when a print changes can't stop the next print.
+- PrintGuard drops pending pauses and cancellations when it sees a new print, even if the filename stays the same and only the layer number goes backwards. Turning detection off or choosing Alert only stops retries too. A push still tells you if a command already sent failed.
 - If a printer refuses to cancel and the camera then drops out, PrintGuard still tries the pause you set for that.
 - Two monitors on one printer no longer both pause or cancel the same print.
 - A print isn't sent if you remove its printer, change the connection, delete the file or retag it for a different printer before the upload starts.

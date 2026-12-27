@@ -1528,6 +1528,9 @@ class Engine:
 
     def _start_over(self, monitor: dict[str, Any]) -> None:
         """Forgets what a monitor gathered through a camera or printer it no longer has."""
+        if monitor.get("verification"):
+            message = f"The camera or printer connection changed for '{monitor['name']}'. Choose its verifier again in Configure. Until then, alerts go ahead unchecked."
+            self.emit({"event": "warning", "monitor_id": monitor["id"], "message": message, "recovered": False})
         verification.clear(monitor)
         self.watchdog.start_over(monitor["id"])
         self.bed_photos.pending.pop(monitor["id"], None)
