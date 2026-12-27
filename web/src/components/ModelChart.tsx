@@ -168,7 +168,7 @@ function Progress({ metric }: { metric: Metric }) {
   );
 }
 
-function Bars({ metric, selected }: { metric: Metric; selected: ModelId }) {
+function Bars({ metric, selected, comparison }: { metric: Metric; selected: ModelId; comparison?: Benchmark[] }) {
   return (
     <table aria-label={`${metric.label} by model`} className="w-full text-xs">
       <thead aria-hidden>
@@ -183,19 +183,54 @@ function Bars({ metric, selected }: { metric: Metric; selected: ModelId }) {
         </tr>
       </thead>
       <tbody>
-        {BENCHMARKS.map((model) => (
+        {(comparison ?? BENCHMARKS).map((model) => (
           <tr key={model.id} className={model.id === selected ? "font-semibold text-text-0" : "text-text-1"}>
-            <th scope="row" className="py-2 text-left font-medium whitespace-nowrap">{model.name}</th>
+            <th scope="row" className={`text-left font-medium whitespace-nowrap ${comparison ? "py-1" : "py-2"}`}>{model.name}</th>
             <td className="w-full px-3">
               <div className="h-2.5 bg-line-0">
-                <div className="h-full" style={{ width: `${position(metric, model)}%`, background: colour(model) }} />
+                <div className="h-full" style={{
+                  width: `${position(metric, model)}%`,
+                  background: comparison && model.id !== model.family ? "var(--color-text-2)" : colour(model),
+                }} />
               </div>
             </td>
-            <td className="mono text-right whitespace-nowrap">{reading(metric, model)}</td>
+            <td className="mono min-w-16 text-right whitespace-nowrap">{reading(metric, model)}</td>
           </tr>
         ))}
       </tbody>
     </table>
+  );
+}
+
+const standard31 = HISTORY.find((release) => release.version === "v3.1")!.standard;
+const release32 = HISTORY.find((release) => release.version === "v3.2")!;
+const STANDARD_COMPARISON = [
+  { ...standard31, name: "Standard 3.1" },
+  release32.light,
+  { ...release32.standard, name: "Standard 3.2" },
+];
+
+export function StandardComparison() {
+  const results = [
+    { metric: PRINT_METRICS[0], change: `${release32.standard.caught - standard31.caught} more` },
+    { metric: PRINT_METRICS[1], change: `${standard31.alarmed - release32.standard.alarmed} fewer` },
+  ];
+  return (
+    <figure className="space-y-3">
+      <figcaption className="text-sm text-text-1">
+        I replayed the same {GOLD_TEST.failedPrints + GOLD_TEST.goodPrints} prints. Light and Standard 3.1 used three in a row at 0.75.
+        Standard 3.2 used two out of three at 0.85.
+      </figcaption>
+      {results.map(({ metric, change }) => (
+        <div key={metric.label}>
+          <div className="flex items-baseline justify-between gap-2">
+            <h4 className="text-sm font-semibold">{metric.label}</h4>
+            <span className="text-xs font-medium text-ok">{change} than 3.1</span>
+          </div>
+          <Bars metric={metric} selected="standard" comparison={STANDARD_COMPARISON} />
+        </div>
+      ))}
+    </figure>
   );
 }
 

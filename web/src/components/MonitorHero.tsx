@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { useShallow } from "zustand/react/shallow";
 import { sourceLabel } from "../cameras";
 import { alertOutcome } from "../history";
+import { needsStandardAlerts, STANDARD_ALERTS } from "../models";
 import { useStore } from "../store";
 import type { Monitor, Printer } from "../types";
 import { Feed, useCovered } from "./Feed";
@@ -170,8 +171,8 @@ function TunePane({ monitor }: { monitor: Monitor }) {
             hint="Recommended for Standard at 0.85. The latest frame and one of the previous two must be flagged. Standard then checks the whole view."
             onChange={(v) => updateMonitor(monitor.id, { standard_vote: v })}
           />
-          {(!vote || monitor.threshold !== 0.85) && (
-            <button type="button" className="btn-inline mt-2" onClick={() => updateMonitor(monitor.id, { threshold: 0.85, standard_vote: true })}>
+          {needsStandardAlerts(monitor) && (
+            <button type="button" className="btn-inline mt-2" onClick={() => updateMonitor(monitor.id, STANDARD_ALERTS)}>
               Use 0.85 and two out of three
             </button>
           )}

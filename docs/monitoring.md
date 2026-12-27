@@ -49,7 +49,11 @@ Light and Legacy count consecutive detections. To use this rule with Standard, s
 
 Upgrading from 3.x keeps your model, threshold and consecutive count. If you use Standard, you get the new weights. An upgrade from 2.x selects Standard and keeps your threshold and count.
 
-To match [my test settings](hardware.md#detection-models), choose Standard and click Use 0.85 and two out of three in each monitor's Tune tab. The button only appears if a setting differs. Your cooldown and printer action stay the same.
+In What's new for 3.2, you can compare Standard with the previous version and Light on [the same 268 prints](hardware.md#detection-models). If you're using Light or Legacy, click Switch to the new Standard. Switching models leaves your monitor settings alone.
+
+On the next page, click Apply to all monitors to set every threshold to 0.85 and turn on Two out of three. This replaces custom thresholds. Your saved consecutive counts, cooldowns and printer actions stay the same.
+
+To change just one monitor, open its Tune tab and click Use 0.85 and two out of three. The button only appears on Standard if a setting differs.
 
 Changing the rule, threshold, model, camera view, linked printer or that printer's connection details starts the count again. If a print starts or changes while a frame is being captured or scored, that frame doesn't count against the new print.
 

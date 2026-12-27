@@ -1,12 +1,14 @@
 import { Bug } from "lucide-react";
 import type { ReactNode } from "react";
 import { AutoUpdateToggle } from "./components/AutoUpdateToggle";
+import { StandardComparison } from "./components/ModelChart";
 import { ModelPicker } from "./components/ModelPicker";
 import { NewTab } from "./components/NewTab";
 import type { Target } from "./components/Page";
 import { ReviewOptIn } from "./components/ReviewOptIn";
 import { SaveStatus } from "./components/SaveStatus";
 import type { SHOT_SIZES } from "./guideShots";
+import { needsStandardAlerts, STANDARD_ALERTS } from "./models";
 import { useStore } from "./store";
 import type { EngineState } from "./types";
 
@@ -43,16 +45,70 @@ function setting(scope: string, toggle: ReactNode) {
 
 function StandardSwitch() {
   const active = useStore((s) => s.engine?.settings.model === "standard");
+  const canApply = useStore((s) => s.engine?.monitors.some(needsStandardAlerts));
+  const switching = useStore((s) => "settings:model" in s.optimistic);
   const updateSettings = useStore((s) => s.updateSettings);
   return (
-    <div className="space-y-2">
-      <button className="btn btn-primary w-full" disabled={active} onClick={() => updateSettings({ model: "standard" }, "model")}>
-        {active ? "Using the new Standard" : "Switch to the new Standard"}
-      </button>
-      <p className="text-sm text-text-2">
-        Your monitors keep their settings. To match my test, choose
-        "Use 0.85 and two out of three" in each monitor's Tune tab.
+    <div className="space-y-4">
+      <StandardComparison />
+      <div className="space-y-2">
+        {!active && <p className="text-sm text-text-1">Switching models keeps your monitor settings.</p>}
+        <button className="btn btn-primary w-full" disabled={active || switching} onClick={() => updateSettings({ model: "standard" }, "model")}>
+          {switching ? "Switching to Standard…" : active ? "Using the new Standard" : "Switch to the new Standard"}
+        </button>
+      </div>
+      <p className="text-sm leading-relaxed text-text-1">
+        I recommend Standard with a threshold of <span className="mono text-text-0">{STANDARD_ALERTS.threshold}</span> and Two out of three enabled.{" "}
+        {canApply ? "You can apply both settings to all monitors on the next page." : "The next page shows how it works."}
       </p>
+    </div>
+  );
+}
+
+function ApplyStandardAlerts() {
+  const { monitors, settings } = useStore((s) => s.engine!);
+  const optimistic = useStore((s) => s.optimistic);
+  const updateMonitor = useStore((s) => s.updateMonitor);
+  if ("settings:model" in optimistic) return <p role="status">Switching to Standard…</p>;
+  if (settings.model !== "standard") return <p>Go back and switch to Standard to use Two out of three.</p>;
+  if (!monitors.length) return <p>New monitors use these settings automatically.</p>;
+  const changes = monitors.filter(needsStandardAlerts);
+  if (monitors.some((monitor) => `monitor:${monitor.id}` in optimistic)) return <p role="status">Saving…</p>;
+  if (!changes.length) return <p role="status" className="text-ok">All monitors use 0.85 and Two out of three.</p>;
+  function applyToAll() {
+    for (const monitor of changes) updateMonitor(monitor.id, STANDARD_ALERTS);
+  }
+  return (
+    <>
+      <p>New monitors use these settings automatically. Existing monitors keep their settings unless you apply them here.</p>
+      <p className="text-xs text-text-2">This replaces custom thresholds. Printer actions and cooldowns stay the same.</p>
+      <button className="btn btn-primary w-full" onClick={applyToAll}>Apply to all monitors</button>
+    </>
+  );
+}
+
+function StandardAlerts() {
+  return (
+    <div className="space-y-4 text-sm leading-relaxed text-text-1">
+      <p>
+        I recommend a threshold of <span className="mono text-text-0">{STANDARD_ALERTS.threshold}</span> with Two out of three enabled.
+        The latest frame and one of the previous two must reach the threshold.
+      </p>
+      <figure className="space-y-2">
+        <div className="grid grid-cols-3 gap-2 text-center">
+          {[0.90, 0.20, 0.88].map((score, i) => (
+            <div key={i} className="border border-line-0 py-2">
+              <div className="label">{["Oldest", "Middle", "Latest"][i]}</div>
+              <div className="mono text-lg font-semibold">{score.toFixed(2)}</div>
+              {score >= STANDARD_ALERTS.threshold ? <span className="text-ok">Detected</span> : "Missed"}
+            </div>
+          ))}
+        </div>
+        <figcaption>Standard then checks the whole picture before raising an alert.</figcaption>
+      </figure>
+      <div className="space-y-3 border-t border-line-0 pt-4">
+        <ApplyStandardAlerts />
+      </div>
     </div>
   );
 }
@@ -192,14 +248,25 @@ export const WHATS_NEW: Release[] = [
       {
         id: "standard",
         led: "led-infer",
-        title: "Standard is now the default",
+        title: "New Standard model!",
         body: (
           <>
-            I replayed the same 268 prints with both versions of Standard. The new model caught 26 of 47 failures,
-            up from 18. It flagged 7 of 221 good prints, down from 25. If you already use Standard, you have the new model.
+            Standard is now the default on new installs. If you already use Standard, you have the new model.
           </>
         ),
-        visual: setting("settings:model", <StandardSwitch />),
+        visual: <StandardSwitch />,
+      },
+      {
+        id: "two-out-of-three",
+        led: "led-infer",
+        title: "Two out of three",
+        body: (
+          <>
+            Previously, PrintGuard's default was to wait for three consecutive detections before raising an alert.
+            Standard can now tolerate one missed detection, which helps catch failures that briefly disappear behind the print head.
+          </>
+        ),
+        visual: <StandardAlerts />,
       },
       {
         id: "second-opinion",

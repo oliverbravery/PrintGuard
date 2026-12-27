@@ -1,4 +1,12 @@
+import type { Monitor } from "./types";
+
 export type ModelId = "legacy" | "light" | "standard";
+
+export const STANDARD_ALERTS = { threshold: 0.85, standard_vote: true };
+
+export function needsStandardAlerts(monitor: Monitor) {
+  return !monitor.standard_vote || monitor.threshold !== STANDARD_ALERTS.threshold;
+}
 
 type FailureType = "spaghetti" | "first_layer" | "detachment";
 

@@ -2122,20 +2122,87 @@ test("what's new shows every release a hub missed once, newest first, before the
   await expect(page.getByRole("dialog", { name: "Update available" })).toBeVisible();
 });
 
-test("the 3.2.0 highlights recommend Standard then link to the plugin catalogue", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("pg.intro.seen", "1"));
-  await dashboard(page, { phase: "booting", engine: null });
-  await emit(page, { event: "state", ...engine({ version: "3.2.0", settings: { ...engine().settings, model: "light", whats_new_seen: "3.1.1" } }) });
+function standardRelease(model: string, monitors = [monitor()]) {
+  return engine({ version: "3.2.0", settings: { ...engine().settings, model, whats_new_seen: "3.1.1" }, monitors });
+}
+
+test("the 3.2.0 highlights compare Standard with Light and keep switching separate from tuning", async ({ page }) => {
+  const { commands, sockets } = await hub(page, undefined, standardRelease("light"));
   const dialog = page.getByRole("dialog", { name: "What's new" });
-  await expect(dialog.getByRole("heading", { name: "Standard is now the default" })).toBeVisible();
-  expect((await lastSent(page, "settings.update"))?.patch).toEqual({ whats_new_seen: "3.2.0" });
+  const next = dialog.getByRole("button", { name: "Next", exact: true });
+  await expect(dialog.getByRole("heading", { name: "New Standard model!" })).toBeVisible();
+  const caught = dialog.getByRole("table", { name: "Failed prints caught by model" });
+  const alarms = dialog.getByRole("table", { name: "False alarms by model" });
+  for (const table of [caught, alarms]) {
+    await expect(table.getByRole("rowheader")).toHaveText(["Standard 3.1", "Light", "Standard 3.2"]);
+  }
+  await expect(caught.getByRole("row")).toContainText(["18 of 47", "17 of 47", "26 of 47"]);
+  await expect(alarms.getByRole("row")).toContainText(["25 of 221", "13 of 221", "7 of 221"]);
+  await expect(dialog.getByText(/on the next page/)).toBeVisible();
+  await next.click();
+  await expect(dialog.getByRole("heading", { name: "Two out of three" })).toBeVisible();
+  await expect(dialog.getByText(/Go back and switch to Standard/)).toBeVisible();
+  const apply = dialog.getByRole("button", { name: "Apply to all monitors" });
+  await expect(apply).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Back" }).click();
+  expect(commands.filter((c) => c.cmd === "settings.update").map((c) => c.patch)).toEqual([{ whats_new_seen: "3.2.0" }]);
   await dialog.getByRole("button", { name: "Switch to the new Standard" }).click();
-  await expect(dialog.getByRole("button", { name: "Using the new Standard" })).toBeDisabled();
-  await expect.poll(async () => (await lastSent(page, "settings.update"))?.patch).toEqual({ model: "standard" });
-  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Switching to Standard…" })).toBeDisabled();
+  await next.click();
+  await expect(dialog.getByRole("status")).toHaveText("Switching to Standard…");
+  await expect(apply).toHaveCount(0);
+  const switched = () => commands.filter((c) => c.cmd === "settings.update").at(-1);
+  await expect.poll(() => switched()?.patch).toEqual({ model: "standard" });
+  sockets[0].send(JSON.stringify({ event: "state", ...standardRelease("standard"), req_id: switched().req_id }));
+  await expect(apply).toBeEnabled();
+  await next.click();
   await expect(dialog.getByRole("heading", { name: "Get a second opinion" })).toBeVisible();
   await dialog.getByText("Browse plugins").click();
   await expect(page).toHaveURL(/#\/settings\/plugins$/);
+  expect(commands.filter((c) => c.cmd === "monitor.update")).toEqual([]);
+});
+
+test("the 3.2.0 highlights apply only the two recommended settings and retry only unsaved monitors", async ({ page }) => {
+  const patch = { threshold: 0.85, standard_vote: true };
+  const monitors = [
+    monitor({ threshold: 0.85, standard_vote: false, consecutive: 5 }),
+    monitor({ id: "m2", threshold: 0.6, standard_vote: true, enabled: false }),
+    monitor({ id: "m3", ...patch }),
+  ];
+  const { commands, sockets } = await hub(page, undefined, standardRelease("standard", monitors));
+  const dialog = page.getByRole("dialog", { name: "What's new" });
+  await expect(dialog.getByRole("button", { name: "Using the new Standard" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  const apply = dialog.getByRole("button", { name: "Apply to all monitors" });
+  const updates = () => commands.filter((c) => c.cmd === "monitor.update");
+  await apply.click();
+  await expect(dialog.getByText("Saving…")).toBeVisible();
+  await expect.poll(() => updates().map(({ id, patch }) => ({ id, patch }))).toEqual([{ id: "m1", patch }, { id: "m2", patch }]);
+  const confirm = (index: number) => {
+    const { id, req_id } = updates()[index];
+    Object.assign(monitors.find((m) => m.id === id)!, patch);
+    sockets[0].send(JSON.stringify({ event: "state", ...standardRelease("standard", monitors), req_id }));
+  };
+  confirm(0);
+  sockets[0].send(JSON.stringify({ event: "error", req_id: updates()[1].req_id, message: "Save failed" }));
+  await expect(apply).toBeEnabled();
+  await apply.click();
+  await expect.poll(() => updates().map((c) => c.id)).toEqual(["m1", "m2", "m2"]);
+  confirm(2);
+  await expect(dialog.getByText("All monitors use 0.85 and Two out of three.")).toBeVisible();
+  await expect(apply).toHaveCount(0);
+});
+
+test("the 3.2.0 highlights leave monitors alone if the hub cannot switch models", async ({ page }) => {
+  const { commands } = await hub(page, (command, socket) => {
+    if (command.patch?.model) socket.send(JSON.stringify({ event: "error", req_id: command.req_id, message: "Model unavailable" }));
+  }, standardRelease("legacy"));
+  const dialog = page.getByRole("dialog", { name: "What's new" });
+  await dialog.getByRole("button", { name: "Switch to the new Standard" }).click();
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(dialog.getByText(/Go back and switch to Standard/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Apply to all monitors" })).toHaveCount(0);
+  expect(commands.some((c) => c.cmd === "monitor.update")).toBe(false);
 });
 
 test("what's new waits until the introduction has been seen", async ({ page }) => {

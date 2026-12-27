@@ -17,7 +17,8 @@ I use each version's entry here as its GitHub release notes. I follow [Keep a Ch
 
 - I made Standard the default on new installs. I replayed 268 prints and it caught 26 of 47 failures, up from 18 with the previous version. It flagged 7 of 221 good prints, down from 25.
 - Standard can now alert when the latest frame and one of the previous two reach your threshold. It checks the whole view before acting.
-- Upgrades keep your threshold and consecutive count. If you're on 3.x, you keep your model too. Upgrading from 2.x switches you to Standard. To match my tests, pick Standard and choose "Use 0.85 and two out of three" in Tune.
+- Upgrades keep your threshold and consecutive count. If you're on 3.x, you keep your model too. Upgrading from 2.x switches you to Standard.
+- In What's new you can compare the new Standard with Standard 3.1 and Light, then switch models. On the next page you can apply my recommended threshold of 0.85 and Two out of three to all monitors. To change just one, open Tune.
 - I rewrote the setup guide and plugin instructions. Review now lists the pictures and print details you'll share when you click Send.
 - I limited the number of storage requests the training inbox can make over 32 days. If it reaches the limit, your hub keeps the frames and tries again after midnight UTC.
 
