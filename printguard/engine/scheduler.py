@@ -24,7 +24,7 @@ import numpy as np
 from . import logs, vision
 from .platform import Frame, Platform
 from .registry import Camera, CameraRegistry
-from .watchdog import Supports
+from .watchdog import Supports, Watch
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,8 @@ IDLE_POLL_S = 0.25
 STALE_RETRY_S = 0.1
 ERROR_THROTTLE_S = 30.0
 
-Evaluate = Callable[[Camera, np.ndarray], Awaitable[tuple[dict[str, Any], Supports]]]
+Watching = Callable[[Camera], dict[str, Watch]]
+Evaluate = Callable[[Camera, np.ndarray, dict[str, Watch]], Awaitable[tuple[dict[str, Any], Supports]]]
 ResultSink = Callable[[Camera, Frame, dict[str, Any], Supports], Awaitable[None]]
 ErrorSink = Callable[[str], None]
 
@@ -65,9 +66,10 @@ def _interval(camera: Camera) -> float:
 class Scheduler:
     """Allocates inference slots across registered cameras."""
 
-    def __init__(self, platform: Platform, registry: CameraRegistry, evaluate: Evaluate, on_result: ResultSink, on_error: ErrorSink) -> None:
+    def __init__(self, platform: Platform, registry: CameraRegistry, watching: Watching, evaluate: Evaluate, on_result: ResultSink, on_error: ErrorSink) -> None:
         self._platform = platform
         self._registry = registry
+        self._watching = watching
         self._evaluate = evaluate
         self._on_result = on_result
         self._on_error = on_error
@@ -191,6 +193,7 @@ class Scheduler:
 
     async def _job(self, camera: Camera) -> None:
         try:
+            watching = self._watching(camera)
             frame = await camera.frame_source.grab() if camera.frame_source else None
             if frame is None or frame.seq == camera.last_seq:
                 camera.next_due = time.monotonic() + STALE_RETRY_S
@@ -199,7 +202,7 @@ class Scheduler:
             started = time.monotonic()
             view = camera.view()
             rgb = await asyncio.to_thread(vision.transform, frame.rgb, **view)
-            result, supports = await self._evaluate(camera, rgb)
+            result, supports = await self._evaluate(camera, rgb, watching)
             if view != camera.view():
                 return
             elapsed_ms = (time.monotonic() - started) * 1000.0

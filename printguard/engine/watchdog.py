@@ -118,7 +118,7 @@ class Watch:
 
 
 Supports = dict[str, tuple[Watch, float]]
-"""What each monitor was watching when a frame began scoring, and the highest alert threshold the whole view supports."""
+"""What each monitor was watching when capture began, and the highest alert threshold the whole view supports."""
 
 
 class Watchdog:

@@ -1153,17 +1153,28 @@ async def test_a_refused_cancel_is_not_tried_again_once_its_print_is_over(monkey
         assert _of(events, "alert")[0]["action"] == action
 
 
-async def test_a_frame_from_before_a_print_started_is_never_held_against_it() -> None:
+@pytest.mark.parametrize("during", ["capture", "inference"])
+async def test_a_frame_from_before_a_print_started_is_never_held_against_it(monkeypatch, during: str) -> None:
     platform = FakePlatform(infer_s=0.0)
     entered, release = asyncio.Event(), asyncio.Event()
 
+    grab = FakeSource.grab
+    infer = platform.infer
+
+    async def slow_capture(source: FakeSource) -> Frame | None:
+        frame = await grab(source)
+        entered.set()
+        await release.wait()
+        return frame
+
     async def one_defect(rgb) -> dict:
-        if entered.is_set():
-            return {"prediction": "success", "defect_score": 0.0}
+        platform.infer = infer
         entered.set()
         await release.wait()
         return {"prediction": "failure", "defect_score": 1.0}
 
+    if during == "capture":
+        monkeypatch.setattr(FakeSource, "grab", slow_capture)
     platform.infer = one_defect
     platform.device_status = "Operational"
     async with running_engine(platform, []) as (engine, events):

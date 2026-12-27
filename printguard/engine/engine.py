@@ -196,7 +196,7 @@ class Engine:
         self._installing_update = False
         self._switching = asyncio.Lock()
         self.releases: list[dict[str, Any]] = []
-        self.scheduler = Scheduler(platform, self.cameras, self._infer_camera, self._on_result, self._on_pipeline_error)
+        self.scheduler = Scheduler(platform, self.cameras, self._camera_watches, self._infer_camera, self._on_result, self._on_pipeline_error)
         self.watchdog = Watchdog(self)
         self.sockets = SocketBroker(platform.open_socket, self.emit)
         self.oauth = oauth.OAuthFlows(platform.http)
@@ -1049,19 +1049,20 @@ class Engine:
     def _on_pipeline_error(self, message: str) -> None:
         self.emit({"event": "error", "message": message})
 
-    async def _infer_camera(self, camera: Camera, rgb: np.ndarray) -> tuple[dict[str, Any], Supports]:
+    def _camera_watches(self, camera: Camera) -> dict[str, Watch]:
+        return {mid: self.watchdog.watch_of(monitor) for mid in self.monitors if (monitor := self._watching_through(mid, camera))}
+
+    async def _infer_camera(self, camera: Camera, rgb: np.ndarray, watching: dict[str, Watch]) -> tuple[dict[str, Any], Supports]:
         """Scores a camera's frame, checking the whole view when Standard is about to alert on it.
 
         A check that fails cannot hold back a defect the detector has already found.
 
         Returns:
             The classify() result, and for each monitor that was watching when
-            this began what it was watching and the highest alert threshold the
+            capture began what it was watching and the highest alert threshold the
             whole view supports. One that started since is left out, as the frame
             may predate its print.
         """
-        watching = {mid: self.watchdog.watch_of(monitor) for mid in self.monitors if (monitor := self._watching_through(mid, camera))}
-
         def supporting(threshold: float) -> Supports:
             return {mid: (watch, threshold) for mid, watch in watching.items()}
 
@@ -1135,7 +1136,7 @@ class Engine:
         monitor = self.monitors.get(monitor_id)
         if not monitor or monitor["camera_id"] != camera.id or not monitor_watching(monitor, self.printers):
             return None
-        return monitor if watch in (None, self.watchdog.watch_of(monitor)) else None
+        return monitor if watch is None or self.watchdog.watch_of(monitor) is watch else None
 
     async def note_alert(self, monitor_id: str, alert: dict[str, Any], frame: Frame) -> None:
         """Records a fired alert in a monitor's history and keeps the frame that fired it.
