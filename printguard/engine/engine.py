@@ -1934,8 +1934,12 @@ class Engine:
         printer = self.printers.get(message["printer_id"])
         if not printer:
             raise LookupError(f"no printer {message['printer_id']}")
-        if record.printer_ids and printer.id not in record.printer_ids:
-            raise PermissionError(f"{record.name} is not tagged for {printer.name}")
+
+        def check_tags() -> None:
+            if record.printer_ids and printer.id not in record.printer_ids:
+                raise PermissionError(f"{record.name} is not tagged for {printer.name}")
+
+        check_tags()
         try:
             adapter = accepts(printer, record.ext)
         except ValueError as exc:
@@ -1952,6 +1956,7 @@ class Engine:
             await self.watchdog.refresh(printer)
             if self.printers.get(printer.id) is not printer or printer.connection != connection or self.prints.get(record.id) is not record:
                 raise RuntimeError(f"{printer.name} or {record.name} was changed or removed meanwhile, so nothing was sent")
+            check_tags()
             status = printer.device_state["status"] if printer.device_state else DeviceStatus.UNKNOWN.value
             if status != DeviceStatus.IDLE.value:
                 raise RuntimeError(f"{printer.name} is {status}, so {record.name} was not sent")

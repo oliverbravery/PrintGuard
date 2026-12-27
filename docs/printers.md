@@ -174,7 +174,7 @@ Slicer thumbnails, estimated print times, filament estimates and printer models 
 
 ![A sliced vase in the 3D viewer with a layer slider, its print time, filament and temperatures](assets/print-viewer.png)
 
-Tagging a file with specific printers locks it so it can only ever start on those machines (only compatible printers are selectable). Untagged files can be sent to any compatible printer. If you delete a printer, files tagged exclusively for it keep their tag and won't start anywhere until you retag them. Either way, the printer must be idle when you hit **Print**, preventing accidental prints on top of an active job.
+Tagging a file limits it to the printers you choose. Untagged files can go to any compatible printer. If you delete a printer, files tagged exclusively for it keep their tag and won't start anywhere until you retag them. PrintGuard checks the tags again after it checks the printer is idle. Removing the file or printer, changing the connection or retagging the file for another printer during those checks stops the upload.
 
 Clicking **Print** pops up the printer's live bed camera first so you can double-check that the plate is on and clear before clicking **Start print**. It shows the camera linked to that printer's monitor (or the printer's own webcam if no monitor exists). Prints triggered via the REST API or MCP start immediately without the camera check.
 

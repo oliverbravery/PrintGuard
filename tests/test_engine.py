@@ -6602,7 +6602,7 @@ async def test_a_monitor_removal_cancelled_while_its_frames_are_deleted_still_fi
 
 
 @pytest.mark.parametrize("during", ["reading the printer", "loading the file"])
-@pytest.mark.parametrize("change", ["the printer is removed", "the printer moves", "the file is deleted"])
+@pytest.mark.parametrize("change", ["the printer is removed", "the printer moves", "the file is deleted", "the file is retagged"])
 async def test_nothing_is_sent_once_the_printer_or_file_changes_while_a_print_starts(during, change) -> None:
     platform = FakePlatform()
     http, load, waiting, answer = platform.http, platform.files.read, asyncio.Event(), asyncio.Event()
@@ -6637,10 +6637,14 @@ async def test_nothing_is_sent_once_the_printer_or_file_changes_while_a_print_st
         elif change == "the printer moves":
             await engine.request({"cmd": "printer.update", "id": printer_id, "patch": {"config": {"base_url": "http://other", "api_key": "k"}}})
             await engine.watchdog.refresh(engine.printers.get(printer_id))
+        elif change == "the file is retagged":
+            await engine.request({"cmd": "printer.add", "printer": {"name": "Second", **OCTOPRINT}})
+            second = next(pid for pid in engine.printers.items if pid != printer_id)
+            await engine.request({"cmd": "print.update", "id": "abcd1234", "patch": {"printer_ids": [second]}})
         else:
             await engine.request({"cmd": "print.remove", "id": "abcd1234"})
         answer.set()
-        with pytest.raises(RuntimeError, match="nothing was sent|has lost its file"):
+        with pytest.raises(RuntimeError, match="nothing was sent|has lost its file|not tagged for"):
             await start
         assert not [url for method, url in platform.http_calls if method == "POST" and url.endswith("/api/files/local")]
 
