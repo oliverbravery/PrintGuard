@@ -2709,6 +2709,7 @@ test("resetting the layout and removing a printer or a plugin each take a confir
   expect(await pinned()).toBeUndefined();
 
   await routeTo(page, "/printers/p1");
+  await expect(page.getByRole("heading", { name: "Printers", level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "Remove", exact: true }).click();
   expect(await sent(page, "printer.remove")).toBeUndefined();
   await pastDoublePress(page);
@@ -2716,6 +2717,7 @@ test("resetting the layout and removing a printer or a plugin each take a confir
   expect(await sent(page, "printer.remove")).toMatchObject({ id: "p1" });
 
   await routeTo(page, "/settings/plugins/demo");
+  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "Remove", exact: true }).click();
   expect(await sent(page, "plugin.remove")).toBeUndefined();
   await pastDoublePress(page);
