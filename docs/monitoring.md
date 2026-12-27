@@ -21,12 +21,14 @@ A monitor tells PrintGuard which camera to watch and when to raise an alert. If 
 ```mermaid
 flowchart LR
     frame["Camera frame"] --> score["Score 0 to 1"]
-    score --> rule{"Threshold and<br/>alert rule met?"}
+    score --> rule{"Alert rule met and<br/>cooldown over?"}
     rule -- "No" --> frame
-    rule -- "Yes" --> check{"Standard confirms<br/>or another model?"}
+    rule -- "Yes" --> model{"Model"}
+    model -- "Standard" --> check{"Whole view confirms?"}
     check -- "No" --> frame
-    check -- "Yes" --> act["Act and alert unless cooling down"]
-    act --> frame
+    check -- "Yes" --> alert["Raise an alert"]
+    model -- "Light or Legacy" --> alert
+    alert --> frame
 ```
 
 On a new install, Standard uses a threshold of 0.85 and the Two out of three rule. The latest score and at least one of the two before it must reach 0.85. PrintGuard needs all three readings before the first alert.
@@ -39,7 +41,7 @@ On a new install, Standard uses a threshold of 0.85 and the Two out of three rul
 
 Standard checks the whole view before raising the alert. That score must reach 0.75, or your threshold if it's lower. If it falls short, you'll still see the original score in History. The cooldown only starts when an alert fires. Standard skips the final check during cooldown.
 
-Standard uses a smaller model to skip quiet frames. A skipped frame counts as zero. After a high score the next two frames go straight to the main detector. These checks run locally even if you haven't installed [Second opinion](../plugins/second-opinion).
+Standard uses a smaller model to skip quiet frames. A skipped frame counts as zero. After a high score the next two frames go straight to the main detector. These checks run locally. If you also use [Second opinion](../plugins/second-opinion), it can [check the alert](notifications.md#checking-an-alert) before PrintGuard pauses or cancels the print or sends a notification.
 
 Light and Legacy count consecutive detections. To use this rule with Standard, switch off Two out of three in Tune.
 

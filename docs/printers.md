@@ -92,7 +92,9 @@ PrintGuard maintains a single persistent connection and listens to pushed report
 
 Stock firmware on the K1, K2, Ender-3 V3, Hi series and CR-10 SE exposes the same local WebSocket that Creality Print uses. Add the printer by IP or hostname. PrintGuard connects on port `9999` for status/control and port `80` for uploading prints. There is no password, so keep the printer on a trusted network. If your printer is rooted and running Moonraker, add it as **Klipper (Moonraker)** instead.
 
-PrintGuard holds one persistent WebSocket connection and reconnects if the printer stays silent for 20 seconds. Because the firmware doesn't send direct command acknowledgements, PrintGuard confirms a pause, resume, cancel or heater change by waiting up to 10 seconds for the printer's pushed state to reflect it. While the printer is pausing, stopping, resuming or starting a print, its state shows as unknown and monitors keep their current watching state.
+PrintGuard keeps a WebSocket open and reconnects after 20 seconds of silence. Creality's firmware doesn't acknowledge commands directly. If you pause, resume, cancel or change a heater temperature, PrintGuard waits up to 10 seconds for the printer to report the change.
+
+While the printer starts, pauses, resumes or stops a print, its status shows as unknown. A monitor that's already watching keeps watching. A monitor on standby stays on standby.
 
 K1 printers on firmware older than 1.3.5.22, plus K1 SE and Ender-3 V3 printers with Creality's camera fitted, serve an MJPEG stream on port `8080` which PrintGuard registers automatically. The K2, Hi and newer K1 firmware use custom WebRTC signalling instead; put [go2rtc](https://github.com/AlexxIT/go2rtc) in front of the camera and add it as a [stream URL](cameras.md#stream-urls).
 
@@ -286,7 +288,9 @@ OctoPrint and Moonraker normally report relative webcam paths like `/webcam/?act
 | Any other port (e.g. reverse proxy on `http://nas.lan:8080`) | That same port (`http://nas.lan:8080/webcam/?action=stream`) |
 | No explicit port | The exact registered address |
 
-If you run OctoPrint in Docker mapped as `5000:80`, PrintGuard can't tell it apart from a bare port-5000 OctoPrint install, so it checks port 80 for the webcam. Either publish it on a different port or configure an absolute webcam URL inside OctoPrint (PrintGuard uses absolute URLs as given). If a webcam URL points to loopback (`127.0.0.1`), PrintGuard substitutes the printer's registered host IP, so the webcam server needs to bind to the network rather than loopback only. Existing working cameras aren't overwritten by refreshes or updates.
+If you've mapped OctoPrint to `5000:80` in Docker, PrintGuard still looks for the webcam on port 80. Publish OctoPrint on a different port or enter the full webcam URL in OctoPrint.
+
+If the webcam URL uses `127.0.0.1`, PrintGuard substitutes the printer's registered host. The webcam server needs to accept connections from the network. Refreshing or updating PrintGuard leaves working cameras alone.
 
 For Moonraker webcams configured as MediaMTX or go2rtc WebRTC streams, PrintGuard pulls from their WHEP endpoint. For `camera-streamer` (which doesn't expose WHEP), PrintGuard looks for its MJPEG stream beside the snapshot or WebRTC path. Janus (without an MJPEG/snapshot fallback), iframe and jMuxer webcams aren't auto-registered; add their RTSP or MJPEG feed manually as a [stream URL](cameras.md#stream-urls).
 

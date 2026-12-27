@@ -23,8 +23,7 @@ PrintGuard has no built-in login. Anyone who can reach the dashboard on port `80
 - [Staying up to date](#staying-up-to-date)
 
 > [!CAUTION]
-> Never port-forward `8000`, `8554` or `1935` directly to the internet. Every option below keeps
-> everything working (including live video) because HLS streams travel over plain HTTP on port `8000`.
+> Never forward ports `8000`, `8554` or `1935` directly to the internet. The dashboard and live video both use port `8000`, so you can watch remotely without exposing the camera ports.
 
 ## What listens where
 
@@ -55,7 +54,9 @@ If the hub connects to your cameras, you only need port `8000`. The default Comp
 
 Anyone who can reach `8554` or `1935` can publish a stream or replace one on the same path. Keep these ports on a trusted network. Reading streams requires a random login that PrintGuard generates at startup.
 
-The desktop app binds the same ports on all interfaces of your computer, so keep the same caution in mind on untrusted Wi-Fi. On the desktop app, internal ports `9997` (MediaMTX API) and `8888` (HLS muxer) listen on loopback, send no CORS headers and require a fresh random credential passed via environment variables on every launch (never written to disk), protecting them against browser DNS-rebinding tricks.
+The desktop app listens on the same ports on all network interfaces. Bear that in mind if you take a laptop running PrintGuard onto public Wi-Fi.
+
+The desktop app keeps the MediaMTX API (`9997`) and HLS muxer (`8888`) on loopback. Both omit CORS headers and require a random credential that changes each time you open the app. PrintGuard passes it through the environment and never writes it to disk.
 
 ## Choosing an approach
 
@@ -70,7 +71,7 @@ The desktop app binds the same ports on all interfaces of your computer, so keep
 
 ## Option 1: Tailscale
 
-This is what I use for my own private hub. Nothing touches the public internet and your tailnet handles authentication automatically.
+I use Tailscale for my own hub. It lets me check a print from my phone without making the dashboard public.
 
 1. Install [Tailscale](https://tailscale.com/download) on the hub host and your phone/laptop, then run `tailscale up`.
 2. Visit `http://<hub-machine-name>:8000` from any device on your tailnet (or invite other users from the Tailscale admin console).
@@ -152,13 +153,22 @@ Every entry must include its scheme (`http` or `https`). Case, default ports (`:
 
 Requests for an unlisted host receive a `403` explaining the exact `PRINTGUARD_ORIGINS` line to add (logged once per unique host up to 32 hosts). Requests missing a `Host` header also get a `403`. WebSockets close silently, so check the hub log if the dashboard hangs on connecting. This check applies to the REST API, MCP server and `/api/health` too, so point uptime monitors at a local IP/name or add their hostname to `PRINTGUARD_ORIGINS`.
 
-Both `Host` and `X-Forwarded-Host` are checked, so it works out of the box behind Tailscale, Cloudflare and `oauth2-proxy`.
+If you use a proxy, PrintGuard checks both `Host` and `X-Forwarded-Host`.
 
-PrintGuard also validates the `Origin` header on browser requests to WebSockets, uploads, camera streams, REST API and MCP, requiring it to match the request's own scheme/host/port or an entry in `PRINTGUARD_ORIGINS`. Behind a TLS-terminating proxy, make sure your proxy sends `X-Forwarded-Proto` (`http`, `https`, `ws` or `wss`; invalid values simply disable self-matching while still allowing listed origins). Non-browser clients (scripts, AI agents) send no `Origin` and are allowed on HTTP endpoints; WebSockets always require a valid `Origin` because only browsers open them. That stops another browser tab from piggybacking on your auth-proxy session cookie to control your printers.
+### Browser requests
 
-The dashboard also works under a path, such as `https://example.com/printguard/` (with the trailing slash) or a Home Assistant Ingress panel, as long as your proxy forwards WebSockets and passes the `Origin` header through. List the address you open the proxy at in `PRINTGUARD_ORIGINS` if the table above says it needs one. A plugin's sign-in is the exception. The provider sends you back to `/oauth/callback` at the root of that address, so sign a plugin in at the hub's own address and use it under the path afterwards.
+For WebSockets, uploads, camera streams, REST and MCP, PrintGuard checks the browser's `Origin` against the request's scheme, host and port or an entry in `PRINTGUARD_ORIGINS`. This stops another site open in your browser from using your signed-in session to control a printer.
 
-The dashboard also sends `X-Frame-Options: SAMEORIGIN` and `Content-Security-Policy: frame-ancestors 'self'` to block clickjacking. Any origin listed in `PRINTGUARD_ORIGINS` (like a Home Assistant instance embedding PrintGuard) is added to `frame-ancestors` (and `X-Frame-Options` is omitted in that case because it can't express multiple origins).
+- If your proxy handles TLS, pass `X-Forwarded-Proto` as `http`, `https`, `ws` or `wss`. An invalid value means only listed origins can match.
+- A script can make HTTP requests without an `Origin` header. WebSockets always need a valid `Origin`.
+
+### Serving the dashboard under a path
+
+You can use a path such as `https://example.com/printguard/` (keep the trailing slash) or a Home Assistant Ingress panel. Forward WebSockets and pass the `Origin` header through. Check the table above to see if you need to add the proxy address to `PRINTGUARD_ORIGINS`.
+
+For plugin sign-in, open the hub at its own address first. The provider returns you to `/oauth/callback` at the root of the site. Once you're signed in you can use the plugin under the path.
+
+By default, the dashboard sends `X-Frame-Options: SAMEORIGIN` and `Content-Security-Policy: frame-ancestors 'self'`. When you list extra origins in `PRINTGUARD_ORIGINS`, PrintGuard adds them to `frame-ancestors` so those sites can embed the dashboard. It omits `X-Frame-Options` because that header can't list several origins.
 
 ## Plugins
 

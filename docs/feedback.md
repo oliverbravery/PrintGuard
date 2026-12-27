@@ -128,7 +128,7 @@ The [Cloudflare Worker](../feedback-worker) stores uploads in a private R2 bucke
 
 I use these pictures to train PrintGuard's detection models. The models are available under [AGPL-3.0-only](../models/LICENSE.md). Commercial licences for closed source use help pay for hosting and development.
 
-Your hub doesn't include your IP in the payload, though the Worker sees your public IP on the incoming HTTP request like any web server does. It only uses it to enforce the per-network daily limit below:
+The Worker sees your public IP address when it receives an upload. It uses a keyed hash of the address to limit requests from the same network, then discards the address. The Worker keeps no logs or traces.
 
 | What the Worker stores | Retention | Purpose |
 |---|---|---|
@@ -136,11 +136,11 @@ Your hub doesn't include your IP in the payload, though the Worker sees your pub
 | Your hub ID with today's frame count, plus IDs and sizes of frames sent today | Until 03:00 UTC the next day | Per-hub daily limit and deduplicating retries |
 | Your hub ID or IP hash with this minute's request count | 1 minute | Basic burst rate-limiting |
 
-Your raw IP address is never written to storage, the hash can't be reversed without the Worker's secret key, and the Worker keeps no logs or traces.
-
 ## Limits
 
-Because I run the inbox on Cloudflare's free tier out of pocket, there are a few hard caps to keep storage and requests within budget. If a print hits a limit, the remaining frames stay queued on your hub and automatically retry once the limit resets (or after 6 hours if the inbox is full, closed or unreachable, or sooner if the Worker reports a reset time).
+I limit how much the training inbox can store and how many requests it makes to keep it within Cloudflare's free tier. If you reach a limit, the remaining pictures stay on your hub until it resets.
+
+If the inbox is full, closed or unreachable, PrintGuard tries again in six hours, or sooner if the Worker gives it a reset time.
 
 | Limit | Cap | Message in the UI |
 |---|---|---|
@@ -160,7 +160,9 @@ A selected frame counts once towards the daily limit. The 5 GB limit includes th
 
 The hub removes control characters from printer model names. The Worker rejects control characters and RFC 2047 encoded words in labels, incomplete JPEGs and pictures larger than 4096 × 4096 pixels.
 
-I count each R2 request the Worker attempts, including failed writes and each page of a bucket recount. A same-day retry uses a duplicate check even though it takes no extra upload slot. I keep only the totals for today and the previous 31 UTC dates so the window covers a full billing month even when it starts partway through a day. At midnight the oldest day drops out. Downloads through my pull script and any other use of the Cloudflare account sit outside these limits.
+The Worker counts every R2 request it attempts, including failed writes and each page it reads when counting files. A retry on the same day still needs a duplicate check.
+
+I keep totals for today and the previous 31 UTC dates. That covers a full billing month even if it starts partway through a day. At midnight UTC the oldest day drops out. Downloads through my pull script and other Cloudflare account activity fall outside these limits.
 
 ## Having your frames deleted
 

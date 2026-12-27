@@ -108,9 +108,15 @@ What you get back depends on the operation.
 | `503` | `/classify` queue is full (2 scoring + 8 waiting); includes `Retry-After: 1` |
 | `504` | Engine didn't finish within the command timeout |
 
-Unknown fields in request bodies are ignored, `null` leaves existing fields untouched, and out-of-range numeric settings are clamped rather than rejected. Strings or booleans passed where numbers are expected return `422` (never coerced). Three things are strictly rejected instead of clamped: heater targets outside 0 to 350°C (nozzle) or 0 to 150°C (bed), an `mqtt` port outside 1 to 65535 (or non-integer), and enabling `mqtt` without a `host`. Printer configs, notifier configs and `mqtt` return `400` if a value doesn't match the field's declared type (everything is text except `mqtt.enabled` and `mqtt.tls`), or if `mqtt` contains unknown keys.
+For most settings, PrintGuard ignores unknown fields, leaves existing values alone for `null` and limits numbers to the supported range. If a numeric field in the request schema gets a string or a boolean, the API returns `422`.
 
-Command timeouts are enforced by the engine identically across REST, MCP and plugins:
+A few settings have stricter checks.
+
+- Heater targets must be between 0 and 350°C for the nozzle or 0 and 150°C for the bed.
+- To enable MQTT, provide a `host`. If you set a `port`, use a whole number from 1 to 65535. Unknown keys in `mqtt` return `400`.
+- Printer, notifier and MQTT settings must match their declared types or you'll get `400`. Apart from the MQTT port and the two booleans `mqtt.enabled` and `mqtt.tls`, these values are strings.
+
+The engine uses the same timeouts for REST, MCP and plugins.
 
 | Operation | Timeout |
 |---|---|

@@ -149,9 +149,12 @@ Give the reader a reason to grant each permission. For example, Picture in pictu
 
 ### Icon, media and README
 
-`icon`, `media` and `README.md` power your plugin's detail page (icon beside the title, media images in a gallery at the top, README rendered below). GitHub installs load these from the pinned commit; zip installs read them from inside the archive. Because they never execute inside the sandbox, SVGs are allowed here even though they aren't allowed in `assets`.
+PrintGuard shows `icon` beside the plugin name and the images in `media` above your README. You can use SVGs here because these images stay outside the sandbox. You can't use them in `assets`.
 
-READMEs render as strict Markdown: headings, paragraphs, lists, links, images, code blocks, tables and blockquotes are preserved (along with `align` on table cells/paragraphs and `width`/`height` on images). Everything else (`<details>`, forms, video, inline SVG, `style`, `class`, task checkboxes) is stripped to plain text. On GitHub installs, relative links and images resolve against your plugin folder at the pinned commit (external images from other hosts are blocked). Zip installs have no base URL, so relative links are inactive and only images listed in `media` show in the gallery.
+The README supports headings, paragraphs, lists, links, images, code blocks, tables and blockquotes. You can set `align` on table cells and paragraphs and `width` or `height` on images. PrintGuard strips unsupported markup such as `<details>`, forms, video, inline SVG, styles, classes and task checkboxes.
+
+- For a GitHub install, relative links and images point to the plugin folder at the pinned commit. PrintGuard blocks images from other hosts.
+- For a zip, include the README and list gallery images in `media`. Relative links have no base URL. If the zip matches a verified plugin, PrintGuard uses the [catalogue copy](plugins.md#verified-and-third-party) of the README and images.
 
 ### Surfaces
 
@@ -483,7 +486,11 @@ plugin.on("http", (event, ctx) => {
 
 JSON responses arrive parsed, other responses arrive as strings, and `binary: true` returns base64. Remember to include `"http"` in `events`.
 
-Redirects aren't followed (the 3xx status comes back in `http`), setting a custom `Host` header is refused, and responses over 256 KB (decompressed, before base64) or non-gzip encodings fail without emitting `http` (UI requests show an error toast; worker requests log to the hub log). Error messages omit URLs, headers and names (since any `state:read` plugin hears hub errors), reporting only the error class like `ConnectTimeout` while full details go to the log.
+PrintGuard returns redirects as `3xx` responses in `http`. It won't follow them or let you set a custom `Host` header.
+
+Responses over 256 KB after decompression and before base64 encoding fail without an `http` event. The same happens with compression formats other than gzip. The dashboard shows an error for UI requests. Worker errors go to the hub log.
+
+Plugins with `state:read` can hear hub errors, so the message gives the error class (for example `ConnectTimeout`) and omits URLs, headers and names. Check the hub log for details.
 
 ### Sockets
 
@@ -546,7 +553,11 @@ For OAuth services, declare `oauth` and use `{{secret.oauth}}` (PrintGuard runs 
 }
 ```
 
-Never hardcode a client ID in the manifest (it's stripped on install); users register their own app using the redirect URI shown in PrintGuard (see [Credentials](plugins.md#credentials)). Both `authorize_url` and `token_url` must be plain `https://` URLs with ASCII hosts and no wildcards or credentials (query strings on `authorize_url` are kept; local URLs need `net:local`). Changing either URL in an update signs users out and requires re-consent, and token responses over 64 KB fail the sign-in.
+PrintGuard strips client IDs from the manifest during installation. Each user [registers their own app](plugins.md#credentials) with the redirect URI shown in PrintGuard.
+
+Use `https://` for `authorize_url` and `token_url`. Both need ASCII hostnames without wildcards or credentials. PrintGuard keeps query strings on `authorize_url`. Local addresses require `net:local`.
+
+Changing either URL signs users out. They'll need to approve the change and sign in again. A token response over 64 KB fails the sign-in.
 
 ## Talking to other plugins
 
@@ -618,7 +629,9 @@ The hub calls the same hook in a fresh VM with `request.identify` and `request.r
 
 ### Working with layers
 
-With `print:preview`, `request.print` can carry `layer`, `layers`, `meta`, `thumbnail` and `preview`. The preview is a top view of the expected print through that layer. Either image can be null. A separate `print:gcode` grant gives that worker `print.gcode` for this layer only. It is null without permission or if the layer is too large. A percentage alone can't tell you which layer is printing. See [Printers](printers.md) for the supported jobs and formats.
+With `print:preview`, `request.print` can include `layer`, `layers`, `meta`, `thumbnail` and `preview`. The preview shows the print from above up to the current layer. Either image can be null.
+
+To read the G-code for the current layer, request `print:gcode` too. The worker gets `print.gcode` as null without permission or if the layer is too large. Print progress alone can't identify a layer. See [Printers](printers.md) for supported jobs and formats.
 
 To add context for another verifier, request `print:context` and `print:preview`. The hub only calls this hook when it has a matching print. It gets the first three rows of the table above. The verifier also needs `print:preview` to receive context.
 
