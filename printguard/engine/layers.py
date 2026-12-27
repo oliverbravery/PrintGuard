@@ -158,6 +158,8 @@ async def current(platform: Platform, printer: Printer, *, raw: bool) -> dict[st
     try:
         data = None
         async with printer.indexing:
+            if printer.active_print is not record:
+                return None
             index = printer.layer_index
             if index is None:
                 data = await files.read(record.file_key)

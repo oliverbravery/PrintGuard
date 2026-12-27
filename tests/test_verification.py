@@ -8,10 +8,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fakes import FakePlatform
-from test_engine import _pushes, _register_printer, running_engine
+from test_engine import _pushes, _register_printer, as_an_alert_fires, running_engine, until
 from test_second_opinion import CLOUD, installed
 
 from printguard.engine import monitors, verification, watchdog
+from printguard.engine.engine import Engine
 from printguard.server.plugins import WasmPluginRuntime
 
 
@@ -34,12 +35,6 @@ async def enable(engine, **patch):
     await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"notify": True, "consecutive": 1, **patch}})
     await engine.request({"cmd": "monitor.verification", "id": mid, "verifier": "second-opinion", "context_plugin": "layer-supports"})
     return mid
-
-
-async def until(ready):
-    async with asyncio.timeout(5):
-        while not ready():
-            await asyncio.sleep(0.01)
 
 
 async def test_a_real_check_uses_the_matching_layer_without_broadcasting_private_data(platform):
@@ -321,19 +316,27 @@ def held(platform, answer="dismissed"):
     return started, release
 
 
-async def test_a_check_from_the_last_print_does_not_hold_back_the_next_ones_alert(platform):
+@pytest.mark.parametrize("read_idle", ["as the alert fires", "during the check"])
+async def test_a_check_from_the_last_print_does_not_hold_back_the_next_ones_alert(platform, read_idle):
     started, release = held(platform)
     async with running_engine(platform, [20]) as (engine, events):
         printer_id = await _register_printer(engine)
         printer = engine.printers.get(printer_id)
         await engine.watchdog.refresh(printer)
         mid = await enable(engine, printer_id=printer_id)
+
+        async def read(status):
+            platform.device_status = status
+            await engine.watchdog.refresh(printer)
+
+        if read_idle == "as the alert fires":
+            as_an_alert_fires(engine, lambda: read("Operational"))
         platform.failing = True
         await asyncio.wait_for(started.wait(), 3)
         await until(lambda: mid not in engine.watchdog.responding)
-        for status in ("Operational", "Printing"):
-            platform.device_status = status
-            await engine.watchdog.refresh(printer)
+        if read_idle == "during the check":
+            await read("Operational")
+        await read("Printing")
         await until(lambda: platform.plugin_runtime.check.await_count == 2)
         assert sum(event["event"] == "alert" for event in events) == 2
         release.set()
@@ -349,6 +352,45 @@ async def test_stopping_the_hub_during_a_check_sends_the_push_unchecked(platform
         await asyncio.wait_for(started.wait(), 3)
         assert not _pushes(platform)
     assert len(_pushes(platform)) == 1
+
+
+async def test_a_notifier_that_never_answers_does_not_hold_up_a_stop(platform, monkeypatch):
+    monkeypatch.setattr(watchdog, "CLOSE_PUSH_S", 0.2)
+    started, _ = held(platform)
+    answer = platform.http
+
+    async def http(method, url, **request):
+        if url == "http://ntfy/topic":
+            await asyncio.Event().wait()
+        return await answer(method, url, **request)
+
+    platform.http = http
+    engine = Engine(platform)
+    await engine.start()
+    await engine.request({"cmd": "camera.add", "name": "c", "source": {"kind": "fake", "fps": 20}})
+    await engine.request({"cmd": "monitor.add", "monitor": {"camera_id": engine.cameras.values()[0].id}})
+    await enable(engine)
+    platform.failing = True
+    await asyncio.wait_for(started.wait(), 3)
+    async with asyncio.timeout(2):
+        await engine.stop()
+
+
+async def test_another_printers_news_leaves_a_check_on_an_idle_one_alone(platform):
+    platform.device_status = "Operational"
+    started, release = held(platform)
+    async with running_engine(platform, [20]) as (engine, events):
+        printer_id = await _register_printer(engine)
+        await engine.watchdog.refresh(engine.printers.get(printer_id))
+        mid = await enable(engine, printer_id=printer_id, override=True, cooldown_s=0)
+        platform.failing = True
+        await asyncio.wait_for(started.wait(), 3)
+        for _ in range(3):
+            engine.watchdog.follow_printers()
+            await asyncio.sleep(0.1)
+        assert sum(event["event"] == "alert" for event in events) >= 2 and mid in engine.watchdog._checking
+        assert platform.plugin_runtime.check.await_count == 1 and not _pushes(platform)
+        release.set()
 
 
 async def test_a_saved_selection_survives_a_restart_but_a_camera_removal_clears_it(platform):

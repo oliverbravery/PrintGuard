@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar
 from . import credentials
 from .cameras import CAMERA_DEFAULTS
 from .integrations import INTEGRATIONS
-from .monitors import monitor_watching
+from .monitors import ENDED_STATUSES, monitor_watching
 from .platform import FrameSource
 
 if TYPE_CHECKING:
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 START_CONFIRM_S = 120.0
+PrintRun = tuple[tuple[str, dict[str, Any]], int]
 
 
 class _Identified(Protocol):
@@ -201,6 +202,7 @@ class Printer:
         device_state: Last normalised state polled from the service, or None.
         reported_status: The last status the service could actually report,
             kept through an outage and a restart, or None before the first.
+        prints_ended: How many prints it has reported over.
         tracked_print: A library start awaiting confirmation or in progress.
         layer_index: The preview data for that start, built on demand.
         indexing: Held while it is built, so checks that overlap share one.
@@ -213,6 +215,7 @@ class Printer:
     model: str = ""
     device_state: dict[str, Any] | None = None
     reported_status: str | None = None
+    prints_ended: int = 0
     tracked_print: PrintFile | None = None
     layer_index: LayerIndex | None = None
     indexing: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
@@ -244,6 +247,16 @@ class Printer:
         return self.tracked_print if self._pending_until is None else None
 
     @property
+    def connection(self) -> tuple[str, dict[str, Any]]:
+        """The service it is reached through and how, which an edit replaces."""
+        return self.provider, self.config
+
+    @property
+    def print_run(self) -> PrintRun:
+        """What tells the print it is on from the next one, and from one on the printer an edit replaces it with."""
+        return self.connection, self.prints_ended
+
+    @property
     def online(self) -> bool:
         """Whether the service last reported a reachable state."""
         return bool(self.device_state) and self.device_state["status"] not in ("offline", "unknown")
@@ -261,6 +274,8 @@ class Printer:
         changed = state != self.device_state
         self.device_state = state
         if self.online:
+            if state["status"] in ENDED_STATUSES and self.reported_status not in ENDED_STATUSES:
+                self.prints_ended += 1
             self.reported_status = state["status"]
         if self.tracked_print:
             pending = self._pending_until

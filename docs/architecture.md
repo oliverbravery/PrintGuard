@@ -268,11 +268,11 @@ sequenceDiagram
     S->>V: transform (rotate, crop, adjust)
     S->>E: _infer_camera(camera, rgb)
     E->>P: Score the view, screening and confirming for Standard
-    P-->>E: classification and any confirmation
-    E-->>S: result, confirmed
-    S->>E: _on_result(camera, frame, result, confirmed)
+    P-->>E: classification and the highest threshold the whole view supports, for the monitors watching at the start
+    E-->>S: result, supports
+    S->>E: _on_result(camera, frame, result, supports)
     E-->>E: defect_score, record in history, emit result (up to 5 Hz)
-    E->>W: on_score(monitor, frame, score, confirmed), answering the streak and whether it fired
+    E->>W: on_score(monitor, frame, score, ts, confirmed), answering the streak and whether it fired
     alt sustained defect under the selected rule, outside the cooldown
         W-->>W: start the cooldown
         opt the monitor pauses or cancels and verifies its alerts
@@ -305,7 +305,7 @@ sequenceDiagram
 
 Standard and Light end with a temperature-scaled sigmoid so their output is directly a calibrated `defect_score`; Legacy computes `0.5 * (1 + tanh((success² - failure²) / 2))` in float64 against its two class prototypes. All three use `0.5` as the decision boundary.
 
-`_on_result` fans out each inference to all watching monitors on that camera, recording into in-memory [`engine/history.py`](../printguard/engine/history.py) (1,440 one-minute rollup buckets = 24 hours of watching, plus the latest 50 alerts). Alert snapshots persist on disk via [Print reviews](#print-reviews).
+`_on_result` fans out each inference to the monitors on that camera that were watching when it began and still are, so a frame from before a print started never counts against it. It records into in-memory [`engine/history.py`](../printguard/engine/history.py) (1,440 one-minute rollup buckets = 24 hours of watching, plus the latest 50 alerts). Alert snapshots persist on disk via [Print reviews](#print-reviews).
 
 Standard screens each view with MobileNetV4 unless a monitor on that camera had a hit in the last two observations. A skipped view scores zero. The main TinyViT scores the remaining views and the highest score wins. The watchdog keeps two flags per monitor. It needs a full three observations, with the latest and one previous score at or above the threshold. A second TinyViT checks the whole transformed frame, resized directly to 224 × 224. A score below 0.75, or below the monitor's threshold if that's lower, vetoes an alert without consuming the cooldown or losing earlier evidence. If that check errors, the alert goes ahead and the error is reported. Monitors on one camera share inference, including the final check. The startup benchmark times the main detector. Live latency includes all stages.
 
@@ -317,7 +317,7 @@ With `verify` on, a monitor that pauses or cancels waits for its [verifier](noti
 
 Alert-only pushes and identification without `verify` run in a separate task, started before the frame is stored, that releases the response slot without waiting for the check. Of those, only alert-only pushes wait. A diagnosis can arrive before or after the snapshot is stored and is linked by monitor and alert timestamp. Up to two checks run concurrently. `timeout_s` covers the wait for a slot, the preparation and the HTTP request, which has no separate limit here. Once the printer reports the print over, its check no longer holds back new alerts, and `Watchdog.close` lets an alert still waiting on one go ahead. The optional context worker receives [layer data](printers.md#layer-previews-for-plugins) from a confirmed library job. The selected verifier gets its own permitted data and a bounded note or picture. `PluginRuntime.check` returns a private result with no store writes or effects. An HTTP descriptor uses the same network policy as `plugin.http`, returning the answer only to that verifier. See the [worker contract](plugin-development.md#checking-defect-alerts).
 
-Triggering an alert starts `cooldown_s` (cleared when the printer finishes, preserved across pauses). Push notifications enforce a 30 s floor per monitor/outcome. Printer actions retry 3 times (`1 s` apart within `ACT_DEADLINE_S`), treating already-paused/finished states appropriately, and retry failed or unconfirmed stops after `ACT_FAILED_COOLDOWN_S` regardless of cooldown. Streaks clear on standby, camera swap, disconnect or stall. All notifiers fire in parallel with a 30 s timeout each.
+Triggering an alert starts `cooldown_s` (cleared when the printer finishes, preserved across pauses). Push notifications enforce a 30 s floor per monitor/outcome. Printer actions retry 3 times (`1 s` apart within `ACT_DEADLINE_S`) and only ever go to the `print_run` that set them off, treating already-paused/finished states appropriately, and retry failed or unconfirmed stops after `ACT_FAILED_COOLDOWN_S` regardless of cooldown. Streaks clear on standby, camera swap, disconnect or stall. All notifiers fire in parallel with a 30 s timeout each.
 
 Disk writes always run *after* print protection: inference and watchdog alerts happen first, and state/storage errors emit `error` events without ever interrupting a pause or alert.
 
@@ -419,6 +419,7 @@ Watchdog constants ([`engine/watchdog.py`](../printguard/engine/watchdog.py)):
 | `RESTART_AFTER_S`, `RESTART_COOLDOWN_S` | 15 s, 60 s | Camera re-attach trigger and cooldown |
 | `ACT_ATTEMPTS`, `ACT_RETRY_S` | 3, 1 s | Printer action retries and spacing |
 | `ACT_DEADLINE_S` | 45 s | Total retry budget (plus adapter `slow_action_s`) |
+| `CLOSE_PUSH_S` | 5 s | How long a stopping hub gives a push that was waiting on a check |
 | `ACT_FAILED_COOLDOWN_S` | 30 s | Retry floor after a failed/unconfirmed stop |
 | `NOTIFY_COOLDOWN_S` | 30 s | Minimum gap between same-outcome defect pushes |
 
