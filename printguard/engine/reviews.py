@@ -1244,6 +1244,8 @@ class ReviewLibrary:
             OSError: If a file could not be deleted, once the rest were tried.
         """
         review.frames = [kept for kept in review.frames if kept not in frames]
+        if review.status == "ready" and not review.frames:
+            review.status = "dismissed"
         outcomes = await asyncio.gather(*(self._platform.files.remove(frame_key(review.id, frame["id"])) for frame in frames), return_exceptions=True)
         _raise_first(outcomes)
 

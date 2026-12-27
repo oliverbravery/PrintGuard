@@ -17,6 +17,9 @@ from . import sockets
 if TYPE_CHECKING:
     from .registry import Plugin
 
+CAMERA_OPEN_WAIT_S = 25.0
+"""Time allowed for the first frame when opening or waking a camera."""
+
 PLUGIN_HEADER = "X-PrintGuard-Plugin"
 """The header on every request, sign-in and socket made for a plugin. The hub
 refuses whatever arrives carrying it, so a plugin that may reach this network

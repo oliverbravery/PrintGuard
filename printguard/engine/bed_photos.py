@@ -9,11 +9,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .monitors import monitor_on
-from .platform import Frame
+from .platform import CAMERA_OPEN_WAIT_S, Frame
 
 if TYPE_CHECKING:
     from .engine import Engine
-    from .registry import Printer, PrintFile
+    from .registry import Printer, PrintFile, PrintRun
     from .reviews import Review
 
 
@@ -42,12 +42,12 @@ class BedPhotos:
         return self.engine.settings["feedback"] == "ask" and self.engine.settings["bed_photos"]
 
     async def fresh(self, camera_id: str) -> Frame | None:
-        """Waits briefly for a new frame, leaving inference and other viewers alone."""
+        """Waits for a new frame, leaving inference and other viewers alone."""
         start = time.time()
         self.waking[camera_id] += 1
         self.engine.sync_cameras()
         try:
-            async with asyncio.timeout(5):
+            async with asyncio.timeout(CAMERA_OPEN_WAIT_S):
                 while True:
                     frame = await self.engine.camera_frame(camera_id)
                     if frame and frame.ts >= start:
@@ -72,11 +72,11 @@ class BedPhotos:
             if status not in ("preparing", "printing"):
                 self.pending.pop(mid, None)
             if previous == "idle" and status == "preparing" and mid not in self.pending:
-                self.engine._hold("capture the preparing plate", self._capture(monitor, printer))
+                self.engine._hold("capture the preparing plate", self._capture(monitor, printer, printer.print_run))
             if previous == "printing" and status == "idle" and outcome == "finished":
                 review = self.engine.reviews.running(mid)
                 if review and not review.bed:
-                    self.engine._hold("capture the finished print", self._capture(monitor, printer, review))
+                    self.engine._hold("capture the finished print", self._capture(monitor, printer, printer.print_run, review))
 
     def before_start(self, printer: Printer, record: PrintFile) -> None:
         """Uses only frames already captured before the file is sent to the printer."""
@@ -96,9 +96,11 @@ class BedPhotos:
         if frame and cutoff - 3 <= frame.ts <= cutoff:
             await self._remember(monitor, frame, record)
 
-    async def _capture(self, monitor: dict[str, Any], printer: Printer, review: Review | None = None) -> None:
+    async def _capture(self, monitor: dict[str, Any], printer: Printer, run: PrintRun, review: Review | None = None) -> None:
         frame = await self.fresh(monitor["camera_id"])
-        if not frame or not self._enabled(monitor) or (printer.device_state or {}).get("status") != ("idle" if review else "preparing"):
+        if not frame or not self._enabled(monitor) or printer.print_run != run:
+            return
+        if (printer.device_state or {}).get("status") != ("idle" if review else "preparing"):
             return
         if not review:
             await self._remember(monitor, frame, None)

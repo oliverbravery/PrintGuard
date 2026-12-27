@@ -31,7 +31,7 @@ from .history import MonitorHistory
 from .integrations import INTEGRATIONS, DeviceAction, DeviceStatus, integrations_meta
 from .monitors import ALERT_RULE, MONITOR_DEFAULTS, monitor_on, monitor_watching, persisted_monitor, sanitise_monitor, sanitise_verification, settle_override, stored_monitor
 from .notifiers import NOTIFIERS, notifiers_meta
-from .platform import PLUGIN_HEADER, Frame, FrameSource, Platform, as_chunks, plain_failure
+from .platform import CAMERA_OPEN_WAIT_S, PLUGIN_HEADER, Frame, FrameSource, Platform, as_chunks, plain_failure
 from .printers import PREHEAT_DEFAULTS, connection_settings, sanitise_printer, sanitise_targets
 from .prints import accepts, extension, printer_filename, sanitise_name, sanitise_printers, stored_print
 from .registry import (
@@ -61,7 +61,6 @@ RESULT_EVENT_INTERVAL_S = 0.2
 REATTACH_EVERY_TICKS = 10
 REQUEST_TIMEOUT_S = 15.0
 READ_BACK_S = 5.0
-CAMERA_OPEN_WAIT_S = 25.0
 CAMERA_SETTLE_S = 10.0
 CAMERAS_OPENED_IN_TURN = 4
 RUNTIME_LOAD_ALLOWANCE_S = 60.0
@@ -750,7 +749,7 @@ class Engine:
         if command in ("printer.action", "printer.heat"):
             printer = self.printers.get(message["id"]) if isinstance(message.get("id"), str) else None
             return self._send_allowed(printer) + READ_BACK_S if printer else REQUEST_TIMEOUT_S
-        if command == "camera.add":
+        if command in ("camera.add", "review.bed"):
             return REQUEST_TIMEOUT_S + CAMERA_OPEN_WAIT_S
         if command == "printer.cameras.refresh":
             return REQUEST_TIMEOUT_S + CAMERA_OPEN_WAIT_S * CAMERAS_OPENED_IN_TURN
