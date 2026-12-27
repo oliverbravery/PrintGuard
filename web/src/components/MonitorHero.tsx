@@ -158,7 +158,7 @@ function TunePane({ monitor }: { monitor: Monitor }) {
           min={0.05}
           max={0.95}
           step={0.01}
-          hint="The risk score a frame needs to hit to count as a defect. Raise it to cut false alarms, or lower it to catch subtler failures."
+          hint="Raise the threshold if you get false alarms. Lower it if PrintGuard misses failures."
           onChange={(v) => updateMonitor(monitor.id, { threshold: v })}
         />
       </Block>
@@ -186,7 +186,7 @@ function TunePane({ monitor }: { monitor: Monitor }) {
             max={30}
             step={1}
             format={String}
-            hint="How many flagged frames in a row it takes before PrintGuard acts. Raise it to ignore brief blips, or lower it to react faster."
+            hint="How many frames in a row must reach the threshold. A higher count ignores short spikes but takes longer to react."
             onChange={(v) => updateMonitor(monitor.id, { consecutive: v })}
           />
         </Block>
@@ -202,7 +202,7 @@ function TunePane({ monitor }: { monitor: Monitor }) {
           max={600}
           step={10}
           format={String}
-          hint="How long to wait after acting before triggering again, so one failure doesn't spam repeat alerts."
+          hint="How long to wait before raising another alert for the same print."
           onChange={(v) => updateMonitor(monitor.id, { cooldown_s: v })}
         />
       </Block>
@@ -210,7 +210,7 @@ function TunePane({ monitor }: { monitor: Monitor }) {
         <Toggle
           label="Pause if the camera drops out"
           on={monitor.pause_on_camera_loss}
-          hint="Pauses the print once the camera has been offline or frozen for longer than the fault grace period under Alerts in Settings."
+          hint="Pause if the camera stays offline or frozen past the fault grace period set under Alerts."
           onChange={(v) => updateMonitor(monitor.id, { pause_on_camera_loss: v })}
         />
       </Block>

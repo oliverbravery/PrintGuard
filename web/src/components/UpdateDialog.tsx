@@ -104,8 +104,8 @@ export function UpdateDialog() {
             {engine?.installs_updates && ready ? (
               <>
                 <p className="text-sm text-text-1">
-                  v{ready} is downloaded. Restart now to install it, or PrintGuard installs it by itself once no monitor
-                  is watching a print.
+                  v{ready} is ready to install. Restart now or wait for monitoring to finish. Automatic updates also
+                  wait for paused prints and printers preparing a job.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <button className="btn btn-primary" disabled={installing} onClick={() => send({ cmd: "update.install" })}>

@@ -18,7 +18,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 const outcomes = {
   confirmed: "The verifier agreed with the alert.",
-  dismissed: "The verifier dismissed the alert, so nothing was paused, cancelled or pushed.",
+  dismissed: "The verifier dismissed the alert. The print continued without a notification.",
   unsure: "The verifier was unsure.",
   timeout: "The check timed out.",
   unavailable: "The check failed.",
@@ -45,12 +45,12 @@ function Verification({ monitor, plugins }: { monitor: Monitor; plugins: PluginR
     <Section title="Alert checks">
       <p className="text-sm text-text-2">
         {!verifier
-          ? "A verifier can look at an alert before this monitor pauses, cancels or sends a push."
+          ? "Choose a verifier to check for false alarms or suggest what went wrong."
           : !available ? `The ${selected ? "layer context plugin" : "verifier"} isn't available, so alerts go ahead without a check.`
           : !canVerify && !identify ? "Checks are inactive. Turn on push notifications, or link a printer and choose Pause or Cancel in Tune."
-          : filtering && acts ? `PrintGuard asks the verifier before it ${monitor.on_defect === "pause" ? "pauses" : "cancels"} the print. It may miss a real failure, and a dismissed alert stays in your history.`
-          : filtering ? "A verifier can dismiss a push notification and may miss a real failure. The alert stays in your history."
-          : "The model can suggest a failure type without silencing notifications."}
+          : filtering && acts ? `PrintGuard asks the verifier before it ${monitor.on_defect === "pause" ? "pauses" : "cancels"} the print. A verifier can miss a real failure.`
+          : filtering ? "The verifier can dismiss a notification, even for a real failure."
+          : "You can ask for a suspected cause without letting the model dismiss alerts."}
       </p>
       <label className="block">
         <span className="label mb-1 block">Verifier</span>
@@ -63,12 +63,12 @@ function Verification({ monitor, plugins }: { monitor: Monitor; plugins: PluginR
       {selected && (
         <>
           <Toggle label="Verify alerts" on={verify} onChange={(value) => choose({ verify: value })}
-            hint={canVerify ? "Only a dismissal can stop a pause, cancellation or push." : "Only applies with push notifications on, or Pause or Cancel in Tune."} />
+            hint={canVerify ? "Dismissed alerts stay in History. Your print carries on and PrintGuard skips the notification." : "Turn on notifications or choose Pause or Cancel in Tune."} />
           <Toggle label="Identify failures" on={identify} onChange={(value) => choose({ identify: value })}
-            hint="Show the suspected cause in History and MQTT. This sends pictures even with push off or after a pause or cancellation." />
+            hint="Show the suspected cause in History and MQTT. This sends pictures even with notifications off." />
           {verify || identify ? (
             <Slider label="Wait up to (seconds)" value={timeout_s} min={10} max={60} step={5} format={String}
-              hint="The alert goes ahead if there's no answer in time. Raise it if your model is slow to load or answer."
+              hint="Your print can keep running during a check. If the model takes too long, the alert goes ahead."
               onChange={(value) => choose({ timeout_s: value })} />
           ) : (
             <p className="text-sm text-text-2">Both checks are off.</p>

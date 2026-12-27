@@ -31,7 +31,7 @@ export function PluginSecrets({ plugin }: { plugin: PluginRecord }) {
                 Create one <NewTab />
               </a>
             )}{" "}
-            with this redirect URI, then paste its client id below.
+            with this redirect URI, then paste its client ID below.
           </span>
           <code className="mono block select-all break-all border border-line-0 bg-ink-2 px-2 py-1 text-xs text-text-1">
             {redirect}
@@ -59,7 +59,7 @@ export function PluginSecrets({ plugin }: { plugin: PluginRecord }) {
       ))}
       {names.length > 0 && (
         <span className="block text-xs text-text-2">
-          PrintGuard injects these into requests for you, so the plugin itself can never read them back.
+          PrintGuard adds saved keys to the plugin's requests. Check which addresses it can send them to.
         </span>
       )}
       {provider && (

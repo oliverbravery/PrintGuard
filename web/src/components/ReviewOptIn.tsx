@@ -51,8 +51,8 @@ export function ReviewOptIn() {
         />
         <p className="text-xs leading-relaxed text-text-2">
           {reviewing
-            ? "PrintGuard will keep frames and a short recording after each print so you can review them. You can switch this off any time under Settings, in Storage."
-            : "PrintGuard will only keep alert snapshots for risk history and won't prompt you to review prints. You can turn this back on under Settings, in Storage."}{" "}
+            ? "PrintGuard saves pictures on your hub. Change how long to keep recordings under Storage in Settings."
+            : "PrintGuard keeps alert snapshots for History. You can turn reviews back on under Storage in Settings."}{" "}
           <a className="text-accent underline hover:opacity-80" href={FEEDBACK_DOCS} target="_blank" rel="noreferrer">
             What's sent <NewTab />
           </a>

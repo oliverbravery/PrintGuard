@@ -29,7 +29,7 @@ export function UpdatesTab() {
         }}
       />
       <span className="block text-sm text-text-2">
-        Checks GitHub releases once a day straight from your hub, with no telemetry.
+        The hub checks GitHub for new releases at startup and once a day.
       </span>
       {engine?.installs_updates && <AutoUpdateToggle />}
       <div className="flex flex-wrap items-center gap-2">

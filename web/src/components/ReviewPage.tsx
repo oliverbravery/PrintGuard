@@ -309,20 +309,24 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
       <div className="border-t border-line-0 px-4 py-4">
         <details className="text-sm text-text-2">
           <summary className="cursor-pointer py-1 hover:text-text-1 pointer-coarse:py-3">What's sent</summary>
-          <p className="mt-1.5 leading-relaxed">
-            A bed photo only goes if you label it. It carries your label, when and how it was captured, the printer integration and model,
-            PrintGuard version and random hub, print and frame IDs. With each print frame goes its risk score, timestamp and why it
-            was picked, the detection model and runtime that scored it, how many frames in a row were over the threshold,
-            the printer's status and progress at the time and whether the camera was cropped. Each frame bar an alert's
-            streak goes with up to two smaller frames from the recording about 15 and 60 seconds earlier, shown beside it,
-            and the first frame carries the print's risk score every five seconds. With each print goes a random
-            ID for it and for each frame, this monitor's alert settings, what PrintGuard did on each alert and whether you
-            resumed a print it paused, how the print ended, the printer integration type, the printer model (if set on the
-            printer), the PrintGuard version and a random ID for this hub. No names or camera URLs are sent. The inbox sees your IP address like any web server does,
-            and only keeps a keyed hash of it until the next day to enforce the daily limit. Frames are stored privately
-            in the EU and used solely to train PrintGuard's detection models, which stay free and open source under
-            AGPL-3.0 (paid commercial licences for closed-source use help fund hosting and development). To have yours deleted, open an issue on
-            GitHub with the hub ID from Settings.
+          <ul className="mt-1.5 list-disc space-y-2 pl-5 leading-relaxed">
+            <li>Your selected frames and labels. Check the smaller pictures too. These show the print about 15 and
+              60 seconds earlier and go with the frame above them. Frames leading up to an alert have no extra pictures.</li>
+            <li>The time, score and reason for picking each frame. Where available, this includes the model, runtime,
+              crop status, consecutive count, printer status and progress.</li>
+            <li>The print's score history, alert settings, any action PrintGuard took, whether you resumed a paused
+              print and how the print ended.</li>
+            <li>A build plate photo only if you label it. It includes when and how you took it.</li>
+            <li>Your printer integration, optional printer model, PrintGuard version and random IDs for this hub,
+              print and each picture. Monitor names and camera URLs stay on your hub.</li>
+          </ul>
+          <p className="mt-2 leading-relaxed">
+            I store uploads privately in the EU and use them to train PrintGuard's detection models. The models
+            are open source under AGPL-3.0. Commercial licences help pay for hosting and development.
+          </p>
+          <p className="mt-2 leading-relaxed">
+            The service sees your IP address and keeps a keyed hash until the next day to enforce the daily limit.
+            To have your pictures deleted, open a GitHub issue with your hub ID from Storage in Settings.
           </p>
         </details>
       </div>
@@ -338,11 +342,11 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
         <>
           <div className="space-y-1 border-b border-line-0 px-4 py-3 text-sm">
             <p className="text-text-1">
-              Click the flag on any frame where something went wrong, or × to leave a frame out. Every frame you share helps me train the next detection model.
+              Click the flag on any frame where something went wrong, or × to leave a frame out.
             </p>
             {review.recording && review.recording.expires !== null && (
               <p className="text-text-2">
-                This print's recording is {megabytes(review.recording.bytes)} and is deleted on {day(review.recording.expires)}, or once you send or ignore it.{" "}
+                This print's recording uses {megabytes(review.recording.bytes)}. It expires on {day(review.recording.expires)} or when you send or ignore the review.{" "}
                 <Link to="/settings/storage" className="text-accent underline">
                   Manage storage
                 </Link>

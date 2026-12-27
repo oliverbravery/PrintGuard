@@ -42,7 +42,7 @@ export function MonitorDialog() {
       >
         <input className="field" aria-label="Monitor name" placeholder="Monitor name" value={name} onChange={(e) => setName(e.target.value)} />
         <select className="field" aria-label="Camera" value={boundCameraId} onChange={(e) => setCameraId(e.target.value)}>
-          <option value="">Bind a camera…</option>
+          <option value="">Choose a camera…</option>
           {cameras.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name} ({c.max_fps.toFixed(0)} fps)
@@ -50,7 +50,7 @@ export function MonitorDialog() {
           ))}
         </select>
         {!cameras.length && (
-          <p className="text-sm text-text-1">No cameras registered yet. Add one on the Cameras page first.</p>
+          <p className="text-sm text-text-1">Add a camera on the Cameras page first.</p>
         )}
         <select className="field" aria-label="Printer" value={boundPrinterId} onChange={(e) => setPrinterId(e.target.value)}>
           <option value="">No printer (alerts only)</option>

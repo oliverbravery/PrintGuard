@@ -270,12 +270,17 @@ function Benchmarks({ selected }: { selected: ModelId }) {
         </table>
       </div>
       <p className="mt-2 leading-relaxed text-text-2">
-        I replayed the same frames in order for each model. Standard in v3.2 needs the current frame and one
-        of the previous two to score at least 0.85, then a full-frame check at 0.75. Frame scores come from the detector
-        before that check. Skipped frames score zero. Earlier models and Light need three in a row at 0.75. I matched
-        Obico's thresholds on separate validation frames. Fault names come from the test labels. A print can show more
-        than one fault. I timed each model on one M1 Max CPU thread after decoding. PrintGuard timings cover all 4,691
-        frames. For Obico I timed the middle frame of each of the 268 prints, including image preparation and box filtering.{" "}
+        I replayed the same frames in order. Standard 3.2 needs the latest frame and one of the previous two to
+        score at least 0.85. It then checks the whole picture at 0.75. The frame scores here are from before
+        that check. Skipped frames count as zero. Earlier models and Light need three in a row at 0.75.
+      </p>
+      <p className="mt-2 leading-relaxed text-text-2">
+        A print can have several faults. The names come from the test labels. I chose Obico's thresholds on
+        separate validation frames.
+      </p>
+      <p className="mt-2 leading-relaxed text-text-2">
+        I measured processing time after decoding on one M1 Max CPU thread. I timed all 4,691 frames for PrintGuard
+        and the middle frame of each of the 268 prints for Obico, including image preparation and box filtering.{" "}
         <a className="text-accent underline hover:opacity-80" href="https://oliverbravery.uk/blog/rebuilding-printguards-brain" target="_blank" rel="noreferrer">
           How I trained the original v3 models <NewTab />
         </a>

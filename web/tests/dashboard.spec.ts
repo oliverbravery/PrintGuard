@@ -457,7 +457,7 @@ test("a print holding more than a day's frames can't be sent until enough are le
 test("the review says how big the print's recording is and when it goes, and leads to its storage settings", async ({ page }) => {
   await dashboard(page, { engine: engine({ reviews: [recorded()] }) }, "/monitors/m1/review/r1");
   const main = page.getByRole("main");
-  await expect(main.getByText(/This print's recording is 98 MB and is deleted on/)).toBeVisible();
+  await expect(main.getByText(/This print's recording uses 98 MB. It expires on/)).toBeVisible();
   await main.getByRole("link", { name: "Manage storage" }).click();
   await expect(page).toHaveURL(/#\/settings\/storage$/);
   await expect(page.getByRole("navigation", { name: "Settings sections" }).getByRole("link", { name: "Storage" })).toHaveAttribute("aria-current", "page");
@@ -483,7 +483,7 @@ test("the storage tab lists each recording with its size and deletes one or all 
   await page.getByRole("button", { name: "Confirm" }).click();
   await expect.poll(() => lastSent(page, "recording.delete")).toMatchObject({ ids: ["r1", "r2"] });
 
-  await page.getByRole("combobox", { name: "Recordings" }).selectOption({ label: "Keep each print's recording for 14 days" });
+  await page.getByRole("combobox", { name: "Recordings" }).selectOption({ label: "Keep for 14 days" });
   await page.evaluate(() => (window as any).__pg.getState().flushUpdates());
   await expect.poll(() => lastSent(page, "settings.update")).toMatchObject({ patch: { recording_days: 14 } });
 });
@@ -2038,7 +2038,7 @@ test("a downloaded update opens its dialog once, and restarts into it, waits or 
   await dashboard(page);
   await emit(page, { event: "state", ...engine({ installs_updates: true, update: downloaded }) });
   const dialog = page.getByRole("dialog", { name: "Update available" });
-  await expect(dialog.getByText("v2.0.0 is downloaded")).toBeVisible();
+  await expect(dialog.getByText("v2.0.0 is ready to install")).toBeVisible();
   expect(await dialog.innerText()).not.toMatch(/[—→←↗]/);
 
   await dialog.getByRole("button", { name: "Restart now" }).click();
@@ -2556,11 +2556,11 @@ test("a camera with no Remove says why in the text", async ({ page }) => {
   const printers = [{ id: "p1", name: "MK4", provider: "octoprint", config: {}, online: true, device_state: null }];
   await dashboard(page, { engine: engine({ cameras: [owned, declared], printers }) }, "/cameras/c3");
 
-  await expect(page.getByText("Passed into the container at startup. Remove its devices entry from your Docker config to remove it.")).toBeVisible();
+  await expect(page.getByText("To remove this camera, delete its devices entry in Docker Compose and recreate the container.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(0);
   await page.getByRole("tab", { name: /^Printer cams/ }).click();
   await page.getByRole("link", { name: /^Printer cam/ }).click();
-  await expect(page.getByText("Added automatically by its printer integration. Remove the printer if you want to remove this camera.")).toBeVisible();
+  await expect(page.getByText("This camera belongs to a printer. Removing the printer also removes the camera.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(0);
 });
 
@@ -2579,7 +2579,7 @@ test("camera and settings controls are named, and choices say which is selected"
   await expect(page.getByRole("combobox", { name: "Token scope" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Token name" })).toBeVisible();
   await page.getByRole("navigation", { name: "Settings sections" }).getByRole("link", { name: "Alerts" }).click();
-  await expect(page.getByText("for monitors that have push notifications switched on")).toBeVisible();
+  await expect(page.getByText("to send alerts to all enabled channels")).toBeVisible();
 });
 
 test("a dialog opened with the pointer shows no focus ring until the keyboard is used", async ({ page }) => {
@@ -2766,7 +2766,7 @@ test("a dialog the browser closes by itself stays in step with the dashboard", a
 test("switching the review off says what it deletes, and asks twice while a print is waiting", async ({ page }) => {
   await dashboard(page, { engine: engine({ reviews: [review()] }) }, "/settings/storage");
   const toggle = page.getByRole("switch", { name: "Ask me to review frames after a print" });
-  await expect(page.getByText("Turning this off deletes any frames kept so far.")).toBeVisible();
+  await expect(page.getByText("Turning this off deletes review pictures and recordings but keeps alert snapshots for History.")).toBeVisible();
 
   await toggle.click();
   await expect(page.getByRole("status").filter({ hasText: "1 print waiting for review will be dismissed" })).toBeVisible();
@@ -3098,14 +3098,14 @@ test("a toast raised over a dialog on a phone sits at the top, clear of the dial
 
 test("settings copy says things plainly", async ({ page }) => {
   await dashboard(page, { engine: engine({ monitors: [] }) }, "/settings/alerts");
-  await expect(page.getByText("Channels store credentials, so changes apply once you click Save.")).toBeVisible();
+  await expect(page.getByText("Click Save channels to apply your changes.")).toBeVisible();
   await page.getByRole("link", { name: "Home Assistant" }).click();
-  await expect(page.getByText("Broker settings open a live connection, so changes apply once you click Save.")).toBeVisible();
+  await expect(page.getByText("Click Save broker settings to reconnect with these details.")).toBeVisible();
   await page.getByRole("link", { name: "API and MCP" }).click();
-  await expect(page.getByText("Control includes read access, and manage includes everything.")).toBeVisible();
+  await expect(page.getByText("Control adds printer actions. Manage also lets you change settings.")).toBeVisible();
 
   await page.evaluate(() => (window as any).__pg.getState().openDialog("report"));
-  await expect(page.getByText("Tell me what went wrong and it comes straight to me")).toBeVisible();
+  await expect(page.getByText("Tell me what went wrong. You can send a report without an account.")).toBeVisible();
   await page.evaluate(() => (window as any).__pg.getState().openDialog(null));
   await routeTo(page, "/");
   await expect(page.getByRole("button", { name: "How PrintGuard works", exact: true })).toBeVisible();

@@ -27,7 +27,7 @@ test("pairing a layer plugin requires a chosen verifier and explains forwarding"
   const verifier = page.getByRole("combobox", { name: "Verifier" });
   const source = page.getByRole("combobox", { name: "Layer context plugin" });
   await expect(verifier).toHaveValue("");
-  await expect(page.getByText(/^A verifier can look at an alert/)).toBeVisible();
+  await expect(page.getByText(/^Choose a verifier to check for false alarms/)).toBeVisible();
   await expect(verifier.locator("option")).toHaveCount(2);
   await expect(source).toHaveCount(0);
   await verifier.selectOption("second-opinion");
@@ -39,7 +39,7 @@ test("pairing a layer plugin requires a chosen verifier and explains forwarding"
   const pair = { ...verification, context_plugin: "layer-supports" };
   await expect.poll(() => chosen(page)).toEqual({ cmd: "monitor.verification", ...bound, context_plugin: "layer-supports" });
   await emit(page, { event: "state", ...state({ verification: pair, last_verification: "dismissed" }) });
-  await expect(page.getByText(/nothing was paused, cancelled or pushed/)).toBeVisible();
+  await expect(page.getByText(/The print continued without a notification/)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await emit(page, { event: "state", ...state({ verification: pair, notify: false }) });
   await expect(page.getByText(/Checks are inactive/)).toBeVisible();
