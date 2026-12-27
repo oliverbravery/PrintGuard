@@ -1038,9 +1038,9 @@ async function runningDemo(page: Page) {
 test("an updated plugin restarts on its new code and is read again for the consent dialog", async ({ page }) => {
   await runningDemo(page);
   const asked = () => page.evaluate(() => (window as any).__sent.filter((c: any) => c.cmd === "plugin.code").length);
-  const before = await asked();
   await page.evaluate(() => (window as any).__pg.getState().checkPlugin("demo"));
   await expect.poll(() => page.evaluate(() => Object.keys((window as any).__pg.getState().pluginFindings))).toEqual(["demo"]);
+  const before = await asked();
 
   await emit(page, { event: "state", ...withPlugins([demoPlugin({ digests: { "plugin.js": "bbb" } })]) });
   await expect.poll(asked).toBe(before + 1);
