@@ -6601,6 +6601,32 @@ async def test_a_monitor_removal_cancelled_while_its_frames_are_deleted_still_fi
         assert platform.state["monitors"] == []
 
 
+async def test_a_print_is_not_sent_to_a_printer_removed_while_it_was_being_read() -> None:
+    platform = FakePlatform()
+    http, reading, answer = platform.http, asyncio.Event(), asyncio.Event()
+
+    async def slow_state(method: str, url: str, **request: Any) -> tuple[int, Any]:
+        if method == "GET" and url.endswith("/api/job"):
+            reading.set()
+            await answer.wait()
+        return await http(method, url, **request)
+
+    async with running_engine(platform, []) as (engine, _):
+        printer_id = await _register_printer(engine)
+        platform.device_status = "Operational"
+        await engine.watchdog.refresh(engine.printers.get(printer_id))
+        platform.files.blobs["abcd1234.gcode"] = b"G1 X25 Y25 E1\n"
+        await engine.request({"cmd": "print.add", "id": "abcd1234", "filename": "benchy.gcode"})
+        platform.http = slow_state
+        start = asyncio.create_task(engine.request({"cmd": "print.start", "id": "abcd1234", "printer_id": printer_id}))
+        await asyncio.wait_for(reading.wait(), 3)
+        await engine.request({"cmd": "printer.remove", "id": printer_id})
+        answer.set()
+        with pytest.raises(RuntimeError, match="no printer"):
+            await start
+        assert ("POST", "http://op/api/files/local") not in platform.http_calls
+
+
 async def test_a_print_start_cancelled_while_the_file_is_sent_says_so(monkeypatch) -> None:
     from test_gcode import PRUSA
 

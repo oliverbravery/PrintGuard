@@ -1935,6 +1935,8 @@ class Engine:
         self._starting.add(printer.id)
         try:
             await self.watchdog.refresh(printer)
+            if self.printers.get(printer.id) is not printer:
+                raise LookupError(f"no printer {printer.id}")
             status = printer.device_state["status"] if printer.device_state else DeviceStatus.UNKNOWN.value
             if status != DeviceStatus.IDLE.value:
                 raise RuntimeError(f"{printer.name} is {status}, so {record.name} was not sent")
