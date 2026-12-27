@@ -30,7 +30,7 @@ If a particular build plate keeps setting off false alarms, you can choose a [ve
 
 With **Verify alerts** on, a pause, cancellation or alert-only push waits for the answer. A dismissal stops it and the print carries on. An uncertain answer, unavailable picture, error or timeout lets it go ahead, as does choosing a different verifier during a check. If you stop the hub during a check, the alert gets 5 seconds to go ahead unchecked. The last result appears under **Alert checks**. Switching notifications off or removing the monitor drops a pending push.
 
-PrintGuard leaves the printer alone if the print stops, another one starts or you switch detection off before the answer comes, and the push says so. The same goes if you give the monitor another camera or printer, which also turns its verifier off until you choose it again. If you switch from pausing to cancelling during a check, that alert still only pauses.
+PrintGuard leaves the printer alone if the print stops, another one starts or you switch detection off before the answer comes, and the push says so. The same goes if you give the monitor another camera or printer, which also turns its verifier off until you choose it again. If the printer reports an earlier layer, PrintGuard treats it as a new print even if the filename hasn't changed. If you switch from pausing to cancelling during a check, that alert still only pauses.
 
 **Wait up to** is how long the answer can take, from 10 to 60 seconds. I set it to 20 to begin with. A failing print keeps going while it waits, so only raise it if your model needs longer. Two checks can run at once, and time spent waiting for a free one counts.
 

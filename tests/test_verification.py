@@ -44,14 +44,15 @@ async def enable(engine, **patch):
     return mid
 
 
-async def test_a_real_check_uses_the_matching_layer_without_broadcasting_private_data(platform):
-    platform.plugin_runtime = WasmPluginRuntime()
-    platform.responses[CLOUD] = (200, {"choices": [{"finish_reason": "stop", "message": {"content": "dismissed"}}], "id": "private-reply"})
+@pytest.fixture
+def klipper_stats(platform):
     http = platform.http
     stats = {"state": "standby"}
 
     async def moonraker(method, url, **kwargs):
         if "/printer/objects/query" in url:
+            if not stats:
+                raise OSError("offline")
             return 200, {"result": {"status": {"print_stats": stats}}}
         if url.endswith("/server/files/upload"):
             stats.update(state="printing", filename="cube.gcode", info={"current_layer": 1, "total_layer": 2})
@@ -59,6 +60,12 @@ async def test_a_real_check_uses_the_matching_layer_without_broadcasting_private
         return await http(method, url, **kwargs)
 
     platform.http = moonraker
+    return stats
+
+
+async def test_a_real_check_uses_the_matching_layer_without_broadcasting_private_data(platform, klipper_stats):
+    platform.plugin_runtime = WasmPluginRuntime()
+    platform.responses[CLOUD] = (200, {"choices": [{"finish_reason": "stop", "message": {"content": "dismissed"}}], "id": "private-reply"})
     async with running_engine(platform, [30]) as (engine, events):
         await engine.request({"cmd": "printer.add", "printer": {"name": "P", "provider": "klipper", "config": {"base_url": "http://kl"}}})
         pid = next(iter(engine.printers.items))
@@ -353,6 +360,27 @@ async def test_a_held_cancel_reads_the_printer_first_in_case_it_moved_on_since_t
         release.set()
         await until(lambda: mid not in engine.watchdog.responding)
         assert not commands(platform)
+
+
+@pytest.mark.parametrize("offline", [False, True])
+async def test_a_held_cancel_cannot_stop_a_reprint_of_the_same_file(platform, klipper_stats, offline):
+    started, release = held(platform, "confirmed")
+    klipper_stats.update(state="printing", filename="cube.gcode", info={"current_layer": 12})
+    async with running_engine(platform, [20]) as (engine, _):
+        await engine.request({"cmd": "printer.add", "printer": {"name": "P", "provider": "klipper", "config": {"base_url": "http://kl"}}})
+        printer = engine.printers.values()[0]
+        await engine.watchdog.refresh(printer)
+        mid = await enable(engine, printer_id=printer.id, on_defect="cancel")
+        platform.failing = True
+        await asyncio.wait_for(started.wait(), 3)
+        platform.failing = False
+        if offline:
+            klipper_stats.clear()
+            await engine.watchdog.refresh(printer)
+        klipper_stats.update(state="printing", filename="cube.gcode", info={"current_layer": 1})
+        release.set()
+        await until(lambda: mid not in engine.watchdog.responding)
+        assert ("POST", "http://kl/printer/print/cancel") not in platform.http_calls
 
 
 @pytest.mark.parametrize("stood_down", ["paused by hand", "switched off"])

@@ -222,6 +222,7 @@ class Printer:
     indexing: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
     _runs: int = 0
     _last_job: str | None = None
+    _last_layer: int = 0
     _expected_job: str | None = None
     _pending_until: float | None = None
 
@@ -240,6 +241,7 @@ class Printer:
     def forget_service(self) -> None:
         """Drops everything read through a connection it no longer has."""
         self.device_state = self.reported_status = self._last_job = None
+        self._last_layer = 0
         self.commanding = asyncio.Lock()
         self.clear_print()
 
@@ -264,8 +266,8 @@ class Printer:
     def print_run(self) -> PrintRun:
         """What tells the print it is on from the next one, and from one on the printer an edit replaces it with.
 
-        It changes when a print starts, ends, goes back to preparing or is
-        swapped for another job.
+        It changes when a print starts, ends, goes back to preparing or an
+        earlier layer, or is swapped for another job.
         """
         return self.connection, self._runs
 
@@ -283,8 +285,9 @@ class Printer:
         Returns:
             Whether it differs from the state before it.
         """
-        previous = self.device_state or {}
+        layer = state.get("layer") or 0
         restarted = state["status"] == "preparing" and self.reported_status in ("printing", "paused")
+        restarted |= 0 < layer < self._last_layer
         changed = state != self.device_state
         self.device_state = state
         over = state["status"] in ENDED_STATUSES
@@ -292,15 +295,16 @@ class Printer:
         swapped = self._last_job is not None and job != self._last_job
         if restarted or swapped or (self.online and over != (self.reported_status in ENDED_STATUSES)):
             self._runs += 1
+            self._last_layer = 0
+        self._last_layer = layer or self._last_layer
         self._last_job = job
         if self.online:
             self.reported_status = state["status"]
         if self.tracked_print:
             pending = self._pending_until
-            rewound = 0 < (state.get("layer") or 0) < (previous.get("layer") or 0)
             if pending is not None and time.monotonic() >= pending:
                 self.clear_print()
-            elif pending is None and (restarted or rewound):
+            elif pending is None and restarted:
                 self.clear_print()
             elif state["status"] in ("printing", "preparing", "paused") and state.get("job") == self._expected_job:
                 self._pending_until = None
