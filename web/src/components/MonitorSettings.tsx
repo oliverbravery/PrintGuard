@@ -31,7 +31,9 @@ function Verification({ monitor, plugins }: { monitor: Monitor; plugins: PluginR
   const { verifier = "", context_plugin = "", verify = true, identify = false, timeout_s = 20 } = monitor.verification ?? {};
   if (!verifiers.length && !verifier) return null;
   const selected = verifiers.find((p) => p.id === verifier);
-  const sources = workers.filter((p) => p.id !== verifier && p.granted.includes("print:context") && p.granted.includes("print:preview"));
+  const sources = selected?.granted.includes("print:preview")
+    ? workers.filter((p) => p.id !== verifier && p.granted.includes("print:context") && p.granted.includes("print:preview"))
+    : [];
   const available = selected && (!context_plugin || sources.some((p) => p.id === context_plugin));
   const choose = (patch: Partial<VerificationChoice>) => updateVerification(monitor, patch);
   const acts = monitor.on_defect !== "none" && Boolean(monitor.printer_id);
@@ -73,7 +75,7 @@ function Verification({ monitor, plugins }: { monitor: Monitor; plugins: PluginR
           )}
         </>
       )}
-      {selected?.granted.includes("print:preview") && (sources.length > 0 || context_plugin) && (
+      {selected && (sources.length > 0 || context_plugin) && (
         <>
           <p className="text-sm text-text-2">The context plugin can share a note or image from your sliced file with {selected.manifest.name}, which may send it to another service.</p>
           <label className="block">

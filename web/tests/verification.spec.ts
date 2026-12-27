@@ -117,6 +117,18 @@ test("a verifier or layer plugin that has gone is not said to be checking anythi
   await expect(page.getByText("The verifier isn't available, so alerts go ahead without a check.")).toBeVisible();
 });
 
+test("a verifier that can no longer read print previews can have its layer plugin taken away", async ({ page }) => {
+  const verification = { verifier: "second-opinion", context_plugin: "layer-supports", verify: true, identify: false, timeout_s: 20 };
+  const granted = ["alert:verify", "camera:frames"];
+  const state = engine({ plugins: [{ ...plugins[0], granted }, plugins[1]], monitors: [monitor({ verification, on_defect: "cancel", printer_id: "p1" })] });
+  await dashboard(page, { engine: state }, "/monitors/m1");
+  await page.getByRole("tab", { name: "Configure" }).click();
+  await expect(page.getByText("The layer context plugin isn't available, so alerts go ahead without a check.")).toBeVisible();
+  await page.getByRole("combobox", { name: "Layer context plugin" }).selectOption("");
+  await expect.poll(() => chosen(page)).toMatchObject({ context_plugin: "" });
+  await expect(page.getByText(/^PrintGuard asks the verifier before it cancels the print/)).toBeVisible();
+});
+
 test("a suspected cause appears with the snapshot and in its lightbox", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await dashboard(page, {}, "/monitors/m1/history");
