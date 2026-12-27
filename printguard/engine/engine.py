@@ -1942,13 +1942,13 @@ class Engine:
             await self.watchdog.refresh(printer)
             if self.printers.get(printer.id) is not printer:
                 raise LookupError(f"no printer {printer.id}")
-            status = printer.device_state["status"] if printer.device_state else DeviceStatus.UNKNOWN.value
-            if status != DeviceStatus.IDLE.value:
-                raise RuntimeError(f"{printer.name} is {status}, so {record.name} was not sent")
             try:
                 data = await self.platform.files.read(record.file_key)
             except FileNotFoundError:
                 raise RuntimeError(f"print {record.id!r} has lost its file") from None
+            status = printer.device_state["status"] if printer.device_state else DeviceStatus.UNKNOWN.value
+            if status != DeviceStatus.IDLE.value:
+                raise RuntimeError(f"{printer.name} is {status}, so {record.name} was not sent")
             filename = printer_filename(record.name, record.ext)
             config = printer.config
             self.bed_photos.before_start(printer, record)

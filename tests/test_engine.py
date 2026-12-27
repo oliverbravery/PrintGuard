@@ -6601,15 +6601,24 @@ async def test_a_monitor_removal_cancelled_while_its_frames_are_deleted_still_fi
         assert platform.state["monitors"] == []
 
 
-async def test_a_print_is_not_sent_to_a_printer_removed_while_it_was_being_read() -> None:
+@pytest.mark.parametrize("during", ["reading the printer", "loading the file"])
+@pytest.mark.parametrize("change", ["removed", "moved to a busy printer"])
+async def test_a_print_is_not_sent_to_a_printer_changed_while_it_was_starting(during, change) -> None:
     platform = FakePlatform()
-    http, reading, answer = platform.http, asyncio.Event(), asyncio.Event()
+    http, load, waiting, answer = platform.http, platform.files.read, asyncio.Event(), asyncio.Event()
+
+    async def hold() -> None:
+        waiting.set()
+        await answer.wait()
 
     async def slow_state(method: str, url: str, **request: Any) -> tuple[int, Any]:
-        if method == "GET" and url.endswith("/api/job"):
-            reading.set()
-            await answer.wait()
+        if method == "GET" and url == "http://op/api/job":
+            await hold()
         return await http(method, url, **request)
+
+    async def slow_load(key: str) -> bytes:
+        await hold()
+        return await load(key)
 
     async with running_engine(platform, []) as (engine, _):
         printer_id = await _register_printer(engine)
@@ -6617,14 +6626,21 @@ async def test_a_print_is_not_sent_to_a_printer_removed_while_it_was_being_read(
         await engine.watchdog.refresh(engine.printers.get(printer_id))
         platform.files.blobs["abcd1234.gcode"] = b"G1 X25 Y25 E1\n"
         await engine.request({"cmd": "print.add", "id": "abcd1234", "filename": "benchy.gcode"})
-        platform.http = slow_state
+        if during == "reading the printer":
+            platform.http = slow_state
+        else:
+            platform.files.read = slow_load
         start = asyncio.create_task(engine.request({"cmd": "print.start", "id": "abcd1234", "printer_id": printer_id}))
-        await asyncio.wait_for(reading.wait(), 3)
-        await engine.request({"cmd": "printer.remove", "id": printer_id})
+        await asyncio.wait_for(waiting.wait(), 3)
+        if change == "removed":
+            await engine.request({"cmd": "printer.remove", "id": printer_id})
+        else:
+            platform.device_status = "Printing"
+            await engine.request({"cmd": "printer.update", "id": printer_id, "patch": {"config": {"base_url": "http://other", "api_key": "k"}}})
         answer.set()
-        with pytest.raises(RuntimeError, match="no printer"):
+        with pytest.raises(RuntimeError, match="no printer" if change == "removed" else "was not sent"):
             await start
-        assert ("POST", "http://op/api/files/local") not in platform.http_calls
+        assert not [url for method, url in platform.http_calls if method == "POST" and url.endswith("/api/files/local")]
 
 
 async def test_a_print_start_cancelled_while_the_file_is_sent_says_so(monkeypatch) -> None:
