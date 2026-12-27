@@ -48,7 +48,7 @@ COMMANDS_IN_FLIGHT = 8
 GOODBYE_TIMEOUT_S = 2.0
 KEEPALIVE_S = 30
 STATE_DEADBAND = 5.0
-BRIDGED_EVENTS = ("state", "result", "alert")
+BRIDGED_EVENTS = ("state", "result", "alert", "diagnosis")
 """The engine events the bridge acts on. Nothing else is queued, so a plugin
 socket's frames or a run of warnings cannot fill a queue a slow broker is draining."""
 CONTINUOUS_FIELDS = ("score", "progress", "nozzle_temp", "bed_temp")
@@ -480,6 +480,9 @@ class MqttBridge:
             await self._publish_state(client, event["monitor_id"], base)
         elif kind == "alert":
             await self._publish_snapshot(client, event["monitor_id"], base)
+        elif kind == "diagnosis":
+            payload = {key: event[key] for key in ("ts", "failure_type", "reason")}
+            await client.publish(f"{base}/monitor/{event['monitor_id']}/diagnosis", json.dumps(payload), qos=1, retain=False)
 
     async def _reconcile(self, client: aiomqtt.Client, state: dict[str, Any], base: str, prefix: str) -> None:
         self._state = state

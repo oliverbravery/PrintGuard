@@ -94,11 +94,65 @@ test("picking a detection model in Settings sends it and marks it in use", async
   await light.click();
   await expect.poll(() => commands.filter((c) => c.cmd === "settings.update").map((c) => c.patch)).toEqual([{ model: "light" }]);
   await expect(light).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("group", { name: "Failed prints caught against latency for each model" })).toBeVisible();
-  await expect(page.getByRole("group", { name: "Detection model" }).getByRole("button", { name: /^Standard/ })).toContainText("First layer50%");
-  await page.getByRole("button", { name: "First layer flagged" }).click();
-  await expect(page.getByRole("group", { name: "First layer flagged against latency for each model" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Detection model" }).getByRole("button", { name: /^Standard/ })).toContainText("First layer19%");
 });
+
+test("the model chart compares the same prints across releases, bars and latency", async ({ page }) => {
+  await dashboard(page, { engine: engine() }, "/settings/detection");
+  const history = page.getByRole("table", { name: "Failed prints caught by release" });
+  await expect(history.getByRole("columnheader")).toHaveText(["Model", "Legacy", "v3.0", "v3.1", "v3.2"]);
+  await expect(history.getByRole("row", { name: /Standard/ }).getByRole("cell")).toHaveText(["0", "18", "18", "26"]);
+  await expect(history.getByRole("row", { name: /Light/ }).getByRole("cell")).toHaveText(["0", "13", "17", "17"]);
+
+  const metric = page.getByRole("combobox", { name: "Comparison metric" });
+  const references = page.getByRole("group", { name: "Obico reference scores" });
+  await expect(references).toContainText("Obico 2025 7 of 47");
+  await expect(references).toContainText("Obico 2023 13 of 47");
+  await metric.selectOption({ label: "False alarms" });
+  await expect(references).toContainText("Obico 2025 0 of 221");
+  await expect(references).toContainText("Obico 2023 2 of 221");
+  await page.getByRole("radio", { name: "Bars" }).check();
+  const bars = page.getByRole("table", { name: "False alarms by model" });
+  await expect(bars.getByRole("row", { name: /^Standard 7 of 221/ })).toBeVisible();
+  await expect(bars.getByRole("row", { name: /^Obico 2025 0 of 221/ })).toBeVisible();
+
+  await metric.selectOption({ label: "First layer flagged" });
+  await page.getByRole("radio", { name: "Latency" }).check();
+  const latency = page.getByRole("group", { name: "First layer flagged against latency" });
+  await expect(latency.getByRole("button", { name: /^Obico 2023/ })).toBeVisible();
+  const obico = latency.getByRole("button", { name: /^Obico 2025/ });
+  await obico.click();
+  await expect(obico).toHaveAttribute("aria-pressed", "true");
+  await page.getByText("All benchmarks", { exact: true }).click();
+  await expect(page.getByRole("table", { name: "All benchmarks" }).getByRole("row", { name: /^Standard 49.1/ })).toContainText("26.1 ms");
+});
+
+test("Standard can use two out of three or the monitor's saved consecutive count", async ({ page }) => {
+  const state = engine({ settings: { ...engine().settings, model: "standard" }, monitors: [monitor({ standard_vote: true, threshold: 0.85 })] });
+  const { commands } = await hub(page, () => {}, state, "/monitors/m1");
+  await page.getByRole("tab", { name: "Tune" }).click();
+  const vote = page.getByRole("switch", { name: "Two out of three" });
+  await expect(vote).toBeChecked();
+  await expect(page.getByText("Consecutive detections to alert")).toHaveCount(0);
+  await vote.click();
+  await expect(page.getByText("Consecutive detections to alert")).toBeVisible();
+  await expect.poll(() => commands.filter((c) => c.cmd === "monitor.update").map((c) => c.patch)).toEqual([{ standard_vote: false }]);
+  const recommended = page.getByRole("button", { name: "Use 0.85 and two out of three" });
+  await recommended.click();
+  await expect.poll(() => commands.filter((c) => c.cmd === "monitor.update").at(-1)?.patch).toEqual({ threshold: 0.85, standard_vote: true });
+  await expect(vote).toBeChecked();
+  await expect(recommended).toHaveCount(0);
+});
+
+for (const model of ["light", "legacy"] as const) {
+  test(model + " uses consecutive detections even with a saved Standard vote", async ({ page }) => {
+    const state = engine({ settings: { ...engine().settings, model }, monitors: [monitor({ standard_vote: true })] });
+    await dashboard(page, { engine: state }, "/monitors/m1");
+    await page.getByRole("tab", { name: "Tune" }).click();
+    await expect(page.getByText("Consecutive detections to alert")).toBeVisible();
+    await expect(page.getByRole("switch", { name: "Two out of three" })).toHaveCount(0);
+  });
+}
 
 test("a rename still waiting to send is dropped when its monitor or camera is deleted", async ({ page }) => {
   const { commands } = await hub(page);
@@ -271,6 +325,10 @@ test("a streak that outlasted a cooldown before it alerted is counted from the a
   const cards = page.getByRole("main").getByRole("region", { name: "Frames to send" }).getByRole("listitem");
   await expect(cards.nth(0)).toContainText("1 of 3 ·");
   await expect(cards.nth(1)).toContainText("2 of 3 ·");
+
+  await emit(page, { event: "review", ...review(), frames: frames.map((frame) => ({ ...frame, standard_vote: true })) });
+  await expect(cards.nth(1)).toContainText("Two out of three ·");
+  await expect(cards.nth(1)).not.toContainText("2 of 3 ·");
 });
 
 test("flagging an alert flags the streak that built it, each of which can still be unflagged", async ({ page }) => {
@@ -399,7 +457,7 @@ test("a print holding more than a day's frames can't be sent until enough are le
 test("the review says how big the print's recording is and when it goes, and leads to its storage settings", async ({ page }) => {
   await dashboard(page, { engine: engine({ reviews: [recorded()] }) }, "/monitors/m1/review/r1");
   const main = page.getByRole("main");
-  await expect(main.getByText(/This print's recording is 98 MB and is deleted on/)).toBeVisible();
+  await expect(main.getByText(/This print's recording uses 98 MB. It expires on/)).toBeVisible();
   await main.getByRole("link", { name: "Manage storage" }).click();
   await expect(page).toHaveURL(/#\/settings\/storage$/);
   await expect(page.getByRole("navigation", { name: "Settings sections" }).getByRole("link", { name: "Storage" })).toHaveAttribute("aria-current", "page");
@@ -425,7 +483,7 @@ test("the storage tab lists each recording with its size and deletes one or all 
   await page.getByRole("button", { name: "Confirm" }).click();
   await expect.poll(() => lastSent(page, "recording.delete")).toMatchObject({ ids: ["r1", "r2"] });
 
-  await page.getByRole("combobox", { name: "Recordings" }).selectOption({ label: "Keep each print's recording for 14 days" });
+  await page.getByRole("combobox", { name: "Recordings" }).selectOption({ label: "Keep for 14 days" });
   await page.evaluate(() => (window as any).__pg.getState().flushUpdates());
   await expect.poll(() => lastSent(page, "settings.update")).toMatchObject({ patch: { recording_days: 14 } });
 });
@@ -980,9 +1038,9 @@ async function runningDemo(page: Page) {
 test("an updated plugin restarts on its new code and is read again for the consent dialog", async ({ page }) => {
   await runningDemo(page);
   const asked = () => page.evaluate(() => (window as any).__sent.filter((c: any) => c.cmd === "plugin.code").length);
-  const before = await asked();
   await page.evaluate(() => (window as any).__pg.getState().checkPlugin("demo"));
   await expect.poll(() => page.evaluate(() => Object.keys((window as any).__pg.getState().pluginFindings))).toEqual(["demo"]);
+  const before = await asked();
 
   await emit(page, { event: "state", ...withPlugins([demoPlugin({ digests: { "plugin.js": "bbb" } })]) });
   await expect.poll(asked).toBe(before + 1);
@@ -1980,7 +2038,7 @@ test("a downloaded update opens its dialog once, and restarts into it, waits or 
   await dashboard(page);
   await emit(page, { event: "state", ...engine({ installs_updates: true, update: downloaded }) });
   const dialog = page.getByRole("dialog", { name: "Update available" });
-  await expect(dialog.getByText("v2.0.0 is downloaded")).toBeVisible();
+  await expect(dialog.getByText("v2.0.0 is ready to install")).toBeVisible();
   expect(await dialog.innerText()).not.toMatch(/[—→←↗]/);
 
   await dialog.getByRole("button", { name: "Restart now" }).click();
@@ -2062,6 +2120,89 @@ test("what's new shows every release a hub missed once, newest first, before the
   expect(await dialog.innerText()).not.toMatch(/[—→←↗]/);
   await dialog.getByRole("button", { name: "Full changelog" }).click();
   await expect(page.getByRole("dialog", { name: "Update available" })).toBeVisible();
+});
+
+function standardRelease(model: string, monitors = [monitor()]) {
+  return engine({ version: "3.2.0", settings: { ...engine().settings, model, whats_new_seen: "3.1.1" }, monitors });
+}
+
+test("the 3.2.0 highlights compare Standard with Light and keep switching separate from tuning", async ({ page }) => {
+  const { commands, sockets } = await hub(page, undefined, standardRelease("light"));
+  const dialog = page.getByRole("dialog", { name: "What's new" });
+  const next = dialog.getByRole("button", { name: "Next", exact: true });
+  await expect(dialog.getByRole("heading", { name: "New Standard model!" })).toBeVisible();
+  const caught = dialog.getByRole("table", { name: "Failed prints caught by model" });
+  const alarms = dialog.getByRole("table", { name: "False alarms by model" });
+  for (const table of [caught, alarms]) {
+    await expect(table.getByRole("rowheader")).toHaveText(["Standard 3.1", "Light", "Standard 3.2"]);
+  }
+  await expect(caught.getByRole("row")).toContainText(["18 of 47", "17 of 47", "26 of 47"]);
+  await expect(alarms.getByRole("row")).toContainText(["25 of 221", "13 of 221", "7 of 221"]);
+  await expect(dialog.getByText(/on the next page/)).toBeVisible();
+  await next.click();
+  await expect(dialog.getByRole("heading", { name: "Two out of three" })).toBeVisible();
+  await expect(dialog.getByText(/Go back and switch to Standard/)).toBeVisible();
+  const apply = dialog.getByRole("button", { name: "Apply to all monitors" });
+  await expect(apply).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Back" }).click();
+  expect(commands.filter((c) => c.cmd === "settings.update").map((c) => c.patch)).toEqual([{ whats_new_seen: "3.2.0" }]);
+  await dialog.getByRole("button", { name: "Switch to the new Standard" }).click();
+  await expect(dialog.getByRole("button", { name: "Switching to Standard…" })).toBeDisabled();
+  await next.click();
+  await expect(dialog.getByRole("status")).toHaveText("Switching to Standard…");
+  await expect(apply).toHaveCount(0);
+  const switched = () => commands.filter((c) => c.cmd === "settings.update").at(-1);
+  await expect.poll(() => switched()?.patch).toEqual({ model: "standard" });
+  sockets[0].send(JSON.stringify({ event: "state", ...standardRelease("standard"), req_id: switched().req_id }));
+  await expect(apply).toBeEnabled();
+  await next.click();
+  await expect(dialog.getByRole("heading", { name: "Get a second opinion" })).toBeVisible();
+  await dialog.getByText("Browse plugins").click();
+  await expect(page).toHaveURL(/#\/settings\/plugins$/);
+  expect(commands.filter((c) => c.cmd === "monitor.update")).toEqual([]);
+});
+
+test("the 3.2.0 highlights apply only the two recommended settings and retry only unsaved monitors", async ({ page }) => {
+  const patch = { threshold: 0.85, standard_vote: true };
+  const monitors = [
+    monitor({ threshold: 0.85, standard_vote: false, consecutive: 5 }),
+    monitor({ id: "m2", threshold: 0.6, standard_vote: true, enabled: false }),
+    monitor({ id: "m3", ...patch }),
+  ];
+  const { commands, sockets } = await hub(page, undefined, standardRelease("standard", monitors));
+  const dialog = page.getByRole("dialog", { name: "What's new" });
+  await expect(dialog.getByRole("button", { name: "Using the new Standard" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  const apply = dialog.getByRole("button", { name: "Apply to all monitors" });
+  const updates = () => commands.filter((c) => c.cmd === "monitor.update");
+  await apply.click();
+  await expect(dialog.getByText("Saving…")).toBeVisible();
+  await expect.poll(() => updates().map(({ id, patch }) => ({ id, patch }))).toEqual([{ id: "m1", patch }, { id: "m2", patch }]);
+  const confirm = (index: number) => {
+    const { id, req_id } = updates()[index];
+    Object.assign(monitors.find((m) => m.id === id)!, patch);
+    sockets[0].send(JSON.stringify({ event: "state", ...standardRelease("standard", monitors), req_id }));
+  };
+  confirm(0);
+  sockets[0].send(JSON.stringify({ event: "error", req_id: updates()[1].req_id, message: "Save failed" }));
+  await expect(apply).toBeEnabled();
+  await apply.click();
+  await expect.poll(() => updates().map((c) => c.id)).toEqual(["m1", "m2", "m2"]);
+  confirm(2);
+  await expect(dialog.getByText("All monitors use 0.85 and Two out of three.")).toBeVisible();
+  await expect(apply).toHaveCount(0);
+});
+
+test("the 3.2.0 highlights leave monitors alone if the hub cannot switch models", async ({ page }) => {
+  const { commands } = await hub(page, (command, socket) => {
+    if (command.patch?.model) socket.send(JSON.stringify({ event: "error", req_id: command.req_id, message: "Model unavailable" }));
+  }, standardRelease("legacy"));
+  const dialog = page.getByRole("dialog", { name: "What's new" });
+  await dialog.getByRole("button", { name: "Switch to the new Standard" }).click();
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(dialog.getByText(/Go back and switch to Standard/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Apply to all monitors" })).toHaveCount(0);
+  expect(commands.some((c) => c.cmd === "monitor.update")).toBe(false);
 });
 
 test("what's new waits until the introduction has been seen", async ({ page }) => {
@@ -2482,11 +2623,11 @@ test("a camera with no Remove says why in the text", async ({ page }) => {
   const printers = [{ id: "p1", name: "MK4", provider: "octoprint", config: {}, online: true, device_state: null }];
   await dashboard(page, { engine: engine({ cameras: [owned, declared], printers }) }, "/cameras/c3");
 
-  await expect(page.getByText("Passed into the container at startup. Remove its devices entry from your Docker config to remove it.")).toBeVisible();
+  await expect(page.getByText("To remove this camera, delete its devices entry in Docker Compose and recreate the container.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(0);
   await page.getByRole("tab", { name: /^Printer cams/ }).click();
   await page.getByRole("link", { name: /^Printer cam/ }).click();
-  await expect(page.getByText("Added automatically by its printer integration. Remove the printer if you want to remove this camera.")).toBeVisible();
+  await expect(page.getByText("This camera belongs to a printer. Removing the printer also removes the camera.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Remove" })).toHaveCount(0);
 });
 
@@ -2505,7 +2646,7 @@ test("camera and settings controls are named, and choices say which is selected"
   await expect(page.getByRole("combobox", { name: "Token scope" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Token name" })).toBeVisible();
   await page.getByRole("navigation", { name: "Settings sections" }).getByRole("link", { name: "Alerts" }).click();
-  await expect(page.getByText("for monitors that have push notifications switched on")).toBeVisible();
+  await expect(page.getByText("to send alerts to all enabled channels")).toBeVisible();
 });
 
 test("a dialog opened with the pointer shows no focus ring until the keyboard is used", async ({ page }) => {
@@ -2635,6 +2776,7 @@ test("resetting the layout and removing a printer or a plugin each take a confir
   expect(await pinned()).toBeUndefined();
 
   await routeTo(page, "/printers/p1");
+  await expect(page.getByRole("heading", { name: "Printers", level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "Remove", exact: true }).click();
   expect(await sent(page, "printer.remove")).toBeUndefined();
   await pastDoublePress(page);
@@ -2642,6 +2784,7 @@ test("resetting the layout and removing a printer or a plugin each take a confir
   expect(await sent(page, "printer.remove")).toMatchObject({ id: "p1" });
 
   await routeTo(page, "/settings/plugins/demo");
+  await expect(page.getByRole("heading", { name: "Settings", level: 1 })).toBeVisible();
   await page.getByRole("button", { name: "Remove", exact: true }).click();
   expect(await sent(page, "plugin.remove")).toBeUndefined();
   await pastDoublePress(page);
@@ -2690,7 +2833,7 @@ test("a dialog the browser closes by itself stays in step with the dashboard", a
 test("switching the review off says what it deletes, and asks twice while a print is waiting", async ({ page }) => {
   await dashboard(page, { engine: engine({ reviews: [review()] }) }, "/settings/storage");
   const toggle = page.getByRole("switch", { name: "Ask me to review frames after a print" });
-  await expect(page.getByText("Turning this off deletes any frames kept so far.")).toBeVisible();
+  await expect(page.getByText("Turning this off deletes review pictures and recordings but keeps alert snapshots for History.")).toBeVisible();
 
   await toggle.click();
   await expect(page.getByRole("status").filter({ hasText: "1 print waiting for review will be dismissed" })).toBeVisible();
@@ -2700,11 +2843,15 @@ test("switching the review off says what it deletes, and asks twice while a prin
   await expect(toggle).not.toBeChecked();
   await expect(page.getByText("only keeps alert snapshots for risk history")).toBeVisible();
   await expect.poll(() => sent(page, "settings.update")).toMatchObject({ patch: { feedback: "off" } });
+});
 
-  await page.reload();
+test("switching the review off takes one press with no prints waiting", async ({ page }) => {
   await dashboard(page, {}, "/settings/storage");
+  const toggle = page.getByRole("switch", { name: "Ask me to review frames after a print" });
+  await expect(toggle).toBeChecked();
   await toggle.click();
   await expect(toggle).not.toBeChecked();
+  await expect.poll(() => sent(page, "settings.update")).toMatchObject({ patch: { feedback: "off" } });
 });
 
 test("the toolpath leaves room to reach the fields on a phone held sideways, and is exposed as an image", async ({ page }) => {
@@ -3018,14 +3165,14 @@ test("a toast raised over a dialog on a phone sits at the top, clear of the dial
 
 test("settings copy says things plainly", async ({ page }) => {
   await dashboard(page, { engine: engine({ monitors: [] }) }, "/settings/alerts");
-  await expect(page.getByText("Channels store credentials, so changes apply once you click Save.")).toBeVisible();
+  await expect(page.getByText("Click Save channels to apply your changes.")).toBeVisible();
   await page.getByRole("link", { name: "Home Assistant" }).click();
-  await expect(page.getByText("Broker settings open a live connection, so changes apply once you click Save.")).toBeVisible();
+  await expect(page.getByText("Click Save broker settings to reconnect with these details.")).toBeVisible();
   await page.getByRole("link", { name: "API and MCP" }).click();
-  await expect(page.getByText("Control includes read access, and manage includes everything.")).toBeVisible();
+  await expect(page.getByText("Control adds printer actions. Manage also lets you change settings.")).toBeVisible();
 
   await page.evaluate(() => (window as any).__pg.getState().openDialog("report"));
-  await expect(page.getByText("Tell me what went wrong and it comes straight to me")).toBeVisible();
+  await expect(page.getByText("Tell me what went wrong. You can send a report without an account.")).toBeVisible();
   await page.evaluate(() => (window as any).__pg.getState().openDialog(null));
   await routeTo(page, "/");
   await expect(page.getByRole("button", { name: "How PrintGuard works", exact: true })).toBeVisible();
@@ -3731,4 +3878,44 @@ test("a monitor with a printer starts and stops detection by hand beside its Aut
   await expect(panel).toContainText("Auto-detect is off, so start detection when you start a print.");
   await emit(page, { event: "state", ...linked({}, { enabled: false, override: true }) });
   await expect(panel).toContainText("Auto-detect is off, so stop detection when the print ends.");
+});
+
+test("a bed photo needs its own label and replacing it clears the choice", async ({ page }) => {
+  const picture = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+  await dashboard(page, { engine: engine({ reviews: [recorded()] }), snapshotCache: { b1: picture, b2: picture, "r1:39": picture } }, "/monitors/m1/review/r1");
+  const show = async (id: string) => emit(page, { event: "review", req_id: (await sent(page, "review.bed"))?.req_id, ...recorded(), frames: picked, timeline, bed: { id, ts: 1, capture_stage: "before" } });
+  await show("b1");
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await expect(button("Send 3 frames")).toBeEnabled();
+  await button("Yes, include as clear").click();
+  await expect(button("Send 4 frames Includes bed photo")).toBeEnabled();
+  await button("Leave out").click();
+  await expect(button("Send 3 frames")).toBeEnabled();
+  await button("Yes, include as clear").click();
+  await button("Use as bed photo").click();
+  expect(await sent(page, "review.bed")).toMatchObject({ id: "r1", index: 39 });
+  await show("b2");
+  await expect(button("Send 3 frames")).toBeEnabled();
+  await button("Clear all").click();
+  await button("Other label").click();
+  await button("Occupied").click();
+  await button("Change label").click();
+  await button("Purge only").click();
+  await button("Send 1 frame Includes bed photo").click();
+  expect(await sent(page, "review.send")).toMatchObject({ removed: ["a1", "s1", "s2"], bed: { id: "b2", state: "purge_only" } });
+});
+
+test("a phone can take or discard a bed photo and send the usual feedback without one", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 720 });
+  await dashboard(page, { engine: engine({ reviews: [review()] }) }, "/monitors/m1/review/r1");
+  await emit(page, { event: "review", ...review(), frames: picked, timeline: [] });
+  await page.getByRole("button", { name: "Take photo" }).click();
+  expect(await sent(page, "review.bed")).toMatchObject({ id: "r1" });
+  await emit(page, { event: "review", req_id: (await sent(page, "review.bed")).req_id, ...review(), frames: picked, timeline: [], bed: { id: "b1", ts: 60, capture_stage: "manual" } });
+  await page.getByRole("button", { name: "Discard bed photo" }).click();
+  const remove = await lastSent(page, "review.bed");
+  expect(remove).toMatchObject({ id: "r1", remove: true });
+  await emit(page, { event: "review", req_id: remove.req_id, ...review(), frames: picked, timeline: [] });
+  await page.getByRole("button", { name: "Send 3 frames" }).click();
+  expect((await sent(page, "review.send")).bed).toBeUndefined();
 });

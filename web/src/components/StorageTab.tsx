@@ -36,14 +36,20 @@ export function StorageTab() {
             `Press the switch again to turn it off. ${waitingReviews} ${waitingReviews === 1 ? "print" : "prints"} waiting for review will be dismissed.`}
         </span>
         {reviewing
-          ? "PrintGuard keeps a few frames from each print locally so you can label them and send them to me to help train future detection models. Nothing ever leaves your hub unless you review a print and click Send. Turning this off deletes any frames kept so far."
-          : "While this is off, PrintGuard only keeps alert snapshots for risk history. It won't prompt you to review prints and nothing is sent."}{" "}
+          ? "PrintGuard saves pictures for you to review after a print. Click Send to share them with me for training. Turning this off deletes review pictures and recordings but keeps alert snapshots for History."
+          : "PrintGuard only keeps alert snapshots for risk history. Reviews and training uploads are off."}{" "}
         <a className="text-accent underline hover:opacity-80" href="https://github.com/oliverbravery/PrintGuard/blob/main/docs/feedback.md" target="_blank" rel="noreferrer">
           What's sent <NewTab />
         </a>
       </span>
       {reviewing && (
         <>
+          <Toggle
+            label="Suggest a build plate photo for review"
+            hint="Save one photo before a print, during preparation or when it finishes. To share it, label it in Review and click Send."
+            on={engine?.settings.bed_photos ?? false}
+            onChange={(bed_photos) => updateSettings({ bed_photos }, "storage")}
+          />
           <label className="label block pt-2" htmlFor="recording-days">
             Recordings
           </label>
@@ -56,7 +62,7 @@ export function StorageTab() {
             <option value={0}>Don't record prints</option>
             {RECORDING_DAYS.map((days) => (
               <option key={days} value={days}>
-                Keep each print's recording for {days} days
+                Keep for {days} days
               </option>
             ))}
           </select>
@@ -85,7 +91,7 @@ export function StorageTab() {
                   {monitorName(review.monitor_id)} · {day(review.started)}
                 </span>
                 <span className="label block">
-                  {review.recording!.expires === null ? "recording now" : `deleted ${day(review.recording!.expires)}`}
+                  {review.recording!.expires === null ? "recording now" : `expires ${day(review.recording!.expires)}`}
                   {review.status === "ready" && " · waiting for review"}
                 </span>
               </span>

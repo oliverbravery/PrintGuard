@@ -17,6 +17,9 @@ from . import sockets
 if TYPE_CHECKING:
     from .registry import Plugin
 
+CAMERA_OPEN_WAIT_S = 25.0
+"""Time allowed for the first frame when opening or waking a camera."""
+
 PLUGIN_HEADER = "X-PrintGuard-Plugin"
 """The header on every request, sign-in and socket made for a plugin. The hub
 refuses whatever arrives carrying it, so a plugin that may reach this network
@@ -180,6 +183,19 @@ class PluginRuntime(Protocol):
         """Answers a request to a plugin's own routes, or None if it has none."""
         ...
 
+    async def check(self, plugin: "Plugin", kind: Literal["verify", "context"], request: dict[str, Any]) -> Any:
+        """Runs a private alert check without applying effects or saving the worker's store.
+
+        Args:
+            plugin: The selected plugin, which must still be running.
+            kind: The worker hook to call.
+            request: The check inputs or a private HTTP reply.
+
+        Returns:
+            The worker's result, or None if the check could not run.
+        """
+        ...
+
     async def authorise(self, request: dict[str, Any]) -> bool | None:
         """Asks any gating plugin to allow a request, returning None when none gates.
 
@@ -259,6 +275,14 @@ class Platform(Protocol):
         passed over for the CPU or a live view it cannot publish, so they wait
         here until the engine collects them and raises each as a ``warning``.
         """
+        ...
+
+    async def screen(self, rgb: np.ndarray) -> bool:
+        """Checks whether the frame needs Standard’s main detector."""
+        ...
+
+    async def confirm(self, rgb: np.ndarray) -> float:
+        """Finds the highest alert threshold the whole view supports for a possible Standard alert."""
         ...
 
     async def infer(self, rgb: np.ndarray) -> dict[str, Any]:

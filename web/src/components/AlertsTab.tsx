@@ -42,7 +42,7 @@ export function AlertsTab() {
         step={30}
         format={String}
         onChange={(v) => updateSettings({ fault_grace_s: v })}
-        hint="How long a camera or printer fault has to last before PrintGuard sends a warning. Bump this up if a Wi-Fi camera occasionally drops out and reconnects."
+        hint="How long to wait before warning you about a camera or printer fault. Increase it if your Wi-Fi camera drops out briefly."
       />
       <span className="label block">Notification channels</span>
       {channels.map((meta) => {
@@ -91,7 +91,7 @@ export function AlertsTab() {
         );
       })}
       <span className="block text-sm text-text-2">
-        Defect alerts (with a snapshot) go to every enabled channel for monitors that have push notifications switched on.
+        Turn on Push notifications in each monitor's Configure tab to send alerts to all enabled channels.
       </span>
       <button
         className="btn btn-primary"
@@ -106,7 +106,7 @@ export function AlertsTab() {
         </span>
       )}
       <span className="block text-sm text-text-2">
-        Channels store credentials, so changes apply once you click Save.
+        Click Save channels to apply your changes.
       </span>
     </div>
   );

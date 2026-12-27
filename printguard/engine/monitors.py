@@ -6,6 +6,7 @@ inference thresholds and defect-response policy for that pairing.
 
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, Any
 
 from .bounds import clamp
@@ -21,6 +22,7 @@ MONITOR_DEFAULTS: dict[str, Any] = {
     "override": None,
     "threshold": 0.75,
     "consecutive": 3,
+    "standard_vote": True,
     "notify": False,
     "on_defect": "none",
     "cooldown_s": 60,
@@ -38,7 +40,20 @@ ALERT_RULE = ("threshold", "consecutive", "cooldown_s", "on_defect")
 # threshold above this would switch a monitor off without saying so.
 THRESHOLD_MAX = 0.95
 
-_CLAMPS = {"threshold": (0.05, THRESHOLD_MAX), "consecutive": (1, 30), "cooldown_s": (0, 600)}
+_CLAMPS = {"threshold": (0.05, THRESHOLD_MAX), "consecutive": (1, 30), "cooldown_s": (0, 600), "timeout_s": (10, 60)}
+VERIFICATION_DEFAULTS = {"context_plugin": "", "verify": True, "identify": False, "timeout_s": 20}
+
+
+def defect_action(monitor: dict[str, Any]) -> str:
+    """What a monitor does to its printer on a defect.
+
+    Args:
+        monitor: The stored monitor.
+
+    Returns:
+        ``pause``, ``cancel`` or ``none``, which it always is with no printer linked.
+    """
+    return monitor["on_defect"] if monitor["printer_id"] else "none"
 
 
 def monitor_on(monitor: dict[str, Any]) -> bool:
@@ -120,10 +135,12 @@ def sanitise_monitor(monitor_id: str, patch: dict[str, Any], base: dict[str, Any
     if unknown:
         raise ValueError(f"a monitor has no {unknown[0]} setting")
     record = {**(base or MONITOR_DEFAULTS), **patch, "id": monitor_id}
+    if "consecutive" in patch and "standard_vote" not in patch:
+        record["standard_vote"] = False
     for key in ("name", "camera_id", "printer_id"):
         if not isinstance(record[key], str):
             raise ValueError(f"a monitor's {key} is text")
-    for key in ("enabled", "notify", "pause_on_camera_loss"):
+    for key in ("enabled", "notify", "pause_on_camera_loss", "standard_vote"):
         if not isinstance(record[key], bool):
             raise ValueError(f"a monitor's {key} is true or false")
     if record["override"] is not None and not isinstance(record["override"], bool):
@@ -135,6 +152,28 @@ def sanitise_monitor(monitor_id: str, patch: dict[str, Any], base: dict[str, Any
     record["consecutive"] = int(clamp("consecutive", record["consecutive"], *_CLAMPS["consecutive"]))
     record["cooldown_s"] = int(clamp("cooldown_s", record["cooldown_s"], *_CLAMPS["cooldown_s"]))
     return record
+
+
+def sanitise_verification(selection: dict[str, Any]) -> dict[str, Any]:
+    """Reads the verifier chosen for a monitor and what it is asked to do.
+
+    Args:
+        selection: The plugin ids, switches and time allowed, with defaults for what it leaves out.
+
+    Returns:
+        The complete, validated selection.
+
+    Raises:
+        KeyError: If it names no verifier.
+        ValueError: If a value is not of the kind its setting takes.
+    """
+    chosen = {"verifier": selection["verifier"], **{key: selection.get(key, default) for key, default in VERIFICATION_DEFAULTS.items()}}
+    if not isinstance(chosen["verifier"], str) or not isinstance(chosen["context_plugin"], str):
+        raise ValueError("Choose workers by plugin id")
+    if not isinstance(chosen["identify"], bool) or not isinstance(chosen["verify"], bool):
+        raise ValueError("Choose whether to identify failures and verify alerts")
+    chosen["timeout_s"] = int(clamp("timeout_s", chosen["timeout_s"], *_CLAMPS["timeout_s"]))
+    return chosen
 
 
 def stored_monitor(record: dict[str, Any]) -> dict[str, Any]:
@@ -150,9 +189,13 @@ def stored_monitor(record: dict[str, Any]) -> dict[str, Any]:
     patch = {key: record[key] for key in MONITOR_DEFAULTS if key in record}
     if "printer_id" in patch and patch["printer_id"] is None:
         patch["printer_id"] = ""
-    return sanitise_monitor(record["id"], patch)
+    monitor = sanitise_monitor(record["id"], patch)
+    if isinstance(record.get("verification"), dict):
+        with contextlib.suppress(KeyError, ValueError):
+            monitor["verification"] = sanitise_verification(record["verification"])
+    return monitor
 
 
 def persisted_monitor(record: dict[str, Any]) -> dict[str, Any]:
     """Keeps only a monitor's configuration, dropping runtime and retired fields."""
-    return {k: record[k] for k in ("id", *MONITOR_DEFAULTS)}
+    return {k: record[k] for k in ("id", *MONITOR_DEFAULTS, "verification") if k in record}

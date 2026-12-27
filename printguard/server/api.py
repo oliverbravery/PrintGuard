@@ -128,6 +128,7 @@ class MonitorFields(_FiniteNumbers):
     enabled: bool | None = None
     threshold: float | None = None
     consecutive: int | None = None
+    standard_vote: bool | None = None
     notify: bool | None = None
     on_defect: Literal["none", "pause", "cancel"] | None = None
     cooldown_s: int | None = None
@@ -271,6 +272,7 @@ class MonitorOut(_ReadModel):
     override: bool | None = None
     threshold: float | None = None
     consecutive: int | None = None
+    standard_vote: bool | None = None
     notify: bool | None = None
     on_defect: Literal["none", "pause", "cancel"] | None = None
     cooldown_s: int | None = None

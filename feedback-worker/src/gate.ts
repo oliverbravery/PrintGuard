@@ -1,6 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   DAY_MS,
+  R2_OPERATIONS_MAX,
+  R2_WINDOW_DAYS,
   REGISTRATIONS_PER_NETWORK,
   STORED_BYTES_MAX,
   UPLOADS_PER_DAY,
@@ -45,11 +47,15 @@ export class Gate extends DurableObject<Env> {
   reserve(hub: string, network: string, frame: string, bytes: number): Refusal | Reservation {
     const day = today();
     const recountBeganAt = this.recountBeganAt();
-    if (this.count(day, "frame", frame) > 0) return { bytes: 0, uploads: 0, day, recountBeganAt };
+    if (this.count(day, "frame", frame) > 0) {
+      if (!this.takeOperation("B")) return untilTomorrow("global_daily");
+      return { bytes: 0, uploads: 0, day, recountBeganAt };
+    }
     if (this.count(day, "hub", hub) >= UPLOADS_PER_HUB) return untilTomorrow("hub_daily");
     if (this.count(day, "network", network) >= UPLOADS_PER_NETWORK) return untilTomorrow("network_daily");
     if (this.count(day, "everyone", "") >= UPLOADS_PER_DAY) return untilTomorrow("global_daily");
     if (this.storedBytes() + bytes > STORED_BYTES_MAX) return { status: 507, code: "storage_full" };
+    if (!this.takeOperation("A")) return untilTomorrow("global_daily");
     this.tally(day, hub, network, bytes, 1);
     this.add(day, "frame", frame, bytes);
     return { bytes, uploads: 1, day, recountBeganAt };
@@ -85,6 +91,22 @@ export class Gate extends DurableObject<Env> {
 
   storedBytes(): number {
     return this.ctx.storage.kv.get<number>(STORED_BYTES) ?? 0;
+  }
+
+  // A billing month can touch 32 UTC dates. Count attempts even when a write fails.
+  takeOperation(kind: keyof typeof R2_OPERATIONS_MAX): boolean {
+    const day = Math.floor(Date.now() / DAY_MS);
+    const key = `r2_${kind}`;
+    const counts = this.ctx.storage.kv.get<Map<number, number>>(key) ?? new Map<number, number>();
+    let total = 0;
+    for (const [date, count] of counts) {
+      if (date <= day - R2_WINDOW_DAYS) counts.delete(date);
+      else total += count;
+    }
+    if (total >= R2_OPERATIONS_MAX[kind]) return false;
+    counts.set(day, (counts.get(day) ?? 0) + 1);
+    this.ctx.storage.kv.put(key, counts);
+    return true;
   }
 
   private recountBeganAt(): number {

@@ -1,11 +1,42 @@
 # Changelog
 
-All notable changes to PrintGuard are documented in this file, by hand, in the pull
-request that ships them. Each version's section is published verbatim as its GitHub
-release notes.
+I use each version's entry here as its GitHub release notes. I follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
-[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+## [3.2.0] - 2026-12-27
+
+### Added
+
+- Second opinion lets you use a vision model to check for false alarms. If it dismisses an alert, your print carries on and you won't get a notification. You can still see the alert in History.
+- You can ask Second opinion to suggest what went wrong without letting it dismiss alerts. You'll see the suspected cause in History, MQTT and notifications that waited for the check.
+- Each monitor can wait 10 to 60 seconds for a check. If the model's unsure or the check fails or times out, PrintGuard goes ahead as usual. Fault warnings never wait.
+- For supported prints started from the library, a plugin can compare the camera picture with the current layer. Choose a layer plugin and a verifier in Configure.
+- You can include a labelled build plate photo in a review. Take one after removing the print, pick one from the recording or turn on automatic suggestions under Storage in Settings.
+- Under Detection in Settings you can compare Standard, Light and Legacy with Obico 2023 and 2025 on the same prints. Switch between lines and bars or look at one defect type at a time.
+
+### Changed
+
+- I made Standard the default on new installs. I replayed 268 prints and it caught 26 of 47 failures, up from 18 with the previous version. It flagged 7 of 221 good prints, down from 25.
+- Standard can now alert when the latest frame and one of the previous two reach your threshold. It checks the whole view before acting.
+- Upgrades keep your threshold and consecutive count. If you're on 3.x, you keep your model too. Upgrading from 2.x switches you to Standard.
+- In What's new you can compare the new Standard with Standard 3.1 and Light, then switch models. On the next page you can apply my recommended threshold of 0.85 and Two out of three to all monitors. To change just one, open Tune.
+- I rewrote the setup guide and plugin instructions. Review now lists the pictures and print details you'll share when you click Send.
+- I limited the number of storage requests the training inbox can make over 32 days. If it reaches the limit, your hub keeps the frames and tries again after midnight UTC.
+
+### Fixed
+
+- If you change the detection model and runtime in quick succession, PrintGuard now runs the model shown in Settings.
+- Editing a printer's connection resets its defect count. The dashboard warns you if changing a camera or printer switches off a monitor's verifier.
+- A frame from a previous print can no longer stop the next one, even if the print changes while PrintGuard is capturing or checking the picture.
+- Starting another print clears pending pauses and cancellations. PrintGuard recognises a reprint of the same file when the layer number goes backwards and progress drops or reads zero.
+- Switching off detection or choosing Alert only stops retries. If the printer rejected a command, the notification tells you which one failed.
+- If a printer refuses to cancel and the camera then drops out, PrintGuard still tries to pause the print if you've enabled that option.
+- Once a printer accepts a pause or cancellation, other monitors watching the same print won't send the command again.
+- PrintGuard skips a file upload if you remove the printer, change its connection, delete the file or assign it to another printer before the upload starts.
+
+### Security
+
+- I updated parse5 to 8.1.1 to fix a crash when the plugin linter reads malformed HTML.
+- I updated Vite in the dashboard and feedback worker and patched semver in the feedback worker.
 
 ## [3.1.1] - 2026-12-09
 
@@ -1019,7 +1050,7 @@ The format is [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions
   `devices:` entry and it registers itself, ready to name and bind to a monitor, so a Raspberry
   Pi with webcams attached needs nothing else on it. The camera registry's **This machine** tab
   lists them too, and `PRINTGUARD_CAMERAS=off` leaves them to be added by hand.
-  [docs/printers.md](docs/printers.md#cameras-plugged-into-the-hub) has the line to add.
+  [USB camera setup](docs/cameras.md#cameras-plugged-into-the-hub) has the line to add.
 - Pushover as an alert channel, alongside ntfy, Telegram and Discord. Create an application at
   [pushover.net/apps/build](https://pushover.net/apps/build), then paste its API token and your
   user key into the Alerts tab in Settings. Defect snapshots arrive as an attachment. Priority

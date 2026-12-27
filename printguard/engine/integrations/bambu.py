@@ -255,6 +255,7 @@ class _Start:
     claimed: bool = False
     running_since: float | None = None
     printing: bool = False
+    stale_layer: int | None = None
 
 
 class BambuAdapter(IntegrationAdapter):
@@ -313,10 +314,13 @@ class BambuAdapter(IntegrationAdapter):
             return DeviceState(DeviceStatus.OFFLINE)
         state = str(report.get("gcode_state", "")).lower()
         status = _STATUS_MAP.get(state, DeviceStatus.UNKNOWN)
+        key = self.connection_key(config)
         if status in (DeviceStatus.PREPARING, DeviceStatus.PRINTING):
-            status = self._through_start_code(self.connection_key(config), status, report)
+            status = self._through_start_code(key, status, report)
         elif status is DeviceStatus.IDLE:
-            self._starts.pop(self.connection_key(config), None)
+            self._starts.pop(key, None)
+        start = self._starts.get(key)
+        current = start and start.printing and start.stale_layer is None
         job = report.get("subtask_name") or report.get("gcode_file") or None
         remaining = report.get("mc_remaining_time")
         cancelled = state == "failed" and report.get("print_error") == _CANCELLED
@@ -328,6 +332,8 @@ class BambuAdapter(IntegrationAdapter):
             nozzle=Heater.reported(report.get("nozzle_temper"), report.get("nozzle_target_temper")),
             bed=Heater.reported(report.get("bed_temper"), report.get("bed_target_temper")),
             outcome=PrintOutcome.FINISHED if state == "finish" else PrintOutcome.CANCELLED if cancelled else None,
+            layer=report.get("layer_num") if current else None,
+            layers=report.get("total_layer_num") if current else None,
         )
 
     def _through_start_code(self, key: tuple[str, str, str], status: DeviceStatus, report: dict[str, Any]) -> DeviceStatus:
@@ -356,9 +362,11 @@ class BambuAdapter(IntegrationAdapter):
         claimed = stage is not None and stage not in _UNCLAIMED_STAGES
         start = self._starts.get(key)
         if start is None and status is DeviceStatus.PREPARING:
-            start = self._starts[key] = _Start(stage)
+            start = self._starts[key] = _Start(stage, stale_layer=layer or None)
         elif start is None:
             start = self._starts[key] = _Start(stage, claimed, printing=not claimed or layer != 0)
+        if layer is not None and layer != start.stale_layer:
+            start.stale_layer = None
         if status is DeviceStatus.PRINTING and not start.printing:
             now = time.monotonic()
             if stage != start.stage:
@@ -384,6 +392,10 @@ class BambuAdapter(IntegrationAdapter):
         payload = {"print": {"sequence_id": "0", "command": "gcode_line", "param": f"{_HEATER_GCODE[heater]} S{target:g}\n"}}
         await asyncio.wait_for(_blocking(self._publish, config, payload), _DEADLINE_S)
 
+    def job_name(self, filename: str) -> str:
+        """The subtask name sent over MQTT leaves off the 3mf extension."""
+        return filename.rsplit(".", 1)[0]
+
     async def print_file(self, http: HttpFn, config: dict[str, Any], filename: str, data: bytes) -> None:
         """Uploads a sliced 3mf to the SD card over FTPS and prints its first plate.
 
@@ -404,7 +416,7 @@ class BambuAdapter(IntegrationAdapter):
                 **_PROJECT_FILE,
                 "param": plate,
                 "url": f"file:///sdcard/{filename}" if not product or product.startswith(_SDCARD_URL_SERIES) else f"ftp:///{filename}",
-                "subtask_name": filename.rsplit(".", 1)[0],
+                "subtask_name": self.job_name(filename),
             }
         }
         await asyncio.wait_for(_blocking(self._publish, config, payload), _DEADLINE_S)

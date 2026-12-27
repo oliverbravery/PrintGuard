@@ -34,6 +34,16 @@ function StatTile({ label, value }: { label: string; value: string }) {
   );
 }
 
+function Diagnosis({ snap }: { snap: Snapshot }) {
+  if (!snap.diagnosis) return null;
+  return (
+    <span className="block text-sm">
+      Suspected failure: {snap.diagnosis.failure_type.replaceAll("_", " ")}
+      <span className="block text-xs text-text-2">{snap.diagnosis.reason}</span>
+    </span>
+  );
+}
+
 function SnapshotThumb({ monitorId, snap, threshold, now, onOpen }: { monitorId: string; snap: Snapshot; threshold: number; now: number; onOpen: () => void }) {
   const { ref, url } = useLazySnapshot<HTMLButtonElement>(monitorId, snap.id);
   return (
@@ -62,6 +72,7 @@ function SnapshotThumb({ monitorId, snap, threshold, now, onOpen }: { monitorId:
           {(snap.score * 100).toFixed(0)}%
         </span>
       </span>
+      {snap.diagnosis && <span className="block px-3 pb-2"><Diagnosis snap={snap} /></span>}
     </button>
   );
 }
@@ -177,6 +188,7 @@ export function HistoryPage() {
             <>
               {(enlarged.score * 100).toFixed(0)}% · {history && ago(enlarged.ts, history.now)}
               {alertOutcome(enlarged.action) && ` · ${alertOutcome(enlarged.action)}`}
+              <Diagnosis snap={enlarged} />
             </>
           }
         />

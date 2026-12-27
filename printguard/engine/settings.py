@@ -79,6 +79,7 @@ CHECKS: dict[str, Callable[[Any], Any]] = {
     "catalogue_url": _address,
     "fault_grace_s": clamp_grace,
     "preheat": sanitise_presets,
+    "bed_photos": _true_or_false("bed_photos"),
     "feedback": _one_of("feedback", "ask", "off"),
     "recording_days": _recording_days,
 }

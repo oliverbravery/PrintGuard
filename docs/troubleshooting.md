@@ -6,7 +6,7 @@
 
 </div>
 
-Look up what you're seeing and jump straight to the fix. Every row links back to the relevant doc if you want the full context.
+Start with the message on the dashboard. If you need to report a bug, you can [download the logs](#getting-logs-and-diagnostics) and check them before you send them to me.
 
 - [Starting up](#starting-up)
 - [Cameras and video](#cameras-and-video)
@@ -27,13 +27,13 @@ Look up what you're seeing and jump straight to the fix. Every row links back to
 | A hostname in `PRINTGUARD_ORIGINS` still gets `403`, and the log says it `is ignored because it has no scheme` or `is ignored because it is not an address` | Missing `http://`/`https://`, unsupported scheme, non-numeric port or malformed IPv6 bracket | Include the scheme and valid port (e.g. `https://hub.example.com`) and restart. See [Host and origin checking](deployment.md#host-and-origin-checking) |
 | Hub boots completely empty and logs `state.json is damaged` | `state.json` was corrupt (often from a full disk or power loss) or had an invalid structure. The hub moved it aside to `state.json.corrupt` in your [data directory](deployment.md#your-data-and-backups) and booted fresh (subsequent corrupt files become `.1`..`.4` without overwriting the first) | Stop the hub and restore a backup as `state.json`, or repair the corrupt file and rename it back. Remember API tokens live in `state.json` too, so reads are open again until restored |
 | Hub refuses to start, logging `state.json could not be read`, `could not be moved aside` or `could not be created` | Wrong file permissions/owner on the data directory (often after restoring a backup or changing container UID). If it mentions `Is a directory`, Docker created a folder because you bind-mounted a non-existent `state.json` file | Fix ownership for [the user running the hub](deployment.md#running-the-container-as-your-own-user) and restart. If `state.json` is a directory, remove it and mount the whole data folder instead |
-| A camera, printer, monitor, print or plugin vanished after reboot, with a startup warning saying `could not be read and was dropped` | Its entry in `state.json` was malformed (usually after a manual edit). PrintGuard skipped it, kept everything else, and removes it on next save (dropped print files stay on disk until the next boot). Malformed settings reset to defaults with a `was reset` warning | Re-add the item in the dashboard, or stop the hub and restore a backup of `state.json` |
-| Windows blocks the installer or desktop app on first run | The Windows builds are currently unsigned | Click **More info** -> **Run anyway** |
+| An item disappeared after a restart and the warning says `could not be read and was dropped` | PrintGuard couldn't read that entry in `state.json`. It removes the entry on the next save. Invalid settings revert to defaults | Stop the hub and restore a backup before the next restart, or add the item again. Unreferenced print files can be removed on the next boot |
+| Windows blocks the installer or desktop app on first run | I don't sign the Windows builds | Check you downloaded it from [PrintGuard releases](https://github.com/oliverbravery/PrintGuard/releases). If you trust the file, click More info, then Run anyway |
 | A warning says a release `could not be downloaded` | The desktop app couldn't reach GitHub, or GitHub's 60 requests an hour limit for your network ran out | It tries again at the next daily check, or press **Check now** under **Settings**, in **Updates**. |
 | Desktop app opens to "PrintGuard could not start" | The local hub server failed to launch | Check the error summary and log tail shown in the window, or grab the full file from [Getting logs and diagnostics](#getting-logs-and-diagnostics) |
 | Desktop app opens to "PrintGuard is still starting" | Startup took longer than 30 seconds (common on first Windows 11 24H2+ launch while Windows ML downloads your GPU provider; pre-2.6.0 showed an error here) | Give it a moment; the dashboard loads automatically once ready. If it hangs for minutes, check the log tail to see what it's waiting on |
 | Windows desktop app exits immediately with no window | On machines without a real GPU driver (like VMs), Windows exposes Basic Render Driver, which crashed pre-2.5.0 builds | Update to 2.5.0+ or install a GPU driver |
-| Windows tray icon appears, but **Open PrintGuard** does nothing | Windows marks extracted browser downloads with a Zone.Identifier flag that broke pre-2.6.0 webview loading | Update to 2.6.0+. On older versions, open `http://localhost:8000` in your browser, or right-click the zip -> Properties -> tick **Unblock** and re-extract |
+| Windows tray icon appears, but **Open PrintGuard** does nothing | Windows marks extracted browser downloads with a Zone.Identifier flag that broke pre-2.6.0 webview loading | Update to 2.6.0+. On older versions, open `http://localhost:8000` in your browser, or open the zip file's Properties, tick Unblock and extract it again |
 | Windows desktop app opens in your regular browser instead of its own window | WebView2 runtime isn't installed (pre-2.6.0 showed a blank white window) | Install the Evergreen runtime from [Microsoft's WebView2 page](https://developer.microsoft.com/microsoft-edge/webview2/), or just keep using your browser |
 | Desktop app says `another program holds port 8000` or `another program answers on localhost:8000` | Something other than PrintGuard is already using port 8000 | Stop the other program, or launch PrintGuard with `PORT` set to an unused port |
 | Launching the desktop app just opens a browser tab | PrintGuard is already running (or still booting) on that port, so the second instance opens the existing hub and exits. On macOS, clicking the app icon again brings up its existing window | Click **Open PrintGuard** in the tray/menu bar icon. If the browser tab can't connect yet, wait a moment and reload while the first instance finishes booting |
@@ -59,7 +59,7 @@ Look up what you're seeing and jump straight to the fix. Every row links back to
 | Multiple USB cameras on one machine stutter or drop out | USB controller bandwidth saturation from uncompressed video | Use cameras that support MJPEG (PrintGuard requests MJPEG first on Linux) and split them across separate USB controllers |
 | Warning that a camera feed has stalled | Camera stayed connected, though no frame was scored for 30s + the fault grace period (frozen stream or repeated inference failures) | PrintGuard restarts the capture reader every minute automatically and sends a recovery once stable (1 min up to 15 min on relapses). If it keeps repeating, check the camera/network and look in the logs for `inference failed` |
 | Adding a camera fails with "WebRTC source does not expose WHEP" | URL points to a proprietary WebRTC page instead of a WHEP endpoint | Use the camera's WHEP, MJPEG or RTSP URL. See [Stream URLs](cameras.md#stream-urls) |
-| Dashboard error reading "inference failed" | Model inference errored on a frame | Retries automatically on the next frame. If it keeps firing, [send me the logs](#getting-logs-and-diagnostics) |
+| The dashboard says `inference failed` | The model couldn't score a frame | PrintGuard tries the next frame automatically. If it keeps happening, [send me the logs](#getting-logs-and-diagnostics) |
 | Passed-in USB camera shows offline after restart | Device wasn't present at boot (unplugged, removed from `devices:` or renumbered). Docker may also refuse to start if a `devices:` path is missing | Reconnect the camera and restart (name, crop and tuning are preserved). To remove permanently, drop the `devices:` line, restart and click Remove |
 | Warning that a monitor "has no camera" | Its linked camera is gone (e.g. printer changed services or `PRINTGUARD_CAMERAS=off` dropped a passed-in camera) | Pick another camera in the monitor's **Configure** tab, or restore the passed-in device |
 | Error ending "No space left on device" | `/data` volume is full, blocking saves and frame storage | Detection, pausing and alerts keep working (the error repeats every 30s). Free up disk space on `/data` |
@@ -76,7 +76,7 @@ Look up what you're seeing and jump straight to the fix. Every row links back to
 | Printer shows `offline` while actively printing | Hub lost connection or credentials were rejected | Detection continues by design. Check the log or run **Test connection** under **Printers** to see why; status clears automatically once fixed |
 | **Test connection** says the service *rejected the API key* or *rejected the username or password* | OctoPrint, Moonraker or PrusaLink refused your credentials (Moonraker says this when no key is set and the hub IP isn't trusted) | Re-copy the key/password and save. For Moonraker, you can add the hub IP to `trusted_clients` instead. See [Supported print services](printers.md#supported-print-services) |
 | **Test connection** says the service *did not answer like its API* or *PrusaLink answered HTTP* `<code`> | Something answered, though not the expected printer API (usually wrong port or a proxy login page) | Register the printer service's direct address |
-| Bambu printer shows `offline`, test says it *has sent nothing, so check the serial number* | Access code worked, though the serial number doesn't match so no status messages arrive (powered-off printers time out/refuse instead) | Double-check the serial number under Settings -> Device on the printer |
+| Bambu printer shows `offline`, test says it *has sent nothing, so check the serial number* | Access code worked, though the serial number doesn't match so no status messages arrive (powered-off printers time out/refuse instead) | Double-check the serial number under Device in the printer's Settings |
 | Saving/testing fails with *send API key again, since a stored secret is only kept for the address it was saved with* | You changed the address without re-typing the saved secret (also applies to MQTT broker host/port + password) | Re-enter the secret and save. See [Register a printer](printers.md#register-a-printer) |
 | Saving/testing says URL *needs http:// or https:// at the start* | Scheme omitted (e.g. `192.168.1.50:5000`) | Prepend `http://` or `https://` |
 | Alert fails saying service *did not answer the alert like its API* | URL returned something unexpected (often an auth proxy login page) | Use the service's direct URL or bypass auth for the hub |
@@ -87,7 +87,7 @@ Look up what you're seeing and jump straight to the fix. Every row links back to
 | Adjusting a print file's temperature fails saying *lowering the bed* or *the nozzle would turn it off* | A later layer in the G-code is cooler than the first layer, and your offset would push it to 0°C or below | Pick a slightly higher first-layer temperature or re-slice the file |
 | Pause or cancel did nothing | Print service rejected the command | Check the dashboard error, notification text and the printer service's own logs |
 | **Print** button is disabled or printer isn't listed | Printer isn't idle, file is tagged for different printers, or printer doesn't support that file extension | Wait for the current print to finish (or cancel it) and check the file's printer tags. See [Sending prints](printers.md#sending-prints) |
-| Defect alert says pause/cancel failed on Bambu Lab | Developer Mode is turned off, or access code is wrong | Enable Developer Mode under Settings -> Network on the printer and verify the access code |
+| Defect alert says pause/cancel failed on Bambu Lab | Developer Mode is turned off, or access code is wrong | Enable Developer Mode under Network in the printer's Settings and verify the access code |
 | FlashForge **Test connection** says to turn on LAN-only mode | The printer only answers PrintGuard in LAN-only mode, and replied `Lan mode error` | Turn on LAN-only mode on the printer's network screen. If the error stays, restart the printer |
 | Bambu Lab rejects an uploaded file | Not a sliced `.3mf`, or Developer Mode is off | Export a sliced `.3mf` (with G-code included) from Bambu Studio/OrcaSlicer and turn on Developer Mode |
 
@@ -95,26 +95,28 @@ Look up what you're seeing and jump straight to the fix. Every row links back to
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Too many false alarms | Threshold is too low for your camera/lighting, or consecutive frame count is too sensitive | Raise the threshold or consecutive detections on that monitor. See [Choosing values](monitoring.md#choosing-values) |
-| Failures caught too late | Threshold or consecutive count is too strict | Lower one or both using your [risk history](monitoring.md#risk-history) as a guide |
+| Too many false alarms | Threshold is too low for your camera or the alert rule is too sensitive | Raise the threshold or switch off Two out of three and require more consecutive detections. See [Choosing values](monitoring.md#choosing-values) |
+| Failures caught too late | Threshold or alert rule is too strict | Try Two out of three on Standard or lower the threshold using your [risk history](monitoring.md#risk-history) as a guide |
 | Detection doesn't start while the printer heats and levels | The printer reports [preparing a print](printers.md#preparing-a-print), so Auto-detect waits for the first layer | Nothing to fix. Press **Start detection** to watch it anyway |
 | The empty bed is watched while the printer heats and levels | Prusa, OctoPrint and Elegoo Centauri can't say they're preparing, and a Klipper file with no first-layer line from its slicer counts from the first extrusion | Turn **Auto-detect** off and start detection by hand once the first layer begins |
 | Real failures barely move the risk score | Print is tiny in frame or outside the default centre square | Crop tightly around your build plate under **Cameras**. See [Tuning the camera](monitoring.md#tuning-the-camera) |
 | Saving/testing an alert channel says it *needs* `<field>` *filled in* | Required field left blank | Fill in the named field. See [Channels](notifications.md#channels) |
-| Alerts never reach your phone | **Push notifications** is off on that monitor (default for new monitors), or the channel is failing | Turn on **Push notifications** in the monitor's **Configure** tab and test the channel under **Settings -> Alerts** |
-| Repeated camera drop-out warnings | Unstable camera/network. Each episode sends one warning (repeated every 30 min while it lasts); monitor cooldown only applies to defect alerts | Check camera Wi-Fi/power and (for RTSP/WHEP) MediaMTX connectivity. See [Faults and the grace period](notifications.md#faults-and-the-grace-period) |
-| Wi-Fi camera spams disconnect alerts for 5-second blips | Fault grace period is shorter than the camera's reconnect time | Increase **Fault grace period** under **Settings -> Alerts** (up to 15 minutes) |
-| Warning that camera dropped out for a percentage of the last 10 minutes | Camera drops and reconnects faster than the grace period repeatedly, leaving gaps in monitoring | Fix the camera's connection/power rather than tweaking notifications; this fires once per unstable episode and every 30 min while ongoing |
-| Pushover alerts wake you during quiet hours | Pushover defaults to High priority, which bypasses quiet hours | Change priority to Normal under **Settings -> Alerts**. See [Channels](notifications.md#channels) |
-| Reviewed print shows as queued | Hit a [daily limit](feedback.md#limits), or the training inbox is full, closed or unreachable | No action needed; frames stay on your hub and send automatically when ready (or click **Try now**) |
-| No review prompt after a print | Monitor has no linked printer (rolls over every 24h), or review prompts are switched off | Check the monitor's **Review** tab (or **History -> Prints**) after the print finishes, or re-enable under **Settings -> Storage** |
-| Home Assistant shows no devices, or warning "Home Assistant MQTT unavailable" | Wrong broker credentials/host, broker down, or MQTT discovery disabled in Home Assistant | Check **Settings -> Home Assistant** and your broker logs. See [Home Assistant](api.md#home-assistant) |
+| I see an alert in History but my print kept going or I didn't get a notification | The monitor may be set to Alert only, notifications may be off or the verifier may have dismissed it | Check the action in Tune. Open Configure to check Push notifications and the last result under Alert checks |
+| An alert check failed | The model didn't reply in time, the plugin was unavailable or the service refused the request | Check the model name, full URL, key and [plugin permissions](plugins.md#checking-defect-alerts). If the model is slow to load, increase Wait up to. The print keeps running while you wait |
+| Alerts never reach your phone | **Push notifications** is off on that monitor (default for new monitors), or the channel is failing | Turn on **Push notifications** in the monitor's **Configure** tab and test the channel under Alerts in Settings |
+| Repeated camera warnings | The feed is still offline or frozen. The monitor cooldown only applies to defect alerts | Check the connection and power supply. PrintGuard repeats the warning every 30 minutes until the feed recovers |
+| Warnings when the camera reconnects | The camera takes longer to reconnect than the grace period allows | Increase the [fault grace period](notifications.md#faults-and-the-grace-period) under Alerts in Settings |
+| A warning shows the percentage of time the feed was missing | Short dropouts added up to more than 10% of the last 10 minutes | Check the camera's Wi-Fi signal and power. Increasing the grace period won't prevent this warning |
+| Pushover alerts wake you during quiet hours | Pushover defaults to High priority, which bypasses quiet hours | Change priority to Normal under Alerts in Settings. See [Channels](notifications.md#channels) |
+| Reviewed print shows as queued | Hit a [daily limit](feedback.md#limits), or the training inbox is full, closed or unreachable | PrintGuard keeps the frames and retries automatically. Click Try now to retry sooner |
+| No review prompt after a print | Reviews are off or the monitor has no linked printer | Check Storage in Settings. Without a printer, stop detection to finish the review or wait for the review to close after 24 hours |
+| Home Assistant shows no devices, or warning "Home Assistant MQTT unavailable" | Wrong broker credentials/host, broker down, or MQTT discovery disabled in Home Assistant | Check the Home Assistant tab in Settings and your broker logs. See [Home Assistant](api.md#home-assistant) |
 
 ## Plugins
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Plugin says it's waiting on permissions | Freshly installed, or updated with expanded permissions | Enable it in **Settings -> Plugins** and review/accept its permissions. See [Plugins](plugins.md) |
+| Plugin says it's waiting on permissions | Freshly installed, or updated with expanded permissions | Open Plugins in Settings and enable the plugin to review its permissions. See [Plugins](plugins.md) |
 | Plugin stopped itself with an error | Sandbox crashed, timed out or exceeded memory/CPU caps; PrintGuard disables misbehaving plugins to protect the hub | Read the reason on the plugin's page or in the logs, and re-enable once updated/fixed |
 | GitHub install fails | Error explains why: `no plugin.json at` means wrong path; `GitHub could not resolve` means invalid repo/branch/tag (or `403`/`429` means GitHub rate-limiting) | Verify the path/ref or retry in a few minutes |
 | Install says plugin `only runs on` another platform | Plugin manifest restricts [platforms](plugin-development.md#platforms) (e.g. desktop-only plugin on Docker) | Expected; the plugin doesn't support this host platform |
@@ -146,7 +148,7 @@ Look up what you're seeing and jump straight to the fix. Every row links back to
 | **Compute** shows CPU in the Windows desktop app | No GPU driver installed for DirectML or Windows ML | Install your GPU driver and restart PrintGuard |
 | **Compute** shows `microsoft gpu` on Windows 11 24H2+ | Falling back to DirectML because Windows App Runtime 2.x isn't installed | Install the x64 runtime from [Windows App SDK downloads](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads) and restart |
 | **Compute** shows CPU even though you have an accelerator | Provider didn't expose it, or compiling/running the model on it failed | Check startup logs for `execution providers offer:` and any `cannot run the model, so detection is not using it` warning (also shown on the dashboard). See [Execution providers by platform](hardware.md#execution-providers-by-platform) |
-| Speed isn't what you expected | Automatic mode picks the fastest runtime on your machine, and Standard is roughly 2.5x heavier than Light | Check the startup log, or pin a runtime / switch to Light under **Settings -> Detection** |
+| Speed isn't what you expected | Automatic mode benchmarks the main detector. Standard spends more time on frames that need checking | Check the startup log, or pin a runtime / switch to Light under Detection in Settings |
 
 ## Getting logs and diagnostics
 
@@ -155,8 +157,8 @@ Look up what you're seeing and jump straight to the fix. Every row links back to
 | Docker | `docker logs printguard` (or `docker compose logs -f`) |
 | Desktop app | `printguard.log` inside your [data directory](deployment.md#your-data-and-backups) (rotates at 2 MB, keeping `.1` and `.2`) |
 | Verbose logs | Set `LOG_LEVEL=DEBUG` for command traces, printer state transitions and tracebacks |
-| Full bundle | Click the bug icon in the top bar -> **Download logs** for a zip containing sanitised config, diagnostics and log tails with all credentials stripped |
+| Full bundle | Click the bug icon in the top bar and choose Download logs. The zip contains redacted settings, diagnostics and recent logs |
 
-That same bug dialog can also send an anonymous report straight to me with the scrubbed bundle, your dashboard URL, browser user agent, viewport size and an optional reply email. Nothing leaves your hub unless you submit it or download it yourself.
+You can send a report directly to me from the same dialog. It includes the zip, dashboard URL, browser details, window size and any attachments. The zip contains camera and printer names and addresses. Leave an email address if you'd like a reply.
 
-Still stuck? Open a [GitHub issue](https://github.com/oliverbravery/PrintGuard/issues) and attach that diagnostics zip.
+If you prefer, [open an issue on GitHub](https://github.com/oliverbravery/PrintGuard/issues). Check the zip before attaching it to a public issue.

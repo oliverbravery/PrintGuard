@@ -177,12 +177,11 @@ SOFTWARE.
 
 ## Detection model weights
 
-The Light and Standard detection models in `models/` are fine-tuned for print failures from
-ImageNet-1k weights that Ross Wightman trained and published with
-[timm](https://github.com/huggingface/pytorch-image-models), under Apache-2.0, whose text is under
-Wasmtime below: [`convnext_atto.d2_in1k`](https://huggingface.co/timm/convnext_atto.d2_in1k) for
-Standard and [`mobilenetv4_conv_small.e3600_r256_in1k`](https://huggingface.co/timm/mobilenetv4_conv_small.e3600_r256_in1k)
-for Light.
+I fine-tuned the [MobileNetV4 weights](https://huggingface.co/timm/mobilenetv4_conv_small.e3600_r256_in1k)
+for Light and the first stage of Standard. Standard also uses two fine-tuned copies of
+[TinyViT-5M](https://huggingface.co/timm/tiny_vit_5m_224.dist_in22k_ft_in1k).
+Both sets of weights come from [timm](https://github.com/huggingface/pytorch-image-models)
+under Apache-2.0. The licence text is under Wasmtime below.
 
 ## Wasmtime
 

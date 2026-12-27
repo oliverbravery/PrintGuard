@@ -1,9 +1,10 @@
 import { Link } from "react-router";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../store";
-import type { Monitor } from "../types";
+import type { Monitor, PluginRecord, Verification as VerificationChoice } from "../types";
 import { NameField } from "./NameField";
 import { PluginNodeView, usePluginSurface } from "./PluginNode";
+import { Slider } from "./Slider";
 import { Toggle } from "./Toggle";
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -12,6 +13,88 @@ function Section({ title, children }: { title: string; children: React.ReactNode
       <h3 className="label">{title}</h3>
       {children}
     </section>
+  );
+}
+
+const outcomes = {
+  confirmed: "The verifier agreed with the alert.",
+  dismissed: "The verifier dismissed the alert. The print continued without a notification.",
+  unsure: "The verifier was unsure.",
+  timeout: "The check timed out.",
+  unavailable: "The check failed.",
+};
+
+function Verification({ monitor, plugins }: { monitor: Monitor; plugins: PluginRecord[] }) {
+  const updateVerification = useStore((s) => s.updateVerification);
+  const workers = plugins.filter((p) => p.enabled && p.files.includes("worker.js"));
+  const verifiers = workers.filter((p) => p.granted.includes("alert:verify") && p.granted.includes("camera:frames"));
+  const { verifier = "", context_plugin = "", verify = true, identify = false, timeout_s = 20 } = monitor.verification ?? {};
+  if (!verifiers.length && !verifier) return null;
+  const selected = verifiers.find((p) => p.id === verifier);
+  const sources = selected?.granted.includes("print:preview")
+    ? workers.filter((p) => p.id !== verifier && p.granted.includes("print:context") && p.granted.includes("print:preview"))
+    : [];
+  const available = selected && (!context_plugin || sources.some((p) => p.id === context_plugin));
+  const choose = (patch: Partial<VerificationChoice>) => updateVerification(monitor, patch);
+  const acts = monitor.on_defect !== "none" && Boolean(monitor.printer_id);
+  const canVerify = acts || monitor.notify;
+  const filtering = canVerify && verify;
+  const last = monitor.last_verification;
+  const healthy = last === "dismissed" && !filtering;
+  return (
+    <Section title="Alert checks">
+      <p className="text-sm text-text-2">
+        {!verifier
+          ? "Choose a verifier to check for false alarms or suggest what went wrong."
+          : !available ? `The ${selected ? "layer context plugin" : "verifier"} isn't available, so alerts go ahead without a check.`
+          : !canVerify && !identify ? "Checks are inactive. Turn on push notifications, or link a printer and choose Pause or Cancel in Tune."
+          : filtering && acts ? `PrintGuard asks the verifier before it ${monitor.on_defect === "pause" ? "pauses" : "cancels"} the print. A verifier can miss a real failure.`
+          : filtering ? "The verifier can dismiss a notification, even for a real failure."
+          : "You can ask for a suspected cause without letting the model dismiss alerts."}
+      </p>
+      <label className="block">
+        <span className="label mb-1 block">Verifier</span>
+        <select className="field" value={verifier} onChange={(e) => choose({ verifier: e.target.value, context_plugin: "" })}>
+          <option value="">Off</option>
+          {verifier && !selected && <option disabled value={verifier}>{verifier} (unavailable)</option>}
+          {verifiers.map((p) => <option key={p.id} value={p.id}>{p.manifest.name}</option>)}
+        </select>
+      </label>
+      {selected && (
+        <>
+          <Toggle label="Verify alerts" on={verify} onChange={(value) => choose({ verify: value })}
+            hint={canVerify ? "Dismissed alerts stay in History. Your print carries on and PrintGuard skips the notification." : "Turn on notifications or choose Pause or Cancel in Tune."} />
+          <Toggle label="Identify failures" on={identify} onChange={(value) => choose({ identify: value })}
+            hint="Show the suspected cause in History and MQTT. This sends pictures even with notifications off." />
+          {verify || identify ? (
+            <Slider label="Wait up to (seconds)" value={timeout_s} min={10} max={60} step={5} format={String}
+              hint="Your print can keep running during a check. If the model takes too long, the alert goes ahead."
+              onChange={(value) => choose({ timeout_s: value })} />
+          ) : (
+            <p className="text-sm text-text-2">Both checks are off.</p>
+          )}
+        </>
+      )}
+      {selected && (sources.length > 0 || context_plugin) && (
+        <>
+          <p className="text-sm text-text-2">The context plugin can share a note or image from your sliced file with {selected.manifest.name}, which may send it to another service.</p>
+          <label className="block">
+            <span className="label mb-1 block">Layer context plugin</span>
+            <select className="field" value={context_plugin} onChange={(e) => choose({ context_plugin: e.target.value })}>
+              <option value="">None</option>
+              {context_plugin && !sources.some((p) => p.id === context_plugin) && <option disabled value={context_plugin}>{context_plugin} (unavailable)</option>}
+              {sources.map((p) => <option key={p.id} value={p.id}>{p.manifest.name}</option>)}
+            </select>
+          </label>
+        </>
+      )}
+      {last && (
+        <p className="text-sm text-text-1">
+          <span className="label block">Last check</span>
+          {healthy ? "The model judged the print healthy." : outcomes[last]}
+        </p>
+      )}
+    </Section>
   );
 }
 
@@ -24,6 +107,7 @@ export function MonitorSettings({ monitor }: { monitor: Monitor }) {
         <NameField name={monitor.name} onRename={(name) => updateMonitor(monitor.id, { name })} />
         <Toggle label="Push notifications" on={monitor.notify} onChange={(v) => updateMonitor(monitor.id, { notify: v })} />
       </Section>
+      <Verification monitor={monitor} plugins={engine?.plugins ?? []} />
       <Section title="Camera">
         <select className="field" aria-label="Camera" value={monitor.camera_id} onChange={(e) => updateMonitor(monitor.id, { camera_id: e.target.value })}>
           <option value="">No camera</option>

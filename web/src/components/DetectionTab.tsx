@@ -29,8 +29,8 @@ export function DetectionTab() {
         <option value="onnx">ONNX Runtime</option>
       </select>
       <span className="block text-sm text-text-2">
-        Automatic benchmarks both runtimes at startup and keeps whichever is faster. ONNX Runtime can use Core ML,
-        Windows ML, OpenVINO or NVIDIA GPUs, while LiteRT runs on CPU.
+        On Automatic, PrintGuard tries both runtimes at startup and uses the faster one. LiteRT runs on the CPU.
+        ONNX Runtime can also use a GPU or NPU.
       </span>
       <dl className="grid grid-cols-3 border border-line-0">
         {[

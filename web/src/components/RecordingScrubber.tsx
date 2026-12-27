@@ -14,7 +14,7 @@ function markStyle(frame: ReviewFrame): string {
   return frame.kind === "added" ? "top-0.5 size-1.5 bg-accent" : "h-2 w-px bg-text-2";
 }
 
-export function RecordingScrubber({ review, full, onAdd }: { review: Review; full: boolean; onAdd: (index: number, label: "good" | "failure") => void }) {
+export function RecordingScrubber({ review, full, onAdd, onBed }: { review: Review; full: boolean; onBed: (index: number) => void; onAdd: (index: number, label: "good" | "failure") => void }) {
   const timeline = review.timeline;
   const last = timeline.length - 1;
   const [index, setIndex] = useState(last);
@@ -24,7 +24,7 @@ export function RecordingScrubber({ review, full, onAdd }: { review: Review; ful
       url: s.snapshotCache[recordedFrameKey(review.id, index)],
       fetchRecordedFrame: s.fetchRecordedFrame,
       reconnecting: s.reconnecting,
-      adding: s.isPending("review.add", review.id),
+      adding: s.isPending("review.add", review.id) || s.isPending("review.bed", review.id),
     })),
   );
   const start = timeline[0][0];
@@ -78,7 +78,8 @@ export function RecordingScrubber({ review, full, onAdd }: { review: Review; ful
         <button type="button" className="btn tap-target" aria-label="Next frame" disabled={index === last} onClick={() => step(1)}>
           <ChevronRight size={14} aria-hidden />
         </button>
-        <div className="flex basis-full gap-2 sm:ml-auto sm:basis-auto">
+        <button type="button" className="btn" disabled={!url || adding} onClick={() => onBed(index)}>Use as bed photo</button>
+        <div className="flex flex-wrap gap-2">
           <button type="button" className="btn flex-1" disabled={full || added || adding} onClick={() => onAdd(index, "good")}>
             Add as good
           </button>

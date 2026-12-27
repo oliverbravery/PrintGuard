@@ -115,6 +115,8 @@ class DeviceState:
         bed: The heated bed, or None where the service reports none.
         outcome: How the last print ended while the service still says so,
             which a service in error always has, or None where it does not say.
+        layer: One-based layer being printed, where reported.
+        layers: Number of layers in this job, where reported.
     """
 
     status: DeviceStatus
@@ -124,11 +126,18 @@ class DeviceState:
     nozzle: Heater | None = None
     bed: Heater | None = None
     outcome: PrintOutcome | None = None
+    layer: int | None = None
+    layers: int | None = None
 
     def __post_init__(self) -> None:
         self.progress = 0.0 if self.status is DeviceStatus.PREPARING else clamp("progress", self.progress, 0.0, 100.0)
         if self.status is DeviceStatus.ERROR:
             self.outcome = PrintOutcome.ERROR
+        active = self.status in (DeviceStatus.PRINTING, DeviceStatus.PAUSED)
+        if not active or type(self.layers) is not int or self.layers < 1:
+            self.layers = None
+        if not active or type(self.layer) is not int or self.layer < 1 or (self.layers and self.layer > self.layers):
+            self.layer = None
 
     def public(self) -> dict[str, Any]:
         """Serialises the state for the event protocol."""
@@ -140,6 +149,8 @@ class DeviceState:
             "nozzle": self.nozzle.public() if self.nozzle else None,
             "bed": self.bed.public() if self.bed else None,
             "outcome": self.outcome.value if self.outcome else None,
+            **({"layer": self.layer} if self.layer else {}),
+            **({"layers": self.layers} if self.layers else {}),
         }
 
 
@@ -220,6 +231,10 @@ class IntegrationAdapter(Adapter):
             picked up automatically.
         """
         return []
+
+    def job_name(self, filename: str) -> str:
+        """The job name the printer reports for a file sent from the library."""
+        return filename
 
     async def print_file(self, http: HttpFn, config: dict[str, Any], filename: str, data: bytes) -> None:
         """Uploads a sliced file to the service and starts printing it.

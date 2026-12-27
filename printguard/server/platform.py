@@ -29,6 +29,7 @@ import websockets
 from av.video.reformatter import VideoReformatter
 from ..engine import logs
 from ..engine.adapters import redirect_message
+from ..engine.platform import CAMERA_OPEN_WAIT_S as OPEN_WAIT_S
 from ..engine.platform import PLUGIN_HEADER, Frame, Notice, Redirects, Updater
 from ..engine.reports import scrub_url, url_secrets
 from .bambu_camera import open_bambu_jpeg_stream
@@ -47,7 +48,6 @@ READER_STOP_WAIT_S = 6.0
 opened again: a read that times out and the pause before a reconnect."""
 
 MEASURE_WARMUP_S = 1.0
-OPEN_WAIT_S = 25.0
 CAMERA_CONSENT_WAIT_S = 60.0
 RECONNECT_DELAY_S = 3.0
 DEMAND_IDLE_S = 10.0
@@ -831,6 +831,14 @@ class ServerPlatform:
         """Hands over what the hub has had to work around since the last call."""
         notices, self._notices = self._notices, []
         return notices
+
+    async def screen(self, rgb: np.ndarray) -> bool:
+        """Checks whether the frame needs Standard’s main detector."""
+        return await self._inference.screen(rgb)
+
+    async def confirm(self, rgb: np.ndarray) -> float:
+        """Finds the highest alert threshold the whole view supports for a possible Standard alert."""
+        return await self._inference.confirm(rgb)
 
     async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
         """Scores a frame with the loaded model through the selected hardware provider."""

@@ -50,6 +50,8 @@ export interface Heater {
 }
 
 export interface DeviceState {
+  layer?: number;
+  layers?: number;
   status: string;
   progress: number;
   job: string | null;
@@ -104,6 +106,14 @@ export interface Alert {
   ts: number;
 }
 
+export interface Verification {
+  verifier: string;
+  context_plugin?: string;
+  verify?: boolean;
+  identify?: boolean;
+  timeout_s?: number;
+}
+
 export interface Monitor {
   id: string;
   name: string;
@@ -113,10 +123,13 @@ export interface Monitor {
   override: boolean | null;
   threshold: number;
   consecutive: number;
+  standard_vote?: boolean;
   notify: boolean;
   on_defect: "none" | "pause" | "cancel";
   cooldown_s: number;
   pause_on_camera_loss: boolean;
+  verification?: Verification;
+  last_verification?: "confirmed" | "dismissed" | "unsure" | "timeout" | "unavailable";
   alert?: Alert | null;
   detecting?: boolean;
   watching?: boolean;
@@ -134,6 +147,7 @@ export interface HistoryBucket {
 }
 
 export interface Snapshot {
+  diagnosis?: { failure_type: string; reason: string };
   id: string;
   ts: number;
   score: number;
@@ -151,6 +165,7 @@ export interface ReviewFrame extends Omit<Snapshot, "action"> {
   kind: "alert" | "streak" | "spike" | "near" | "spaced" | "added";
   label?: "good" | "failure";
   alert?: string;
+  standard_vote?: boolean;
   streak?: number;
   consecutive?: number;
   size: number;
@@ -179,6 +194,7 @@ export interface ReviewSummary {
 }
 
 export interface Review extends Omit<ReviewSummary, "frames"> {
+  bed?: { id: string; ts: number; capture_stage: "before" | "preparing" | "finished" | "recording" | "manual" } | null;
   frames: ReviewFrame[];
   timeline: [number, number][];
 }
@@ -452,6 +468,7 @@ export interface EngineState {
     fault_grace_s: number;
     preheat: PreheatPreset[];
     feedback: "ask" | "off";
+    bed_photos?: boolean;
     recording_days: 0 | 3 | 7 | 14;
   };
   secrets_set?: { notifiers: Record<string, string[]>; mqtt: string[] };

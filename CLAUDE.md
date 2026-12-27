@@ -5,8 +5,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 PrintGuard watches 3D-printer cameras with an on-device vision model, pauses the printer
 on a sustained defect, and pushes a snapshot alert. It runs as a self-hosted **hub**, either
 the Docker image or the macOS and Windows desktop app, and that is the only way to run it.
-Frames stay on the user's hardware. A defect snapshot goes to the alert channels and MQTT broker
-they set up, and nothing else leaves unless they review a print and send its frames for training.
+Detection stays local. Pictures can go to configured alert channels and MQTT, to plugins with
+camera and network grants, and to training when the user submits a review. An opt-in verifier
+is asked before an alert pauses, cancels or pushes, and only its dismissal stops one: an unsure
+answer, an error or a timeout lets the alert go ahead. Failure identification alone never holds
+up a printer action, and neither holds up a fault warning or a camera loss pause.
 
 ## Commands
 
@@ -148,7 +151,9 @@ essentials a change must respect:
   poking internals.
 - **Prose: English, no em dashes.** Never use `—` in docs, changelog entries, commit
   messages, PR descriptions or UI copy. Use a comma, colon, brackets or a spaced hyphen.
-  Concise and factual, no filler or salesmanship.
+  Use [Second opinion](plugins/second-opinion/README.md) as the reference for docs and dashboard copy.
+  Start with what it does for the reader. Use a printing example where it helps. Keep setup steps short,
+  put limits beside the feature and cut repeated reassurance. Use first person for my decisions and experience.
 - **Anything published is written in the first person, as the maintainer.** PR titles and
   descriptions, issue and PR comments, commit messages and release notes all go out under the
   maintainer's account, so never write in the third person, never mention having been asked,

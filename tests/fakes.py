@@ -143,6 +143,9 @@ class FakePluginRuntime:
     async def serve(self, plugin_id: str, request: dict[str, Any]) -> None:
         return None
 
+    async def check(self, plugin: Any, kind: str, request: dict[str, Any]) -> None:
+        return None
+
     async def authorise(self, request: dict[str, Any]) -> None:
         return None
 
@@ -192,6 +195,7 @@ class FakePlatform:
         self.infer_s = infer_s
         self.failing = failing
         self.device_status = "Printing"
+        self.device_job = "benchy.gcode"
         self.device_progress = 40.0
         self.reject_actions = False
         self.action_delay_s = 0.0
@@ -208,7 +212,7 @@ class FakePlatform:
         self.devices: list[dict[str, Any]] = []
         self.state: dict[str, Any] = {}
         self.inference_runtime = "onnx"
-        self.model = "light"
+        self.model = "standard"
         self.files = FakeFileStore()
         self.notices: list[Notice] = []
 
@@ -220,6 +224,14 @@ class FakePlatform:
     def take_notices(self) -> list[Notice]:
         notices, self.notices = self.notices, []
         return notices
+
+    async def screen(self, rgb: np.ndarray) -> bool:
+        """Checks whether the frame needs Standard’s main detector."""
+        return True
+
+    async def confirm(self, rgb: np.ndarray) -> float:
+        """Finds the highest alert threshold the whole view supports for a possible Standard alert."""
+        return 1.0
 
     async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
         self.inference_started.set()
@@ -286,7 +298,7 @@ class FakePlatform:
             return 204, ""
         if method == "POST" and url.endswith("/api/files/local"):
             return 201, {"files": {}, "done": True, "effectiveSelect": True, "effectivePrint": True}
-        return 200, {"state": self.device_status, "progress": {"completion": self.device_progress}, "job": {"file": {"name": "benchy.gcode"}}}
+        return 200, {"state": self.device_status, "progress": {"completion": self.device_progress}, "job": {"file": {"name": self.device_job}}}
 
     async def encode_jpeg(self, rgb: np.ndarray) -> bytes | None:
         return b"\xff\xd8fake"

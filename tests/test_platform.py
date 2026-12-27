@@ -65,12 +65,27 @@ async def test_model_inference(tmp_path: Path, model: str, runtime: str) -> None
     image = np.arange(240 * 320 * 3, dtype=np.uint8).reshape(240, 320, 3)
 
     results = await asyncio.gather(platform.infer(image), platform.infer(image))
+    if model == "standard":
+        checks = await asyncio.gather(platform.screen(image), platform.confirm(image), platform.screen(image), platform.confirm(image))
+        assert checks[:2] == checks[2:] and isinstance(checks[0], bool) and 0.0 <= checks[1] <= 1.0
     await platform.close()
 
     assert all(0.0 <= result["defect_score"] <= 1.0 for result in results)
     assert results[0] == results[1]
     assert platform.inference_device
     assert platform.workers > 0
+
+
+async def test_the_whole_view_supports_every_threshold_once_it_passes_and_its_own_score_below_that(tmp_path: Path, monkeypatch) -> None:
+    platform = ServerPlatform(Path("models"), tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
+    await platform.configure({"model": "standard", "inference_runtime": "onnx"})
+    image = np.zeros((240, 320, 3), dtype=np.uint8)
+    supported = []
+    for score in (0.76, 0.5):
+        monkeypatch.setattr(platform._inference._selected, "run", lambda tensor, stage, score=score: np.float32(score))
+        supported.append(round(await platform.confirm(image), 3))
+    await platform.close()
+    assert supported == [1.0, 0.5]
 
 
 async def test_a_frame_in_flight_finishes_on_the_runtime_it_started_on_when_the_runtime_is_switched(tmp_path: Path) -> None:
@@ -81,10 +96,10 @@ async def test_a_frame_in_flight_finishes_on_the_runtime_it_started_on_when_the_
     run = selected.run
     entered, release = threading.Event(), threading.Event()
 
-    def held(tensor: np.ndarray) -> np.ndarray:
+    def held(tensor: np.ndarray, stage: str) -> np.ndarray:
         entered.set()
         release.wait(10)
-        return run(tensor)
+        return run(tensor, stage)
 
     selected.run = held
     image = np.arange(240 * 320 * 3, dtype=np.uint8).reshape(240, 320, 3)
@@ -321,6 +336,24 @@ async def test_an_accelerator_that_cannot_run_the_model_loses_to_the_cpu(
     assert inference.skipped == [f"Intel GPU cannot run the model, so detection is not using it: the GPU {reason}"]
 
 
+def test_core_ml_builds_without_the_fusion_that_froze_the_hub(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fused, each of Standard's TinyViT models took Core ML 10s to compile with the whole hub stopped behind it."""
+    skipped: dict[str, object] = {}
+    real_session = ort.InferenceSession
+
+    def session(path: str, providers: list, disabled_optimizers: object, **kwargs: object) -> object:
+        name = providers[0] if isinstance(providers[0], str) else providers[0][0]
+        skipped[name] = disabled_optimizers
+        return real_session(path, providers=["CPUExecutionProvider"], **kwargs)
+
+    monkeypatch.setattr(ort, "get_ep_devices", lambda: [])
+    monkeypatch.setattr(ort, "get_available_providers", lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"])
+    monkeypatch.setattr(ort, "InferenceSession", session)
+
+    assert OnnxInference(Path("models/standard/model.onnx")).device == "Apple Core ML"
+    assert skipped == {"CoreMLExecutionProvider": ["MatMulAddFusion"]}
+
+
 def test_a_windows_provider_that_cannot_be_installed_is_left_out(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -379,7 +412,8 @@ def test_measured_concurrency_tracks_scaling() -> None:
         return tensor
 
     assert _measure_concurrency(scales, (1, 3, 8, 8))[0] > 1
-    assert _measure_concurrency(serialises, (1, 3, 8, 8))[0] == 1
+    # A stall on a busy machine can make one measurement look like it scaled.
+    assert any(_measure_concurrency(serialises, (1, 3, 8, 8))[0] == 1 for _ in range(3))
 
 
 def test_a_provider_that_returns_non_finite_output_fails_the_benchmark() -> None:

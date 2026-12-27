@@ -4,18 +4,24 @@ identity, access details and any live runtime state."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Any, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Protocol, TypeVar
 
 from . import credentials
 from .cameras import CAMERA_DEFAULTS
 from .integrations import INTEGRATIONS
-from .monitors import monitor_watching
+from .monitors import ENDED_STATUSES, monitor_watching
 from .platform import FrameSource
 
+if TYPE_CHECKING:
+    from .layers import LayerIndex
+
 logger = logging.getLogger(__name__)
+START_CONFIRM_S = 120.0
+PrintRun = tuple[tuple[str, dict[str, Any]], int]
 
 
 class _Identified(Protocol):
@@ -169,6 +175,12 @@ class Camera:
             "declared": self.declared,
             "max_fps": self.max_fps,
             "detect_fps": self.detect_fps,
+            **self.view(),
+        }
+
+    def view(self) -> dict[str, Any]:
+        """Returns the settings that determine which pixels reach the detector."""
+        return {
             "brightness": self.brightness,
             "contrast": self.contrast,
             "sharpness": self.sharpness,
@@ -190,6 +202,11 @@ class Printer:
         device_state: Last normalised state polled from the service, or None.
         reported_status: The last status the service could actually report,
             kept through an outage and a restart, or None before the first.
+        commanding: Held while PrintGuard pauses or cancels its print, so two
+            monitors on it take turns.
+        tracked_print: A library start awaiting confirmation or in progress.
+        layer_index: The preview data for that start, built on demand.
+        indexing: Held while it is built, so checks that overlap share one.
     """
 
     id: str
@@ -199,6 +216,61 @@ class Printer:
     model: str = ""
     device_state: dict[str, Any] | None = None
     reported_status: str | None = None
+    commanding: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
+    tracked_print: PrintFile | None = None
+    layer_index: LayerIndex | None = None
+    indexing: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
+    _runs: int = 0
+    _last_job: str | None = None
+    _last_layer: int = 0
+    _layer_progress: float = 0.0
+    _expected_job: str | None = None
+    _pending_until: float | None = None
+
+    def track_print(self, record: PrintFile, filename: str) -> None:
+        """Waits for confirmation of a successful library start.
+
+        Args:
+            record: The exact file sent.
+            filename: Its name on the printer.
+        """
+        self.clear_print()
+        self.tracked_print = record
+        self._expected_job = INTEGRATIONS[self.provider].job_name(filename)
+        self._pending_until = time.monotonic() + START_CONFIRM_S
+
+    def forget_service(self) -> None:
+        """Drops everything read through a connection it no longer has."""
+        self.device_state = self.reported_status = self._last_job = None
+        self._last_layer = 0
+        self.commanding = asyncio.Lock()
+        self.clear_print()
+
+    def clear_print(self) -> None:
+        """Drops the library link and its preview data together."""
+        self.tracked_print = None
+        self.layer_index = None
+        self._expected_job = None
+        self._pending_until = None
+
+    @property
+    def active_print(self) -> PrintFile | None:
+        """The library file whose start this printer has confirmed."""
+        return self.tracked_print if self._pending_until is None else None
+
+    @property
+    def connection(self) -> tuple[str, dict[str, Any]]:
+        """The service it is reached through and how, which an edit replaces."""
+        return self.provider, self.config
+
+    @property
+    def print_run(self) -> PrintRun:
+        """What tells the print it is on from the next one, and from one on the printer an edit replaces it with.
+
+        It changes when a print starts, ends, goes back to preparing or an
+        earlier layer with progress reset, or is swapped for another job.
+        """
+        return self.connection, self._runs
 
     @property
     def online(self) -> bool:
@@ -214,10 +286,35 @@ class Printer:
         Returns:
             Whether it differs from the state before it.
         """
+        layer = state.get("layer") or 0
+        restarted = state["status"] == "preparing" and self.reported_status in ("printing", "paused")
+        progress = state.get("progress", 0.0)
+        # A slicer can restart the layer count for each object on the plate.
+        layer_reset = 0 < layer < self._last_layer
+        restarted |= layer_reset and (progress == 0 or progress < self._layer_progress)
         changed = state != self.device_state
         self.device_state = state
+        over = state["status"] in ENDED_STATUSES
+        job = None if over else state.get("job") or self._last_job
+        swapped = self._last_job is not None and job != self._last_job
+        if restarted or swapped or (self.online and over != (self.reported_status in ENDED_STATUSES)):
+            self._runs += 1
+            self._last_layer = 0
+        if layer:
+            self._last_layer, self._layer_progress = layer, progress
+        self._last_job = job
         if self.online:
             self.reported_status = state["status"]
+        if self.tracked_print:
+            pending = self._pending_until
+            if pending is not None and time.monotonic() >= pending:
+                self.clear_print()
+            elif pending is None and (restarted or layer_reset):
+                self.clear_print()
+            elif state["status"] in ("printing", "preparing", "paused") and state.get("job") == self._expected_job:
+                self._pending_until = None
+            elif pending is None or state["status"] not in ("idle", "offline", "unknown"):
+                self.clear_print()
         return changed
 
     def public(self) -> dict[str, Any]:

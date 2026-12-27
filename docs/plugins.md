@@ -6,13 +6,14 @@
 
 </div>
 
-PrintGuard's plugin system lets you add extra features in JavaScript without bloating the core app, with everything locked inside a sandbox. This page explains how to install and manage plugins and what they're allowed to touch. If you want to build your own, head to [Writing plugins](plugin-development.md).
+Plugins add features to PrintGuard. You can keep a camera feed above your other windows, for example, or ask a second model to check for false alarms.
 
 - [What plugins are](#what-plugins-are)
-- [The shipped plugins](#the-shipped-plugins)
+- [Plugins in the catalogue](#plugins-in-the-catalogue)
 - [Installing a plugin](#installing-a-plugin)
 - [Verified and third party](#verified-and-third-party)
 - [Enabling a plugin](#enabling-a-plugin)
+- [Checking defect alerts](#checking-defect-alerts)
 - [Updates](#updates)
 - [Permissions](#permissions)
 - [What a plugin can and cannot do](#what-a-plugin-can-and-cannot-do)
@@ -22,70 +23,99 @@ PrintGuard's plugin system lets you add extra features in JavaScript without blo
 
 ## What plugins are
 
-A plugin can add a row to the dashboard, run background logic on the hub, or both. Plugins talk to PrintGuard through a permission-gated internal API, so fun or niche features can live outside the core codebase and ship on their own schedule.
+A plugin can run in the dashboard, on the hub or both. A sound alert needs an open browser tab. Progress reports run on the hub, so you can close the dashboard and still get updates.
 
 ![The Spotify plugin's row under two monitors, with the cover art behind the dashboard](assets/plugins-live.png)
 
-Plugin rows show up under **Plugins** below your fleet list and participate in the same dashboard layout, so you can drag, pin and hide them just like monitors. Plugins can also add small buttons next to the selected monitor's feed or add their own section to a monitor's **Configure** tab.
+You can pin, hide and rearrange plugin rows just like monitors. Some plugins add a button beside the camera feed or a section to the monitor's Configure tab.
 
-## The shipped plugins
+## Plugins in the catalogue
 
-Four official plugins live in the catalogue, with full source code in [`plugins/`](../plugins):
+I keep the source for the catalogue plugins in [`plugins/`](../plugins).
 
 | Plugin | What it does | Permissions |
 |---|---|---|
 | [Picture in picture](../plugins/picture-in-picture) | Adds a button on every monitor to pop its live camera out into a floating window | `state:read`, `camera:view` |
-| [Alert sounds](../plugins/alert-sounds) | Plays a horn, bell or alarm sound when a defect triggers on monitors you choose | `state:read`, `sound` |
-| [Progress reports](../plugins/progress-reports) | Sends periodic print progress and defect summaries through your alert channels | `state:read`, `alert:send` |
-| [Spotify](../plugins/spotify) | Puts your currently playing album art behind the dashboard (in Glass theme) with track info and playback controls in a row under the fleet list | `net`, `oauth`, `background` |
+| [Alert sounds](../plugins/alert-sounds) | Plays a sound in your browser when a monitor raises an alert | `state:read`, `sound` |
+| [Progress reports](../plugins/progress-reports) | Sends regular updates on your print through your alert channels | `state:read`, `alert:send` |
+| [Second opinion](../plugins/second-opinion) | Uses a vision model to check for false alarms or suggest why a print failed | `alert:verify`, `camera:frames`, `print:preview`, `net`, `net:local` |
+| [Spotify](../plugins/spotify) | Shows what's playing and lets you control playback. The Glass theme uses the album cover as your background | `net`, `oauth`, `background` |
 
 ## Installing a plugin
 
 ![Plugins in Settings, with one plugin installed, three more in the catalogue, a box for a repository and a button to import a zip](assets/plugins.png)
 
-Open **Settings -> Plugins** to see installed plugins and browse the catalogue.
+Open Plugins in Settings. You can install a plugin from any of these sources.
 
 | Source | How to install |
 |---|---|
-| The catalogue | Click any plugin card to inspect its screenshots, README and requested permissions, then click **Install** |
+| The catalogue | Open a plugin to see its screenshots, instructions and permissions. Click Install |
 | A GitHub repository | Enter `owner/repo` or `owner/repo/path@branch` (full `https://github.com/owner/repo` URLs and `@tag` / `@sha` refs work too) |
 | A local `.zip` | Click **Import a .zip** (up to 12 MB) containing a single `plugin.json` and its accompanying files |
 
-When installing or updating from GitHub, any non-404 error fails the install with GitHub's status code (only a 404 is treated as an optional file not existing).
+If GitHub can't fetch a file, PrintGuard shows the HTTP status code. It ignores a 404 for an optional file.
 
 ![The Spotify plugin's page in the store, with its screenshot, its README and the permissions it will ask for](assets/plugin-page.png)
 
-Clicking any installed plugin opens the same detail page. Plugin READMEs are rendered as strict Markdown, stripping any raw HTML beyond plain text, links, images, tables and code blocks.
+Open an installed plugin to read its instructions. PrintGuard displays the README as Markdown and strips unsupported HTML.
 
-The catalogue filters automatically to plugins compatible with your host platform, and manual installs are rejected if the plugin targets a different platform. Plugins that declare a newer `min_printguard` version than your hub are flagged in the catalogue and refused until you update PrintGuard.
+The catalogue only shows plugins for your platform. If a plugin needs a newer version of PrintGuard, you'll see which version to install first. The same checks apply to manual installs.
 
 ## Verified and third party
 
-**Verified** means the plugin's manifest and every source file hash-match a commit pinned in the catalogue. With the default catalogue, that means I have personally read and approved the exact code you're installing (if you point `catalogue_url` at another catalogue, it verifies against that one). Anything else shows as **third party**, so read its source before turning it on. Verified and third-party plugins both run inside the exact same sandbox.
+I review the code in the default catalogue. Verified means the plugin's manifest and code match the exact version I reviewed. If you use a different `catalogue_url`, PrintGuard checks against that catalogue instead.
 
-If you import a `.zip` whose hashes match a verified catalogue entry, PrintGuard recognises it as verified and loads its store page assets (README, icon, screenshots) from that pinned commit.
+Other plugins appear as third party. Read the code before you enable one. PrintGuard runs all plugins in the same sandbox.
 
-Before you enable any plugin, PrintGuard also runs a static check over its JavaScript and flags any mismatch between the code and manifest right inside the enable dialog:
+A matching zip also counts as verified. PrintGuard loads its README, icon and screenshots from the commit listed in the catalogue.
+
+Before you enable a plugin, PrintGuard checks its JavaScript against the permissions it asks for.
 
 | Finding | What it means |
 |---|---|
 | Asks for a permission but never uses it | The manifest requests more than the code actually touches |
-| Uses a permission without asking. PrintGuard will refuse it | The sandbox will block this call anyway; consider it a heads-up |
+| Uses a permission without asking. PrintGuard will refuse it | PrintGuard blocks the call |
 | Uses something, so its reach cannot be read from the code | The code builds a command, URL or channel name dynamically at runtime |
 
-This check is purely informational so you know what to look out for; a plugin building a dynamic URL isn't automatically suspicious, and the real enforcement always happens at the sandbox boundary.
+These warnings come from reading the code. PrintGuard checks permissions again when the plugin runs.
 
 ## Enabling a plugin
 
-Every plugin installs switched off. Flipping it on opens a consent dialog showing each permission it wants, what that permission allows, and the author's stated reason for needing it. Permissions are all or nothing. Disabling a plugin later pauses it while remembering your granted permissions.
+Plugins start off disabled. Turn one on to see which permissions it needs and why. You can accept the whole list or leave the plugin off. Switching it off later keeps your choices.
 
-The consent dialog also lists every URL pattern covered by network permissions, every OAuth sign-in/token endpoint, and any other plugins it communicates with, so you can see its full reach up front. If an update ever asks for extra permissions, the same dialog pops up again before it can run.
+Check which URLs the plugin can contact, where it signs you in and which other plugins it can talk to.
+
+## Checking defect alerts
+
+Installing [Second opinion](../plugins/second-opinion#set-it-up) doesn't send any pictures. Set up the model, then open a monitor's Configure tab and choose Second opinion under Alert checks.
+
+### Connecting a model
+
+| Service | What to enter in Second opinion |
+|---|---|
+| Ollama on the same computer as the desktop app | Choose Vision language model, enter `http://localhost:11434/v1/chat/completions` and use the name of the vision model you installed |
+| OpenAI | Choose Vision language model, enter `https://api.openai.com/v1/chat/completions` and the name of a model that accepts images |
+| OpenRouter | Choose Vision decision model. This fills in `https://openrouter.ai/api/v1/decisions` and `google/gemini-decision-2` |
+
+If you run PrintGuard in Docker, `localhost` points to the container. Use an address the container can reach. Choose whether to send your saved API key again if you change the URL or model type. Keys require HTTPS.
+
+### What the model decides
+
+Verify alerts is on when you select a verifier. A model can dismiss a real failure, so only use it if you're happy for it to stop a pause, cancellation or notification. You can turn on Identify failures on its own to get a suspected cause in History and MQTT.
+
+A language model replies with a single label. A decision model scores a list of possible answers. For Second opinion I set the minimum score at 85% to dismiss an alert and 80% to confirm a failure. A lower score counts as unsure.
+
+Second opinion sends the picture that triggered the alert, a newer frame if available and a preview of the current layer if PrintGuard has one. It doesn't send the G-code file. Identify failures can send these even with notifications off. Set Verifier to Off to stop checks on that monitor.
+
+If your verifier accepts print previews, you can also choose a layer context plugin. The [Layer supports example](examples/layer-supports) tells the model when the slicer marked supports. The verifier can forward the note and image even if the layer plugin has no network permission.
+
+See [Checking an alert](notifications.md#checking-an-alert) for timing and what happens if a check fails.
 
 ## Updates
 
-GitHub installs pin the exact commit they resolved to. Clicking **Update** on the plugin's page re-resolves the branch it came from (or the default branch) and re-checks the hashes.
+PrintGuard keeps the exact version you installed from GitHub. Click Update on the plugin page to check the original branch, or the repository's default branch if you didn't pick one.
 
-If an update expands what the plugin asks for, PrintGuard switches it off until you review and accept the new list. "More" includes any new permission, new URL pattern, new inter-plugin link, new OAuth scope or a changed sign-in URL (changing a sign-in URL also signs the plugin out).
+If an update asks for more access, PrintGuard switches the plugin off until you approve it. This includes new permissions, URL patterns, links to other plugins and OAuth scopes. A change to the sign-in URL also signs you out.
 
 | Reinstalling over | Saved grants, plugin data and credentials |
 |---|---|
@@ -106,6 +136,10 @@ If you upgraded from before 2.6.0 and had a plugin accessing local network addre
 | `printer:control` | Pause, resume and cancel prints |
 | `notify` | Show toast messages on the dashboard |
 | `alert:send` | Push notifications through your configured ntfy, Pushover, Telegram, Discord or desktop channels |
+| `alert:verify` | Check an alert on a monitor where you select this verifier, and stop its pause, cancellation or push. Also needs `camera:frames` |
+| `print:preview` | See the matching library print's slicer metadata, thumbnail and expected shape up to this layer during a check |
+| `print:gcode` | Read the current layer's raw slicer instructions and comments during a check. Also needs `print:preview` |
+| `print:context` | Share a note or image with the verifier you select. Also needs `print:preview` |
 | `net` | Make HTTP/WebSocket requests to the public URLs declared in its manifest |
 | `net:local` | Reach addresses on this machine or your local network (private IPs, `localhost`, `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`, `.localhost`, wildcards matching them like `*.local` or `*.168.1.50`, and IPv4-mapped IPv6 addresses) |
 | `monitor:manage` | Create and delete monitors |
@@ -123,15 +157,15 @@ If you upgraded from before 2.6.0 and had a plugin accessing local network addre
 | `routes` | Serve custom HTTP pages/endpoints under `/plugins/<id>/` (can read incoming request headers) |
 | `gate` | Inspect and allow/reject every other HTTP request to the hub (allow decisions cache for 10 seconds per identical method, path, query and inspected headers) |
 
-Every requested permission in a manifest must include a plain-English reason from the author, or the plugin won't install. That reason appears right next to PrintGuard's own description in the consent dialog.
+Every permission needs a reason or the plugin won't install. You'll see the author's reason alongside PrintGuard's description when you enable it.
 
 A plugin can trigger a device scan (`camera:manage`), printer test (`printer:manage`) or test alert (`settings`), though PrintGuard never passes the test results back to the plugin.
 
-Basic key-value storage doesn't need a permission; each plugin gets up to 16 KB saved inside PrintGuard's state file.
+Each plugin can save up to 16 KB in PrintGuard's state file without asking for permission.
 
 ## What a plugin can and cannot do
 
-Plugins never act directly on the system. PrintGuard hands them only the slice of state their permissions allow, and the plugin returns what to draw plus a list of requested effects. PrintGuard validates every single effect against your granted permissions before running it.
+PrintGuard checks what a plugin can read and which actions it can take. For example, a plugin can show a live feed with `camera:view`. To read the pixels it also needs `camera:frames`.
 
 ```mermaid
 flowchart LR
@@ -163,11 +197,11 @@ Dashboard iframes are only allowed to load once from the hub; if a plugin tries 
 | Spoofing PrintGuard UI | `plugin.js` returns abstract UI nodes that PrintGuard renders itself. `panel.html` renders inside a clearly labelled plugin panel. Custom `routes` pages run in a separate sandboxed origin |
 | Tampering after review | Catalogue entries pin SHA-256 hashes of the manifest and every source file at a specific commit |
 
-Note that `settings`, `printer:manage` and `camera:manage` let a plugin configure addresses that PrintGuard itself will then contact (for example testing a notifier, adding a printer/camera or changing the catalogue URL). Because those bypass declared `urls`, each is highlighted as risky in the consent dialog.
+Check the addresses a plugin can set as well as the ones it can contact. With `settings`, `printer:manage` or `camera:manage` it can tell PrintGuard to contact an address outside its URL list, for example by adding a camera. PrintGuard flags these permissions when you enable the plugin.
 
 ### What a browser still allows
 
-Browser-side isolation relies on standard web security primitives, which leave three narrow edges:
+Browser plugins have three limits worth knowing about.
 
 | What's still possible | Impact |
 |---|---|
@@ -181,11 +215,11 @@ The browser sandbox test suite runs in both Chromium and WebKit (Safari's engine
 
 Plugins can write credentials (like a printer password if granted `printer:manage`), though they can never read them back. A plugin with `printer:manage` or `settings` can test an already-saved printer or notifier using its stored key at its saved address.
 
-A plugin's own secrets work the same way. Once enabled, any secret declared in its manifest shows up as a password field on its **Settings -> Plugins** page. PrintGuard stores the value and injects it into outgoing requests on the plugin's behalf.
+If a plugin needs its own API key, enable it and open its page under Plugins in Settings. PrintGuard stores the key and adds it to requests for the plugin.
 
-Be realistic about what that protects: your secret never enters the plugin's sandbox, stored data, dashboard state or bug reports, though it doesn't stop a plugin with `net` permission from sending that secret to a URL it declared in its manifest. That's why declared URLs are shown up front, statically checked against the code, and reviewed for verified plugins.
+Check the URLs before saving a key. A plugin with `net` can ask PrintGuard to send the key to an address on its list. The key itself stays out of the plugin's sandbox, its saved data, dashboard state and bug reports.
 
-Plugins that sign into an external service (like Spotify) ask you to register your own developer app with that service rather than sharing one central client ID (which hits shared rate limits and violates most API terms):
+For services such as Spotify, register your own app with the provider.
 
 1. Open the plugin's page and click **Create one** to open the service's developer portal.
 2. Register an app using the exact **redirect URI** shown on the plugin page.
@@ -196,12 +230,12 @@ The redirect URI is your PrintGuard origin plus `/oauth/callback` (using `127.0.
 
 ## Switching plugins off at boot
 
-Because a plugin with **Authorise every request** (`gate`) sits in front of the whole hub, a misbehaving or disabled `gate` plugin locks everyone out by design.
+A `gate` plugin decides which requests get through to the hub. If it fails, it can lock you out.
 
-To recover, start the hub with `PRINTGUARD_PLUGINS=off` in its environment so every plugin stays disabled at boot, then remove or re-enable the plugin.
+To start with all plugins off, set `PRINTGUARD_PLUGINS=off` and restart the hub. Remove or fix the plugin before switching plugins back on.
 
 See [Deployment](deployment.md#plugins) for the Docker Compose snippet and extra notes on exposing a hub with `routes` or `gate` plugins.
 
 ## Writing a plugin
 
-A plugin is just a folder with a `plugin.json` manifest and up to three JavaScript/HTML files, with no bundler or build step needed. Head to [Writing plugins](plugin-development.md) for a walkthrough, full API reference, limits and how to submit yours to the catalogue.
+Start with a `plugin.json` file and up to three JavaScript or HTML files. There's no build step. [Writing plugins](plugin-development.md) walks through an example and explains how to submit yours to the catalogue.

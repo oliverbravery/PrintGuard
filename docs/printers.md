@@ -6,43 +6,45 @@
 
 </div>
 
-How to connect your printer to PrintGuard, send sliced files from the print library and control temperatures.
+Link a printer if you want PrintGuard to start watching when a print starts or pause a failing print. You can still [get alerts](notifications.md) with just a camera.
 
 - [How the pieces fit](#how-the-pieces-fit)
 - [Register a printer](#register-a-printer)
 - [Preparing a print](#preparing-a-print)
 - [Supported print services](#supported-print-services)
 - [Sending prints](#sending-prints)
+- [Layer previews for plugins](#layer-previews-for-plugins)
 - [Temperatures and preheat](#temperatures-and-preheat)
 - [Networking caveats](#networking-caveats)
 
 ## How the pieces fit
 
-Cameras and printers are registered once on their own pages, then linked together inside a monitor. One printer can be shared across multiple monitors (for example if you have two camera angles on the same machine), and a monitor with no printer still watches and alerts you. You can rename cameras, printers and monitors any time on their respective pages.
+Add each printer and [camera](cameras.md) once. If you have two cameras pointing at the same printer, create a monitor for each angle and link both to that printer.
 
 ```mermaid
 flowchart LR
     cam["Camera<br/>a video source"] --> mon
     prn["Printer<br/>a print service connection"] -.-> mon
     mon["Monitor<br/>thresholds + defect response"] --> act["Alert · Pause · Cancel"]
-    prn -. "job state gates inference" .-> mon
+    prn -. "when to watch" .-> mon
 ```
 
-The dotted lines are optional. Without a printer linked, PrintGuard still spots defects and alerts you, it just can't pause or cancel the job. See [Cameras](cameras.md) for video sources, [Monitoring](monitoring.md) for thresholds and [Notifications](notifications.md) for alert channels.
+The dotted lines are optional. Each [monitor](monitoring.md) has its own threshold and action.
 
 ## Register a printer
 
-Go to **Printers**, click **+ Add**, pick your print service, fill in the form and hit **Test connection** before saving. The optional **Printer model** field (like `Prusa MK4` or `Bambu P1S`) is only used to tag reviewed frames if you [share them for training](feedback.md). If a required field is left blank, PrintGuard refuses to save and tells you which one is missing. Invalid API keys, wrong passwords, non-API pages or redirecting URLs all fail the connection test with the reason shown.
+1. Open Printers, click + Add and choose your print service.
+2. Enter the connection details for your printer. The optional Printer model field, for example `Prusa MK4`, labels frames you [share for training](feedback.md).
+3. Click Test connection. Check the address and credentials if you see a login page, redirect or error.
+4. Save the printer and select it in your monitor's Configure tab. Choose Alert only, Pause or Cancel in Tune.
 
-Once saved, keys, passwords and access codes are never displayed again. Their fields stay blank with "Saved. Leave blank to keep it", and **Test connection** uses the saved secret automatically. Type a new value to replace it, or press **Clear** and save to wipe it. If you change a printer's address, PrintGuard asks you to re-enter both the full address (since saved URLs hide embedded logins) and any saved credentials, because saved secrets are only ever sent to the address they were originally saved with.
+Saved passwords, keys and access codes appear blank. Test connection uses the saved values. Type a replacement or click Clear and save to remove one. If you change the address, enter the full URL and credentials again. PrintGuard hides logins in saved URLs.
 
-After saving, link the printer to a monitor and choose whether a sustained defect should just alert you, pause the print or cancel it.
-
-Linked printers display job name, progress, temperatures and status on every monitor using them, and they also control when detection runs. PrintGuard watches while the printer is printing and drops into standby when the printer reports [preparing a print](#preparing-a-print), idle, paused or an error, so idle printers don't burn CPU. If the printer loses contact or returns an unrecognised state, PrintGuard sticks with its last known answer: a printer powered off after finishing stays on standby, while one that drops off mid-print stays watched and triggers a warning. See [failing safely](architecture.md#failing-safely).
+Each linked monitor shows the job name, progress, temperatures and status the printer reports. With Auto-detect on, PrintGuard waits while the printer is [preparing](#preparing-a-print), idle, paused or in an error state. If the printer disconnects mid-print, [detection keeps running](monitoring.md#when-a-monitor-watches).
 
 ## Preparing a print
 
-Most printers spend a few minutes heating, homing and levelling before the first layer, with nothing on the bed to watch. Where the print service can say so the printer reads as `preparing` at 0%, and Auto-detect waits for the first layer. **Start detection** still watches it if you want it to.
+While the printer heats up, homes and levels the bed, there's usually nothing to watch. If the printer reports this stage, you'll see `preparing` at 0%. Auto-detect waits for printing to begin. Click Start detection to watch sooner.
 
 | Service | Preparing until |
 |---|---|
@@ -59,7 +61,7 @@ Klipper finds the first layer from the line PrusaSlicer, SuperSlicer, OrcaSlicer
 
 | Service | Authentication | [Exposes a camera](cameras.md#printer-cameras) |
 |---|---|---|
-| [OctoPrint](https://octoprint.org) | Application key (Settings -> Application Keys in OctoPrint) | Yes, its webcam stream |
+| [OctoPrint](https://octoprint.org) | Application key from Application Keys in OctoPrint's settings | Yes, its webcam stream |
 | [Klipper (Moonraker)](https://moonraker.readthedocs.io) | None on a trusted LAN. Otherwise add your hub's IP to `trusted_clients` under `[authorization]` in `moonraker.conf`, or enter an API key | Yes, its configured webcams |
 | [Creality](https://github.com/CrealityOfficial/CrealityPrint/tree/v7.3.0/resources/web/deviceMgr) | None (keep it on a trusted LAN) | MJPEG stream on port 8080 on models that serve one |
 | [Elegoo](https://github.com/ELEGOO-3D/elegoo-link) | Access code on Centauri Carbon 2, or optional Moonraker API key | Centauri chamber camera, or Moonraker webcams |
@@ -71,10 +73,10 @@ Klipper finds the first layer from the line PrusaSlicer, SuperSlicer, OrcaSlicer
 <details>
 <summary><b>Bambu Lab</b>: LAN Only Mode and Developer Mode</summary>
 
-Bambu Lab printers talk over local MQTT over TLS rather than HTTP.
+PrintGuard connects to Bambu Lab printers over MQTT with TLS on your local network.
 
-1. On the printer screen, turn on **LAN Only Mode**, then turn on **Developer Mode** under Settings -> Network. Developer Mode is required for PrintGuard to pause, cancel, set heater temperatures or start prints.
-2. Grab the **access code** shown on that screen, plus the **serial number** under Settings -> Device.
+1. On the printer screen, turn on **LAN Only Mode**, then turn on Developer Mode under Network in Settings. Developer Mode is required for PrintGuard to pause, cancel, set heater temperatures or start prints.
+2. Copy the access code from that screen and check the serial number under Device in Settings.
 3. Add the printer in PrintGuard with its IP address, serial number and access code.
 
 PrintGuard registers the chamber camera automatically: RTSPS on port `322` for X1 and H2 series printers, or Bambu's proprietary port `6000` stream for A1 and P1 series. The setup form also links straight to Bambu's [Enable LAN Mode](https://wiki.bambulab.com/en/knowledge-sharing/enable-lan-mode) guide.
@@ -90,7 +92,9 @@ PrintGuard maintains a single persistent connection and listens to pushed report
 
 Stock firmware on the K1, K2, Ender-3 V3, Hi series and CR-10 SE exposes the same local WebSocket that Creality Print uses. Add the printer by IP or hostname. PrintGuard connects on port `9999` for status/control and port `80` for uploading prints. There is no password, so keep the printer on a trusted network. If your printer is rooted and running Moonraker, add it as **Klipper (Moonraker)** instead.
 
-PrintGuard holds one persistent WebSocket connection and reconnects if the printer stays silent for 20 seconds. Because the firmware doesn't send direct command acknowledgements, PrintGuard confirms a pause, resume, cancel or heater change by waiting up to 10 seconds for the printer's pushed state to reflect it. While the printer is pausing, stopping, resuming or starting a print, its state shows as unknown and monitors keep their current watching state.
+PrintGuard keeps a WebSocket open and reconnects after 20 seconds of silence. Creality's firmware doesn't acknowledge commands directly. If you pause, resume, cancel or change a heater temperature, PrintGuard waits up to 10 seconds for the printer to report the change.
+
+While the printer starts, pauses, resumes or stops a print, its status shows as unknown. A monitor that's already watching keeps watching. A monitor on standby stays on standby.
 
 K1 printers on firmware older than 1.3.5.22, plus K1 SE and Ender-3 V3 printers with Creality's camera fitted, serve an MJPEG stream on port `8080` which PrintGuard registers automatically. The K2, Hi and newer K1 firmware use custom WebRTC signalling instead; put [go2rtc](https://github.com/AlexxIT/go2rtc) in front of the camera and add it as a [stream URL](cameras.md#stream-urls).
 
@@ -140,12 +144,12 @@ The integration is experimental until it has been tried on these printers.
 
 Prusa printers connect through **PrusaLink**, the local API built into the MK4, MK4S, MK3.9, MK3.5, MINI, XL and CORE One (or running on a Raspberry Pi wired to an MK3 or MK2.5), using HTTP Digest auth.
 
-1. Turn on **PrusaLink** on the printer under Settings -> Network -> PrusaLink.
+1. Open Network in the printer's Settings and turn on PrusaLink.
 2. Add the printer with its URL and password. On stock printer firmware the username is `maker`; if you set up PrusaLink on a Raspberry Pi with a custom username, enter that under **Username**.
 
 PrusaLink's `ERROR` maps to error, while `ATTENTION` and `BUSY` map to unknown. Buddy firmware sometimes displays a warning (`ATTENTION` or paused) while a job keeps running, so PrintGuard holds onto its last known state while one is shown. When no job is active, PrintGuard reads the printer's own state (or unknown if none is reported).
 
-PrusaConnect is never used, so nothing leaves your local network. Since PrusaLink's camera feature pushes stills to PrusaConnect rather than serving a local video stream, add any camera separately as a [stream URL](cameras.md#stream-urls).
+PrintGuard talks directly to PrusaLink. Its camera feature sends stills to PrusaConnect, so you'll need to add a separate [camera stream](cameras.md#stream-urls).
 
 </details>
 
@@ -154,7 +158,7 @@ PrusaConnect is never used, so nothing leaves your local network. Since PrusaLin
 
 Supports the Ultimaker 3, 3 Extended, S3, S5, S7 and Factor 4 via the same local API Cura uses. There is no authentication on read/print endpoints, so keep the printer on a trusted network.
 
-1. Look up the printer's IP on its touchscreen under Preferences -> Network.
+1. On the printer's touchscreen, open Network in Preferences to find its IP address.
 2. Register each printer with its address, e.g. `http://192.168.1.60`.
 
 A finished or aborted job waiting for you to confirm the bed is clear reports as idle. While booting, running maintenance or paused waiting for user input mid-print, its state reads as unknown and monitors stay as they were.
@@ -163,19 +167,28 @@ A finished or aborted job waiting for you to confirm the bed is clear reports as
 
 ## Sending prints
 
-The **Prints** page stores sliced files right on your hub. Drag files onto the drop zone or click **browse** to upload them.
+Drop a sliced file onto the Prints page or click browse. PrintGuard stores the file on your hub.
 
 ![The print library: three sliced files with their slicer, print time and filament, with the printers each is tagged for](assets/prints.png)
 
-Before uploading, a side panel renders the toolpath in your browser so you can rename the print, tag which printers it's for, and adjust its first-layer nozzle and bed temperatures. PrintGuard inspects the start and end of the file to read print time, filament usage and temperatures. If you change a first-layer temperature, every subsequent print temperature set by the slicer shifts by the same offset while start-G-code probing/wiping temperatures stay untouched. On multi-filament files, only the first-layer filament's temperatures shift, capped at 350°C (nozzle) and 150°C (bed). If the slicer didn't write temperature metadata, every non-zero setpoint shifts together. Any adjustment that would push a later layer down to 0°C or below is rejected so a heater never gets turned off mid-print (for example, a bed sliced at 60°C then 55°C can't have its first layer lowered below 6°C). Binary `.bgcode` files keep their original sliced temperatures, as do host-numbered/checksummed lines like `N5 M104 S215*33`.
-
-Slicer thumbnails, estimated print times, filament estimates and printer models are preserved automatically. For slicers that don't embed a thumbnail (like Cura), your browser renders one from the toolpath and injects it during upload. Files uploaded via the REST API without a thumbnail show their file extension instead. Click any file in the library to explore its 3D toolpath layer by layer.
+Before uploading, you can rename the file, tag it for particular printers and adjust the first layer temperatures. Open a saved file to step through the toolpath one layer at a time.
 
 ![A sliced vase in the 3D viewer with a layer slider, its print time, filament and temperatures](assets/print-viewer.png)
 
-Tagging a file with specific printers locks it so it can only ever start on those machines (only compatible printers are selectable). Untagged files can be sent to any compatible printer. If you delete a printer, files tagged exclusively for it keep their tag and won't start anywhere until you retag them. Either way, the printer must be idle when you hit **Print**, preventing accidental prints on top of an active job.
+### Changing the first layer temperatures
 
-Clicking **Print** pops up the printer's live bed camera first so you can double-check that the plate is on and clear before clicking **Start print**. It shows the camera linked to that printer's monitor (or the printer's own webcam if no monitor exists). Prints triggered via the REST API or MCP start immediately without the camera check.
+If you raise the first layer nozzle temperature by 5°C, PrintGuard also adds 5°C to later print temperatures for that filament. The same applies to the bed. Probing and wiping temperatures in the start G-code stay as sliced when temperature metadata is available.
+
+- With several filaments, only the first layer filament's temperatures change.
+- Without slicer temperature metadata, the adjustment applies to every non-zero setpoint for that heater.
+- The limits are 350°C for the nozzle and 150°C for the bed. PrintGuard rejects a change that would turn a heater off on a later layer. For example, if the bed drops from 60°C to 55°C, the first layer must stay at 6°C or above.
+- Binary `.bgcode` files and numbered lines with checksums such as `N5 M104 S215*33` keep their original temperatures.
+
+### Choosing a printer
+
+Untagged files can go to any compatible printer. Tag a file to restrict it to the printers you sliced it for. If you remove its last tagged printer, choose another before starting it. PrintGuard checks the tags again after checking the printer is idle. Removing the printer or file, changing the connection or excluding the printer stops a pending upload.
+
+Click Print to check the build plate before you click Start print. PrintGuard uses the monitor's camera or the printer's own webcam if there's no monitor. Prints started through the REST API or MCP skip this camera check.
 
 | Service | Accepted formats | How it starts |
 |---|---|---|
@@ -189,17 +202,41 @@ Clicking **Print** pops up the printer's live bed camera first so you can double
 
 If a service accepts the upload but fails to start the job (or rejects it), PrintGuard reports the start as failed. Older OctoPrint versions (before 1.8.0) don't report whether printing started, so a successful upload counts as started. If Moonraker is configured to queue uploads, PrintGuard reports the file as queued.
 
-Actions (pause, cancel, preheat, print start) only count as successful when the service returns its expected API response, so an expired auth proxy returning a login HTML page is properly flagged as failed.
+If a proxy sends back a login page, PrintGuard reports the action as failed. This also applies to pause, cancel and preheat.
 
-When sent to a printer, filenames are sanitised from the library name (non-alphanumeric characters become `_`, stems trimmed to 60 characters), so rename files first if you care about how they appear on the printer's screen. PrusaLink overwrites an existing file with the same name. Uploads are capped at 512 MB (including unpacked `.3mf` contents). Empty files, `.3mf` files with empty plate G-code, `.bgcode` with no G-code or over 16 MB of metadata/previews, corrupt `.3mf` archives, unsupported `.3mf` compression methods (anything other than stored/deflate), and files with nonsensical metadata (print times over a year, impossible filament/temperature values) are rejected.
+### File names and limits
 
-Text G-code files over 32 MB skip browser toolpath rendering (parsing takes roughly 9x file size in RAM), so they won't have a 3D preview or browser-generated thumbnail, though they still upload, print and show slicer stats normally. Devices without WebGL behave the same way. Binary `.bgcode` files can't be rendered in 3D either since their toolpaths are compressed, so they display PrusaSlicer's embedded thumbnail (and note that compressed time/filament metadata may appear blank).
+PrintGuard replaces punctuation in the file name with `_` and limits the name before the extension to 60 characters. Rename the file first if needed. PrusaLink overwrites a file with the same name.
 
-Bambu Lab prints use the settings sliced into the `.3mf`, with bed levelling enabled, flow/vibration calibration off, and external spool selected (not AMS). Starting prints requires Developer Mode, and unsliced `.3mf` project files without G-code are rejected at upload. Note that Bambu printers keep reporting a cancelled or failed print as failed until the next job begins; PrintGuard displays that as idle, so always check the bed before starting the next print.
+| File | Limit |
+|---|---|
+| All files | Up to 512 MB, including unpacked `.3mf` contents. Empty files and invalid slicer values such as a print time over a year are rejected |
+| Text G-code | Files over 32 MB still print but have no 3D preview. Parsing can use around nine times the file size in memory |
+| `.bgcode` | Must contain G-code and at most 16 MB of metadata and previews. The viewer uses the PrusaSlicer thumbnail. Compressed time and filament estimates may be blank |
+| `.3mf` | Use a sliced archive with G-code for the plate. Only stored and deflate compression are supported |
 
-Ultimaker accepts `.gcode` (not `.ufp`) and queues it; if the printer is waiting for bed-clear confirmation from the previous print, the new print starts once you confirm on the printer's screen.
+PrintGuard keeps thumbnails, time and filament estimates and printer models from the slicer. If the file has no thumbnail, the browser can generate one from the 3D preview. This needs WebGL. Files uploaded through the REST API without a thumbnail show their extension.
+
+### Starting a job
+
+**Bambu Lab** printers need Developer Mode. PrintGuard uses the settings in the sliced `.3mf` with bed levelling on, flow and vibration calibration off and the external spool selected. It doesn't select the AMS. Check the bed after a failed or cancelled print. The printer can keep reporting the failure until the next job and PrintGuard shows it as idle.
+
+**Ultimaker** queues `.gcode` files. If the printer is waiting for you to confirm the bed is clear, the next job starts once you confirm on its screen. Use `.gcode` files instead of `.ufp`.
 
 Library files live under `prints/` inside your hub's data directory so they survive restarts and backups. On startup, PrintGuard cleans up orphaned generated files in `prints/` that aren't referenced by `state.json`, while keeping files for any print record that failed to parse (with a startup warning).
+
+## Layer previews for plugins
+
+A [verification plugin](plugins.md#checking-defect-alerts) can compare the camera picture with a top view of the sliced part. The preview shows the whole current layer in red and earlier layers in grey, even if the printer has only just started that layer. The hub draws it with the dashboard closed.
+
+Start the print from Prints. PrintGuard uses the library file if the printer confirms the matching job within two minutes. Restarting the hub, losing the connection, changing the printer or deleting the file breaks the link. PrintGuard doesn't download the file from the printer.
+
+- Bambu Lab reports the current layer over MQTT. PrintGuard uses the first sliced plate in the uploaded `.3mf`.
+- Klipper and Elegoo on Moonraker need the slicer to send [SET_PRINT_STATS_INFO](https://www.klipper3d.org/G-Codes.html#set_print_stats_info). Set `TOTAL_LAYER` at the start of the print and `CURRENT_LAYER` at each layer change, starting at 1.
+
+I use the layer markers in the file and skip the reference if the printer's layer number is missing or its reported total disagrees with the file. If the layer count goes backwards, I stop using the reference for the rest of that print. Print progress alone can't tell you which layer is printing.
+
+Both the uploaded file and the unpacked toolpath must fit in 32 MiB. Binary `.bgcode` is unsupported. The hub indexes up to 20,000 layers in eight seconds. The drawing covers up to a million straight extrusion moves and is unavailable from the first extruding arc onwards. A separate permission lets a plugin read the current layer's G-code if it fits in 128 KiB, including any slicer comments and, on the last layer, the file's end code.
 
 ## Temperatures and preheat
 
@@ -234,11 +271,11 @@ Each print's [review](feedback.md) keeps how it ended, as far as the printer say
 
 ## Networking caveats
 
-The hub itself connects to your printers, never your browser. That means the address you enter must be reachable from the hub machine, and you can safely connect `http://` printers even if you access the PrintGuard dashboard over HTTPS.
+Use an address the hub can reach. The hub connects to the printer, so the dashboard can use HTTPS even when the printer uses HTTP.
 
 Always include `http://` or `https://` in printer URLs; bare hostnames like `192.168.1.50:5000` are rejected.
 
-Enter the final URL the print service answers on rather than one that redirects (such as an `http://` proxy redirecting to `https://`). PrintGuard never follows redirects on printer or alert requests so keys and commands can't accidentally be forwarded somewhere you didn't configure. If an address redirects, both **Test connection** and live actions tell you the destination URL to use instead.
+Use the printer's final address. PrintGuard won't forward keys or commands through a redirect. If the address redirects, Test connection and live actions show the URL to use.
 
 ### Where a printer's webcam is read from
 
@@ -251,7 +288,9 @@ OctoPrint and Moonraker normally report relative webcam paths like `/webcam/?act
 | Any other port (e.g. reverse proxy on `http://nas.lan:8080`) | That same port (`http://nas.lan:8080/webcam/?action=stream`) |
 | No explicit port | The exact registered address |
 
-If you run OctoPrint in Docker mapped as `5000:80`, PrintGuard can't tell it apart from a bare port-5000 OctoPrint install, so it checks port 80 for the webcam. Either publish it on a different port or configure an absolute webcam URL inside OctoPrint (PrintGuard uses absolute URLs as given). If a webcam URL points to loopback (`127.0.0.1`), PrintGuard substitutes the printer's registered host IP, so the webcam server needs to bind to the network rather than loopback only. Existing working cameras aren't overwritten by refreshes or updates.
+If you've mapped OctoPrint to `5000:80` in Docker, PrintGuard still looks for the webcam on port 80. Publish OctoPrint on a different port or enter the full webcam URL in OctoPrint.
+
+If the webcam URL uses `127.0.0.1`, PrintGuard substitutes the printer's registered host. The webcam server needs to accept connections from the network. Refreshing or updating PrintGuard leaves working cameras alone.
 
 For Moonraker webcams configured as MediaMTX or go2rtc WebRTC streams, PrintGuard pulls from their WHEP endpoint. For `camera-streamer` (which doesn't expose WHEP), PrintGuard looks for its MJPEG stream beside the snapshot or WebRTC path. Janus (without an MJPEG/snapshot fallback), iframe and jMuxer webcams aren't auto-registered; add their RTSP or MJPEG feed manually as a [stream URL](cameras.md#stream-urls).
 

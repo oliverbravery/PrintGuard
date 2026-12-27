@@ -23,18 +23,17 @@ interface Tables {
 }
 
 const CTX_PERMISSIONS: Record<string, string> = { notify: "notify", sound: "sound", background: "background" };
-const PLUGIN_PERMISSIONS: Record<string, string> = { route: "routes", gate: "gate", serve: "link:provide" };
+const PLUGIN_PERMISSIONS: Record<string, string> = { route: "routes", gate: "gate", serve: "link:provide", verify: "alert:verify", context: "print:context" };
 const NETWORK_CALLS = ["http", "socket"];
 const LINK_CALLS: Record<string, string> = { call: "link:consume", publish: "link:provide" };
 const WITHHELD_SECRETS = ["oauth_refresh", "oauth_expires", "oauth_client_id"];
-const CONTEXT_PARAMETER: Record<string, number> = { render: 0, action: 2, on: 1, route: 1, gate: 1, serve: 1 };
+const CONTEXT_PARAMETER: Record<string, number> = { render: 0, action: 2, on: 1, route: 1, gate: 1, serve: 1, verify: 1, context: 1 };
 const CONTEXT_FIELDS = ["state", "target", "surface", "assets", "store", "theme", "secrets"];
 const GLOBAL_APIS = ["plugin", "pg"];
 const RENAMED_API = "its API under another name";
 const SECRET_REFERENCE = /\{\{\s*secret\.([a-z0-9_-]{1,40})\s*\}\}/g;
 
-function literalField(node: any, field: string): string | null {
-  const argument = node.arguments?.[0];
+function literalField(argument: any, field: string): string | null {
   if (argument?.type !== "ObjectExpression") return null;
   const property = argument.properties.find((p: any) => p.key?.name === field || p.key?.value === field);
   if (!property) return null;
@@ -62,6 +61,11 @@ function callsIn(code: string, tables: Tables, owners: string[]): { calls: Call[
   const named: any[] = [];
   const members: any[] = [];
   const called = new Set<any>();
+  const network = (request: any) => {
+    const url = literalField(request, "url");
+    calls.push({ permission: "net", url, link: null, dynamic: url ? null : "an address it builds as it runs" });
+  };
+  const uses = (permission: string) => calls.push({ permission, url: null, link: null, dynamic: null });
   let renamed = false;
   let tree: any;
   try {
@@ -103,9 +107,23 @@ function callsIn(code: string, tables: Tables, owners: string[]): { calls: Call[
         const inline = handler?.type === "ArrowFunctionExpression" || handler?.type === "FunctionExpression";
         const context = (parameter: any, at: number) => parameter.type === "Identifier" && (parameter.name === "ctx") === (at === CONTEXT_PARAMETER[method]);
         if (!inline || !handler.params.every(context)) renamed = true;
+        if (inline && (method === "verify" || method === "context")) {
+          simple(handler.body, {
+            MemberExpression(member: any) {
+              const name = member.computed ? member.property.value : member.property.name;
+              if (name === "print" && member.object.name === handler.params[0]?.name) uses("print:preview");
+              if (name === "gcode") uses("print:gcode");
+            },
+            Property(property: any) {
+              if (method === "verify" && (property.key.name ?? property.key.value) === "http") network(property.value);
+            },
+          });
+        }
       }
       if (owner === "plugin" && method && Object.hasOwn(PLUGIN_PERMISSIONS, method)) {
-        calls.push({ permission: PLUGIN_PERMISSIONS[method], url: null, link: null, dynamic: null });
+        uses(PLUGIN_PERMISSIONS[method]);
+        if (method === "verify") uses("camera:frames");
+        if (method === "context") uses("print:preview");
       }
       if (owner === "plugin" || owners.includes(owner)) {
         if (method === "on" && node.arguments?.[0]?.type === "Literal") {
@@ -115,16 +133,17 @@ function callsIn(code: string, tables: Tables, owners: string[]): { calls: Call[
         }
       }
       if (!owners.includes(owner)) return;
-      if (method && Object.hasOwn(CTX_PERMISSIONS, method)) calls.push({ permission: CTX_PERMISSIONS[method], url: null, link: null, dynamic: null });
+      if (method && Object.hasOwn(CTX_PERMISSIONS, method)) uses(CTX_PERMISSIONS[method]);
+      const argument = node.arguments[0];
       if (method === "command") {
-        const named = literalField(node, "cmd");
+        const named = literalField(argument, "cmd");
         const runs = named && Object.hasOwn(tables.commands, named) ? tables.commands[named] : null;
         calls.push({ permission: runs, url: null, link: null, dynamic: named ? null : "a command it builds as it runs" });
         if (named && !runs) calls.push({ permission: null, url: null, link: null, dynamic: `an unknown command, ${named}` });
       }
       if (method && Object.hasOwn(LINK_CALLS, method)) {
-        const to = method === "call" ? literalField(node, "to") : null;
-        const channel = literalField(node, "channel");
+        const to = method === "call" ? literalField(argument, "to") : null;
+        const channel = literalField(argument, "channel");
         const named = method === "call" ? (to && channel ? `${to}:${channel}` : null) : channel;
         calls.push({
           permission: LINK_CALLS[method],
@@ -133,10 +152,7 @@ function callsIn(code: string, tables: Tables, owners: string[]): { calls: Call[
           dynamic: named ? null : `a plugin channel it names as it runs`,
         });
       }
-      if (NETWORK_CALLS.includes(method)) {
-        const url = literalField(node, "url");
-        calls.push({ permission: "net", url, link: null, dynamic: url ? null : "an address it builds as it runs" });
-      }
+      if (NETWORK_CALLS.includes(method)) network(argument);
     },
   });
   const understood = new Set(

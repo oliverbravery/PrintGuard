@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for wanting to contribute to PrintGuard. Start by reading [docs/architecture.md](docs/architecture.md) so you know how the pieces fit together: one Python engine owns every decision, the hub server runs it, and anything the engine needs from hardware, the network or disk goes through the `Platform` contract.
+You can run PrintGuard locally without a printer. The [engine tests](tests/test_engine.py) use a fake hub and the [dashboard tests](web/tests) simulate its replies. See [Architecture](docs/architecture.md) for how the engine talks to the hub.
 
 - [Development setup](#development-setup)
 - [Documentation is part of the change](#documentation-is-part-of-the-change)
@@ -36,7 +36,9 @@ cd web && npm run test:sandbox       # browser plugin sandbox, dashboard, a11y a
 cd feedback-worker && npm ci && npm run typecheck && npm test   # training inbox Cloudflare Worker
 ```
 
-CI's **tests** check runs all four of these as parallel jobs (running `uv run pytest` on both Python 3.12 and the Docker image's Python 3.14), with Playwright split into four shards per browser, so a test under `web/tests/` can't depend on another one running before it. pytest spreads the tests across every core with pytest-xdist, so add `-n0` to run them one at a time when you're debugging. Note that `test:sandbox` needs `npx playwright install chromium webkit` once.
+Run `npx playwright install chromium webkit` in `web/` before the first browser test. Use `uv run pytest -n0` to run Python tests one at a time when debugging.
+
+CI runs the checks in parallel and tests Python 3.12 and 3.14. Each browser suite runs in four groups, so every test in `web/tests/` needs to work on its own.
 
 Here is where different tests live:
 
@@ -49,7 +51,9 @@ Here is where different tests live:
 - `tests/test_saved_states.py`: starts today's engine on the `state.json` and `prints/` that earlier releases saved, kept under `tests/saved_states/`, and fails if any record, stored value or file is lost.
 - Dedicated `tests/test_<name>.py` files cover the REST API, MCP server, MQTT bridge, API tokens, update checks, G-code parsing, MediaMTX client, plugin installs, `state.json` recovery and feedback uploads.
 
-On the frontend, `npm run test:sandbox` runs everything under `web/tests/` against the faked hub in `fixtures.ts`: `sandbox.spec.ts` (browser plugin isolation), `dashboard.spec.ts` (dashboard flows and reconnection), `a11y.spec.ts` (WCAG 2.2 AA checks via axe on every page and dialog) and `markdown.spec.ts` (plugin README sanitisation). CI rejects any leftover `test.only`. If you edit `web/public/plugin-sandbox.html` or `web/public/plugin-panel.html`, remember both files allowlist their inline scripts by CSP hash, so update the hash in the CSP meta tag whenever you change the inline script.
+`npm run test:sandbox` runs the browser tests against [a simulated hub](web/tests/fixtures.ts). These cover plugin isolation, dashboard interactions, reconnecting, README rendering and accessibility. CI rejects `test.only`.
+
+If you change an inline script in `web/public/plugin-sandbox.html` or `web/public/plugin-panel.html`, update its hash in the page's CSP meta tag.
 
 [`feedback-worker/`](feedback-worker) holds the Cloudflare Worker powering [training frames](docs/feedback.md) (limits live in `src/limits.ts`, all unit-tested; install with `npm ci` since npm 10 struggles to resolve Vitest peers from scratch). Only I deploy it. The R2 bucket needs a lifecycle rule matching `EXPIRY_DAYS`, since the Worker only tracks upcoming expiry and relies on R2 to delete expired objects:
 
@@ -71,7 +75,7 @@ cd web && PRINTGUARD_URL=http://localhost:8000 npx playwright test --project=lau
 
 ## Documentation is part of the change
 
-A change isn't finished while the docs still describe the old behaviour. Treat docs just like tests: if your PR changes anything covered below, update the matching pages in the same PR and delete anything that's now outdated.
+Update the relevant guides in the same PR and remove instructions that no longer apply.
 
 | If you change | Update |
 |---|---|
@@ -113,7 +117,9 @@ npx playwright install chromium      # one-time browser download
 npm run screenshots                  # regenerates docs/assets/*.png, web/public/guide/*.jpg and plugins/*/shots
 ```
 
-Each screenshot corresponds to an entry in `SCENES` inside `web/screenshots/capture.spec.ts` (scenes listing `plugins` run the real plugins from `plugins/` inside the sandbox). The same script captures the dark/light cropped images for the in-app guide from `CROPS` (referenced via `shot: "<id>"` in `web/src/guide.tsx`) and plugin screenshots from `PLUGIN_SHOTS`. Because the plugin catalogue pins the last commit touching each plugin folder, commit any changed plugin screenshots and rerun `uv run python plugins/pin.py`.
+[capture.spec.ts](web/screenshots/capture.spec.ts) uses `SCENES` for docs, `CROPS` for the light and dark guide images and `PLUGIN_SHOTS` for plugin pages. Scenes with a `plugins` list use the real plugins.
+
+If a crop changes size, update [guideShots.ts](web/src/guideShots.ts). Commit any changes inside a plugin folder before running `uv run python plugins/pin.py`. The catalogue points to the last commit that changed each folder.
 
 ## Adding a printer integration
 
@@ -173,7 +179,9 @@ When reviewing catalogue PRs, I mainly check that the plugin doesn't ask for unu
 
 ## Release cycle
 
-Merging into `main` triggers a public release, so work collects on a `release/vX.Y.Z` branch first. Open your PR against the current `release/vX.Y.Z` branch (or against `main` if none is open and I'll retarget it). Fork PRs can't run the signed desktop builds in **launch**, so they always merge into a release branch first. Don't bump the version in feature/fix PRs; just add a bullet under the release's heading in [CHANGELOG.md](CHANGELOG.md) if the change is user-visible.
+I publish a release when I merge into `main`. Open your PR against the current `release/vX.Y.Z` branch. If there isn't one, use `main` and I'll retarget it. Forks can't run the signed desktop builds in `launch`, so I merge those PRs into a release branch first.
+
+Leave the version alone in feature and fix PRs. For user-visible changes, add a line under the release heading in the [changelog](CHANGELOG.md).
 
 The release branch owns the version bump and changelog heading:
 
@@ -191,7 +199,7 @@ uv version --bump patch   # or minor / major (updates pyproject.toml and uv.lock
 - User-facing summary of what changed.
 ```
 
-That section is published verbatim as the GitHub release notes. The date must match the day the release merges into `main` in London time (both the PR check and the release workflow enforce this; if midnight passes before merging, update the date first, or fix it in a follow-up PR if a release job stops early).
+GitHub publishes that section as the release notes. The date must match the day the release merges into `main` in London. If midnight passes before the merge, change the date. If the release job stops because the date changed, fix it in a follow-up PR.
 
 The release branch captures the saved state of the release before it, which `tests/test_saved_states.py` fails without. It needs Docker and `npm ci` in `web/`:
 
@@ -206,7 +214,7 @@ Five required checks guard `main` (PRs into a release branch run the first four 
 | Check | What it verifies |
 |---|---|
 | **tests** | `uv run pytest` on Python 3.12 (3.12.4+) and 3.14, UI + Playwright `typecheck`, browser sandbox/dashboard/a11y/markdown suites in Chromium and WebKit, and `feedback-worker` typecheck + tests |
-| **audit** | `uv audit` and `npm audit` pass with no known vulnerabilities in `uv.lock` or either `package-lock.json` |
+| **audit** | `uv audit` and `npm audit` pass with no known vulnerabilities in `uv.lock` or either `package-lock.json`. One with no fix yet that nothing here can reach goes in `ignore-until-fixed` in `pyproject.toml` |
 | **image** | All production Docker variants build cleanly (including the UI); PRs into `main` also build `arm64` for the standard image |
 | **launch** | PRs into `main` only: boots the built container plus both macOS and Windows desktop apps, confirms they catch a failing print and that updating from the last release keeps every record |
 | **version** | Version isn't already tagged and matches a `CHANGELOG.md` section dated today (London time) on PRs into `main` |
@@ -228,7 +236,9 @@ Always merge the release PR with a **merge commit** (never squash or rebase), be
 
 Put `Fixes #123` on the release PR into `main` (and write `Reported in #123` on PRs into a release branch so issues don't close before the release ships).
 
-I like to confirm a fix actually worked for the person who reported it before calling an issue done. When a release merges into `main`, [the issues workflow](.github/workflows/issues.yml) automatically reopens any issue closed by the merge and swaps its status label to `status: completed` (issues already closed by the reporter stay closed). Once the release publishes, the workflow posts a comment naming the new version and asking the reporter to verify and close it. If there's no reply after 30 days, it closes automatically; any reply keeps it open.
+I leave the issue open so the person who reported the bug can try the fix. When a release merges into `main`, the [issues workflow](.github/workflows/issues.yml) reopens issues closed by that merge and sets `status: completed`. Issues the reporter closed stay closed.
+
+Once the release is available, the workflow asks the reporter to try that version and close the issue if it's fixed. Any reply keeps the issue open. With no reply, it closes after 30 days.
 
 ```mermaid
 flowchart LR

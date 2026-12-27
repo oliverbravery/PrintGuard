@@ -2,7 +2,7 @@
 
 # PrintGuard
 
-Self-hosted 3D print failure detection that runs on your own hardware, pauses the print when something goes wrong and sends you a snapshot alert.
+Spot failed 3D prints on your own hardware and get a snapshot when something goes wrong.
 
 [![Latest release](https://img.shields.io/github/v/release/oliverbravery/PrintGuard?style=flat&color=ff4d00&label=release)](https://github.com/oliverbravery/PrintGuard/releases/latest)
 [![GitHub stars](https://img.shields.io/github/stars/oliverbravery/PrintGuard?style=flat&color=ff4d00)](https://github.com/oliverbravery/PrintGuard)
@@ -14,43 +14,42 @@ Self-hosted 3D print failure detection that runs on your own hardware, pauses th
 
 </div>
 
-PrintGuard runs a lightweight vision model locally on whatever machine you put next to your printer, watching your camera feeds for failures like spaghetti, detached parts and layer splits. If a defect stays on screen for long enough, it pauses or cancels the print through your printer server and sends a snapshot straight to your phone.
+I built **PrintGuard** because my prints kept coming loose from the bed and I wanted something that could watch them for me on a Raspberry Pi. It started as my [university dissertation](https://github.com/oliverbravery/Edge-FDM-Fault-Detection/blob/main/dissertation.pdf).
 
-There is no cloud account, no subscription and no paywall. Everything runs on your own hardware, so your camera frames never leave your network unless you send alert snapshots to your own notification channels or MQTT broker, or choose to [share frames after a print](docs/feedback.md) to help me train better models.
+All you need is a camera and a computer running PrintGuard. If you link your printer, PrintGuard can also pause or cancel a failing print. Detection runs locally without a subscription.
 
-The detection models are my own. PrintGuard 3.0 ships with three options, and Settings charts them side by side against Obico's Spaghetti Detective (the only other open model). Tested on 1,534 curated frames from 30 PrintGuard hubs that none of the models had ever seen before:
+I recommend Standard, the default model in 3.2.0. I tested all three models by replaying 4,691 saved frames from 268 prints on 52 hubs.
 
-| | Standard | Light | Legacy | Spaghetti Detective |
-|---|---|---|---|---|
-| Failed prints caught | 10 of 20 | 10 of 20 | 1 of 20 | 3 of 20 |
-| Good prints alarmed | 1 of 70 | 0 of 70 | 1 of 70 | 0 of 70 |
-| Size | 12.9 MB | 9.5 MB | 4.8 MB | 193 MB |
-| One CPU thread, M1 Max | 28.7 ms | 10.8 ms | 5.3 ms | 360 ms |
+| | Standard | Light | Legacy |
+|---|---|---|---|
+| Failed prints caught | 26 of 47 | 17 of 47 | 0 of 47 |
+| Good prints flagged | 7 of 221 | 13 of 221 | 4 of 221 |
+| ONNX weights | 49.1 MiB | 9.5 MiB | 4.8 MiB |
+| Mean per frame, one M1 Max CPU thread | 26.1 ms | 13.7 ms | 8.4 ms |
 
-**Light** is the default and catches as many failed prints as Standard at 2.5x the speed, **Standard** is the most accurate frame by frame if your hardware has room for it, and **Legacy** keeps the original ShuffleNetV2 model from my [university dissertation](https://github.com/oliverbravery/Edge-FDM-Fault-Detection/blob/main/dissertation.pdf) ([Edge-FDM-Fault-Detection](https://github.com/oliverbravery/Edge-FDM-Fault-Detection)) available if you want it. Full details on how Standard and Light were trained and evaluated are in [this blog post](https://oliverbravery.uk/blog/rebuilding-printguards-brain).
+Standard missed 21 of the 47 failures in that test. Results on a live feed will vary. Light uses less CPU time and Legacy is my original model. See [how I tested them](docs/hardware.md#detection-models).
 
 ![PrintGuard dashboard: three cameras at a glance, one print mid-failure and auto-paused](docs/assets/dashboard.png)
 
 ## What it does
 
-| | |
-|---|---|
-| Detect | Runs locally on your CPU, GPU or NPU and shares one model fairly across as many cameras as your hardware can keep up with. Automatically goes on standby when a linked printer is idle |
-| Act | Pauses or cancels failing prints through OctoPrint, Klipper, Creality, Elegoo, FlashForge, Prusa, Bambu Lab or Ultimaker |
-| Alert | Sends snapshot alerts over ntfy, Pushover, Telegram, Discord or desktop notifications, and warns you if a camera drops out, a feed freezes or a printer stops responding |
-| Control | Shows live temperatures and print progress, lets you preheat with a single click, and gives you a print library with a 3D toolpath viewer to start jobs on idle printers |
-| Tune | Gives every monitor its own alert threshold, consecutive frame count and cooldown, backed by risk score history and alert snapshots so you can dial it in properly |
-| Automate | Connects to Home Assistant over MQTT discovery and exposes a REST API and MCP server protected by scoped tokens |
-| Extend | Supports sandboxed JavaScript plugins from the built-in catalogue, with strict per-plugin permissions |
-| Make it yours | Includes Light, Dark and Glass themes plus a custom theme editor, a rearrangeable layout and a responsive UI that works properly on a phone |
+- Watches as many cameras as your hardware can keep up with.
+- Sends a snapshot when it spots a failure such as spaghetti or a part coming loose.
+- Warns you if a camera freezes or a printer stops responding.
+- Lets you set a different alert threshold and action for each printer.
+- Shows print progress and temperatures on your phone or computer.
+- Lets you preview sliced files and start prints from the dashboard.
+- Works with [Home Assistant](#home-assistant) and [JavaScript plugins](#plugins).
+
+Pictures can leave your network through alert channels, MQTT or plugins you give camera and network access to. You can also [share frames after a print](docs/feedback.md) to help me train the models.
 
 ## Quick start
 
-PrintGuard runs as a **hub**, a self-contained server on a machine you own that keeps watching your printers even when every browser tab is closed. The macOS/Windows desktop app and the Docker container run the exact same hub under the hood, so just pick whichever fits your setup.
+The desktop app and Docker container both run the PrintGuard server, which I call the hub. You can close the dashboard and leave the hub watching your prints.
 
 ### Desktop app for macOS and Windows
 
-If you want to run PrintGuard on the computer next to your printer without touching Docker or a terminal, use the desktop app. It sits quietly in your menu bar or system tray, so closing the window leaves your printers watched, and you can open the dashboard from your phone at `http://<computer>:8000`. The macOS build is for Apple silicon.
+Install the desktop app on the computer you want to leave running. It stays in the menu bar on macOS (Apple silicon) or the system tray on Windows. To open the dashboard on your phone, go to `http://<computer>:8000` on the same network.
 
 <div align="center">
 
@@ -60,14 +59,14 @@ If you want to run PrintGuard on the computer next to your printer without touch
 
 </div>
 
-Turn on **Start at login** from the tray menu and you can leave it running in the background. The app keeps itself up to date. It asks before restarting to install a release, and if you don't answer it waits until no monitor is watching a print.
+Turn on Start at login in the tray menu to start PrintGuard automatically. The app asks before restarting to install an update. If you don't answer within an hour, it waits for monitoring to finish, including any paused prints or printers preparing a job.
 
 > [!NOTE]
-> The macOS app is signed and notarised. The Windows installer and app are unsigned for now, so Windows SmartScreen will warn you on first launch: click **More info** and then **Run anyway**. A portable `PrintGuard-windows-x64.zip` is on every [release](https://github.com/oliverbravery/PrintGuard/releases/latest) if you'd rather not install it. On Linux, use the [Docker hub](#docker-for-an-always-on-server-or-nas) instead.
+> The macOS app is signed and notarised. Windows SmartScreen may warn you about an unsigned build. There's also a portable `PrintGuard-windows-x64.zip` on the [releases page](https://github.com/oliverbravery/PrintGuard/releases/latest). On Linux, use [Docker](#docker-for-an-always-on-server-or-nas).
 
 ### Docker for an always-on server or NAS
 
-Everything (including MediaMTX for video streaming) is bundled into a single container:
+Run this on the machine that will watch your printers. The image includes MediaMTX for video streaming.
 
 ```bash
 docker run -d --name printguard --restart unless-stopped \
@@ -77,7 +76,7 @@ docker run -d --name printguard --restart unless-stopped \
   ghcr.io/oliverbravery/printguard
 ```
 
-Once it's up, open `http://<host>:8000` in your browser.
+Open `http://<host>:8000` in your browser. Replace `<host>` with the name or IP address of that machine.
 
 | Platform | How |
 |---|---|
@@ -92,16 +91,15 @@ For GPU image tags, extra ports for push streams or passing through a USB webcam
 
 ### First five minutes
 
-A short walkthrough opens the first time you visit the dashboard, and a setup checklist stays on the main page until you add your first monitor.
-
-1. Add a camera on the **Cameras** page and crop it tightly around the print bed.
-2. Add your printer on the **Printers** page and run **Test connection**.
-3. Set up an alert channel under **Settings** -> **Alerts**.
-4. Click **+ Add** at the top of the fleet list to create a monitor linking that camera and printer, choose whether a defect alerts, pauses or cancels, and switch on push notifications.
+1. Open Cameras and add a camera. If your printer provides a webcam, add the printer first and check Printer cams.
+2. Crop the feed around the build plate. Leave a little space around the edges.
+3. Add a monitor and choose the camera. You can start watching with just the camera.
+4. To pause or cancel a failed print, link the printer in Configure and choose the action in Tune.
+5. To get notifications, set up a channel under Alerts in Settings. Turn on Push notifications in the monitor's Configure tab.
 
 ## Printers and cameras
 
-Add your printer once and link it to a monitor. If your printer server exposes a webcam, PrintGuard automatically picks it up and registers it as a camera for you.
+PrintGuard connects to your printer over your local network. If the printer exposes a webcam, PrintGuard adds it for you.
 
 | | Supported |
 |---|---|
@@ -109,54 +107,53 @@ Add your printer once and link it to a monitor. If your printer server exposes a
 | Cameras | Printer webcams, USB webcams plugged into the hub, RTSP, RTMP, HTTP/MJPEG, WHEP and your phone or laptop camera |
 | Alerts | ntfy, Pushover, Telegram, Discord and native desktop notifications (in the desktop app) |
 
-Creality, Bambu Lab, Elegoo, FlashForge, Prusa and Ultimaker printers all talk to PrintGuard over their local network APIs, never through vendor clouds. See [docs/printers.md](docs/printers.md) for printer setup, [docs/cameras.md](docs/cameras.md) for camera sources and [docs/notifications.md](docs/notifications.md) for alert channels.
+See how to [connect your printer](docs/printers.md), [add a camera](docs/cameras.md) or [set up alerts](docs/notifications.md).
 
 ## Tune every monitor
 
-Your fleet sits in a list down the side, and clicking a monitor brings up its live feed, defect score and printer controls beside it. In the **Tune** tab you can set each monitor's own alert threshold, how many flagged frames in a row it takes before acting, its cooldown period, and whether it should just alert, pause or cancel.
+Select a monitor and open Tune to choose when PrintGuard should act. On a new install, Standard checks the latest frame and the two before it. The latest frame and at least one of the others need to score 0.85 or more. Standard then checks the whole view.
 
-Every monitor also has a **History** page showing its risk score over the last hour, 6 hours, 24 hours or all saved data, alongside a snapshot of every alert that fired. That makes it easy to adjust your thresholds based on what your actual camera sees rather than guessing. When a print finishes, you can also review a handful of its frames and [send them to me](docs/feedback.md) to help train future versions of the model.
+If you get a false alarm, open History to see the snapshot and risk score. You can [adjust the threshold](docs/monitoring.md#choosing-values) for that camera or [ask a second model to check](plugins/second-opinion).
 
 ![The selected monitor: its feed, live risk, temperatures, pause and cancel, with the Tune and Preheat panes beside them](docs/assets/printer-detail.png)
 
-On the **Cameras** page you can rotate each feed, crop it down to the area of the bed you want the model to focus on, and tweak brightness, contrast and sharpness. You can also lower a camera's detection rate to ease CPU load on a busy host. [docs/monitoring.md](docs/monitoring.md) walks through what each setting does and how to pick sensible values.
+On the Cameras page you can [adjust the image](docs/monitoring.md#tuning-the-camera) or lower the detection rate to use less CPU time.
 
 ## Print library
 
-Drop sliced files onto the **Prints** page and PrintGuard draws the toolpath right in your browser before uploading, letting you rename the job and adjust first-layer nozzle or bed temperatures on the fly. Clicking a saved file opens an interactive 3D toolpath viewer with a layer slider, estimated print time and filament usage read straight from the slicer metadata.
+Drop a sliced file onto the Prints page to preview it in your browser. You can step through the layers and check the time and filament estimates from your slicer. Before uploading, you can rename the file and adjust the first layer temperatures.
 
 ![A sliced vase in the 3D viewer with a layer slider, its print time, filament and temperatures](docs/assets/print-viewer.png)
 
-Tag a file with the printers it was sliced for so you can't accidentally send it to the wrong machine, and PrintGuard will only let you start a print when the printer is idle (showing you the bed camera first so you can check the plate is clear). OctoPrint, Klipper, Creality, Elegoo, FlashForge and Ultimaker accept `.gcode`, PrusaLink also accepts `.bgcode` and Bambu Lab accepts sliced `.3mf` files. See [docs/printers.md](docs/printers.md#sending-prints) for the details.
+Tag a file with the printers you sliced it for. You can then start it on any of those printers while it's idle. The dashboard shows the bed camera first if there's one available, so you can check the plate is clear. See [supported file types and printers](docs/printers.md#sending-prints).
 
 ## Home Assistant
 
-Point PrintGuard at your MQTT broker under **Settings** -> **Home Assistant** and every monitor shows up automatically via MQTT discovery, complete with a defect binary sensor, live risk score, latest snapshot and a **Detection** switch. If a printer is linked, you also get an **Auto-detect** switch, its status, print progress, temperatures and **Pause**, **Resume** and **Cancel** buttons. Control goes both ways, so your Home Assistant automations can drive PrintGuard directly. [docs/api.md](docs/api.md#home-assistant) lists every entity.
+Open Home Assistant in Settings and enter your MQTT broker details. Each monitor appears as a device with a risk score, defect sensor, snapshot and detection switch. If you link a printer, you can also follow its progress and control it from [Home Assistant](docs/api.md#home-assistant).
 
 ## MCP and the REST API
 
-If you want to wire PrintGuard into your own scripts or let an AI agent keep an eye on your printers, point an MCP client at `https://<host>/mcp/` or talk to the REST API at `/api/v1`. Both let you check printer and camera status, grab live camera frames, score an image on demand, pause/resume/cancel prints, set heater temperatures and kick off prints from the library.
+Use the [REST API](docs/api.md#rest-api) at `/api/v1` from your own scripts or connect an [MCP client](docs/api.md) to `https://<host>/mcp/`. Both can check a print, fetch a camera frame or start a job from the library.
 
-Access is controlled with scoped bearer tokens that you generate in Settings: `read` covers status, frames and the library, `control` adds printer actions and `manage` adds full configuration. `GET /api/health` is public and returns readiness and version info. See [docs/api.md](docs/api.md) for the full reference.
+Create a token in Settings. Use `read` to check status and view frames, `control` for printer actions or `manage` to change the configuration. The public `GET /api/health` endpoint reports readiness and version.
 
 ## Plugins
 
-PrintGuard has a sandboxed JavaScript plugin system so extra features don't bloat the core app. You can install reviewed plugins straight from the built-in catalogue in Settings, or load your own from a GitHub repo or `.zip` file. Every plugin installs switched off and shows you every permission it wants (and why) before you enable it.
+Open Plugins in Settings to install a plugin from the catalogue, a GitHub repository or a zip file. Check the [permissions](docs/plugins.md#permissions) before you enable it.
 
-Four official plugins ship in the catalogue:
-
-- **Picture in picture** floats a live camera feed above your other windows
-- **Alert sounds** plays a sound effect the moment a defect is detected
-- **Progress reports** sends periodic print progress updates to your alert channels
-- **Spotify** puts the album art of whatever you're listening to behind the dashboard
+- [Picture in picture](plugins/picture-in-picture) keeps a camera feed above your other windows.
+- [Alert sounds](plugins/alert-sounds) plays a sound in your browser when a monitor raises an alert.
+- [Second opinion](plugins/second-opinion) uses a vision model to check for false alarms or suggest why a print failed.
+- [Progress reports](plugins/progress-reports) sends regular updates through your alert channels.
+- [Spotify](plugins/spotify) shows what's playing and lets you control playback.
 
 ![Picture in picture and Spotify running on the dashboard](docs/assets/plugins-live.png)
 
-[docs/plugins.md](docs/plugins.md) explains how installing and permissions work. Writing a plugin needs no build step and no external dependencies; [docs/plugin-development.md](docs/plugin-development.md) has the full API.
+You can [write a plugin](docs/plugin-development.md) in JavaScript without a build step.
 
 ## Themes and layout
 
-Pick between **System**, **Light**, **Dark** and **Glass**, or build your own colour palette in the theme editor. Themes live on the hub, so every browser or phone you open it from stays in sync.
+Choose System, Light, Dark or Glass in Settings or make your own colour scheme. PrintGuard saves your theme and layout on the hub so you'll see them on every device.
 
 <table>
 <tr>
@@ -169,34 +166,34 @@ Pick between **System**, **Light**, **Dark** and **Glass**, or build your own co
 </tr>
 </table>
 
-Click the six-dot button above the fleet list to drag monitors into any order (or move them with the arrow buttons), pin important ones to the top and hide any you don't want to see. On a phone, the fleet fills the screen and tapping a monitor opens its full view.
+Use the six dots above the monitor list to rearrange, pin or hide monitors. You can drag them or use the arrow buttons. On a phone, tap a monitor to open it.
 
 ![Layout mode: reorder, pin and hide monitors](docs/assets/customise.png)
 
-The dashboard is responsive across phones and tablets, works cleanly with a keyboard and screen reader, and meets WCAG 2.2 AA contrast. If you ever forget what something does, hit the **?** button in the top bar for a built-in guide.
+Open the guide with the ? button in the top bar.
 
 ## Hardware acceleration
 
-A Raspberry Pi 4 can run all three models on its CPU without any extra hardware. PrintGuard ships every model for both [LiteRT](https://github.com/google-ai-edge/LiteRT) and [ONNX Runtime](https://onnxruntime.ai/), benchmarks both on startup and automatically sticks with whichever is faster on your machine. When ONNX Runtime wins, it picks the best accelerator available: Core ML on macOS, Windows ML on Windows 11 24H2 or newer, OpenVINO on Intel GPUs/NPUs and TensorRT on NVIDIA.
+You can run detection on a Raspberry Pi without a separate GPU. I haven't benchmarked the new Standard on a Pi yet. PrintGuard tests [LiteRT](https://github.com/google-ai-edge/LiteRT) and [ONNX Runtime](https://onnxruntime.ai/) at startup and uses the faster one. ONNX Runtime can use Core ML, Windows ML, OpenVINO or TensorRT depending on your hardware.
 
-If you're running Docker on a machine with a GPU, there are two dedicated image tags:
+For Docker with an Intel or NVIDIA GPU, use the matching image.
 
 ```bash
 ghcr.io/oliverbravery/printguard:latest-intel    # with --device /dev/dri
 ghcr.io/oliverbravery/printguard:latest-nvidia   # with --gpus all
 ```
 
-See [docs/hardware.md](docs/hardware.md) for which tag to pull, what each provider needs and how to pin a specific runtime.
+See [Hardware](docs/hardware.md) for driver requirements and how to choose a runtime.
 
 ## Exposing a hub safely
 
-Anyone who can reach PrintGuard can see your cameras and pause or cancel your prints, so never expose port 8000 directly to the internet. Put an identity layer in front of it first. [docs/deployment.md](docs/deployment.md) walks through Tailscale (which is what I use myself), Cloudflare Tunnel with Access, and `oauth2-proxy`, plus a short hardening checklist.
+Anyone who can reach the dashboard can see your cameras and control your printers. I use Tailscale for remote access. The [deployment guide](docs/deployment.md) also covers Cloudflare Tunnel with Access and `oauth2-proxy`.
 
 ## Updates and support
 
-The hub checks GitHub releases once a day with no telemetry, and when a new version drops the version badge in the top bar turns into an update button with the full changelog inside (on phones, you'll find it under **Settings** -> **Updates**).
+PrintGuard checks GitHub for updates once a day. Click the version in the top bar to read the release notes. On a phone, open Updates in Settings.
 
-If you hit a bug, click the bug icon in the top bar to send me an anonymous report with redacted logs, or download the exact same diagnostics zip yourself to inspect or attach to a GitHub issue. [docs/troubleshooting.md](docs/troubleshooting.md) also covers common issues and fixes.
+If something goes wrong, check [Troubleshooting](docs/troubleshooting.md). Use the bug icon in the top bar to send me a report with redacted logs. You can download the same zip to read it first or attach it to a GitHub issue.
 
 ## Documentation
 
@@ -218,7 +215,7 @@ If you hit a bug, click the bug icon in the top bar to send me an anonymous repo
 
 ## Contributing
 
-If you want to run PrintGuard from source, run the test suite or add a new printer integration or notification channel, check out [CONTRIBUTING.md](CONTRIBUTING.md). Issues, bug reports and pull requests are always welcome.
+[Contributing](CONTRIBUTING.md) covers running PrintGuard from source, testing changes and adding support for a printer or alert channel.
 
 ## Code signing policy
 
@@ -227,11 +224,11 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 - Committers and reviewers: [Oliver Bravery](https://github.com/oliverbravery)
 - Approvers: [Oliver Bravery](https://github.com/oliverbravery)
 
-PrintGuard checks GitHub for a new release once a day, and the desktop app downloads it, which you can turn off under Settings, in Updates. Nothing else leaves your network unless you set up alerts or MQTT, send a bug report or share frames for training.
+You can turn off update checks and automatic downloads under Updates in Settings. PrintGuard also contacts services you configure for alerts, MQTT and plugins. You choose whether to send a bug report or share training frames.
 
 ## Sponsor
 
-PrintGuard is free, open source under GPL-2.0 and will never lock features behind a paywall. If it has saved a few of your prints and you'd like to support it, [GitHub Sponsors](https://github.com/sponsors/oliverbravery) helps cover the hosting costs and the hardware I buy to test integrations on. One-off and monthly contributions are both hugely appreciated.
+[GitHub Sponsors](https://github.com/sponsors/oliverbravery) helps me cover hosting and buy hardware to test printer integrations. PrintGuard is free to use and I won't put features behind a paywall.
 
 ## Licence
 

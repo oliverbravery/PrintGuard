@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { useShallow } from "zustand/react/shallow";
 import { sourceLabel } from "../cameras";
 import { alertOutcome } from "../history";
+import { needsStandardAlerts, STANDARD_ALERTS } from "../models";
 import { useStore } from "../store";
 import type { Monitor, Printer } from "../types";
 import { Feed, useCovered } from "./Feed";
@@ -147,6 +148,8 @@ function ControlPane({ monitor }: { monitor: Monitor }) {
 
 function TunePane({ monitor }: { monitor: Monitor }) {
   const updateMonitor = useStore((s) => s.updateMonitor);
+  const standard = useStore((s) => s.engine?.settings.model === "standard");
+  const vote = standard && Boolean(monitor.standard_vote);
   return (
     <>
       <Block>
@@ -156,22 +159,39 @@ function TunePane({ monitor }: { monitor: Monitor }) {
           min={0.05}
           max={0.95}
           step={0.01}
-          hint="The risk score a frame needs to hit to count as a defect. Raise it to cut false alarms, or lower it to catch subtler failures."
+          hint="Raise the threshold if you get false alarms. Lower it if PrintGuard misses failures."
           onChange={(v) => updateMonitor(monitor.id, { threshold: v })}
         />
       </Block>
-      <Block>
-        <Slider
-          label="Consecutive detections to alert"
-          value={monitor.consecutive}
-          min={1}
-          max={30}
-          step={1}
-          format={String}
-          hint="How many flagged frames in a row it takes before PrintGuard acts. Raise it to ignore brief blips, or lower it to react faster."
-          onChange={(v) => updateMonitor(monitor.id, { consecutive: v })}
-        />
-      </Block>
+      {standard && (
+        <Block>
+          <Toggle
+            label="Two out of three"
+            on={vote}
+            hint="Recommended for Standard at 0.85. The latest frame and one of the previous two must be flagged. Standard then checks the whole view."
+            onChange={(v) => updateMonitor(monitor.id, { standard_vote: v })}
+          />
+          {needsStandardAlerts(monitor) && (
+            <button type="button" className="btn-inline mt-2" onClick={() => updateMonitor(monitor.id, STANDARD_ALERTS)}>
+              Use 0.85 and two out of three
+            </button>
+          )}
+        </Block>
+      )}
+      {!vote && (
+        <Block>
+          <Slider
+            label="Consecutive detections to alert"
+            value={monitor.consecutive}
+            min={1}
+            max={30}
+            step={1}
+            format={String}
+            hint="How many frames in a row must reach the threshold. A higher count ignores short spikes but takes longer to react."
+            onChange={(v) => updateMonitor(monitor.id, { consecutive: v })}
+          />
+        </Block>
+      )}
       <Block>
         <Segmented label="On sustained defect" options={RESPONSES} value={monitor.on_defect} onChange={(v) => updateMonitor(monitor.id, { on_defect: v })} />
       </Block>
@@ -183,7 +203,7 @@ function TunePane({ monitor }: { monitor: Monitor }) {
           max={600}
           step={10}
           format={String}
-          hint="How long to wait after acting before triggering again, so one failure doesn't spam repeat alerts."
+          hint="How long to wait before raising another alert for the same print."
           onChange={(v) => updateMonitor(monitor.id, { cooldown_s: v })}
         />
       </Block>
@@ -191,7 +211,7 @@ function TunePane({ monitor }: { monitor: Monitor }) {
         <Toggle
           label="Pause if the camera drops out"
           on={monitor.pause_on_camera_loss}
-          hint="Pauses the print once the camera has been offline or frozen for longer than the fault grace period under Alerts in Settings."
+          hint="Pause if the camera stays offline or frozen past the fault grace period set under Alerts."
           onChange={(v) => updateMonitor(monitor.id, { pause_on_camera_loss: v })}
         />
       </Block>

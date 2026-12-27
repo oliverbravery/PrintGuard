@@ -3361,3 +3361,34 @@ async def test_a_channel_key_pasted_with_whitespace_is_sent_without_it() -> None
     assert (http.last["url"], http.last["headers"]["Authorization"]) == ("https://ntfy.sh/t", "Bearer tk")
     await NOTIFIERS["telegram"].send(http, NOTIFIERS["telegram"].declared({"bot_token": "12:ab \n", "chat_id": " 77"}), "T", "B", None)
     assert http.last["url"] == "https://api.telegram.org/bot12:ab/sendMessage" and http.last["json"]["chat_id"] == "77"
+
+
+async def test_moonraker_layers_only_describe_an_active_print() -> None:
+    stats = {"state": "printing", "filament_used": 0, "info": {"current_layer": 7, "total_layer": 35}}
+    http = RecordingHttp(body={"result": {"status": {"print_stats": stats}}})
+    adapter = klipper.KlipperAdapter()
+    config = {"base_url": "http://kl"}
+    assert (await adapter.fetch_state(http, config)).layer is None
+    stats["filament_used"] = 10
+    state = await adapter.fetch_state(http, config)
+    assert (state.public()["layer"], state.public()["layers"]) == (7, 35)
+    stats["info"]["current_layer"] = 42
+    assert (await adapter.fetch_state(http, config)).layer is None
+    stats["state"] = "complete"
+    assert (await adapter.fetch_state(http, config)).layers is None
+
+
+async def test_bambu_withholds_the_previous_jobs_layer_until_a_fresh_reading(monkeypatch) -> None:
+    report = {"gcode_state": "PREPARE", "stg_cur": 255, "layer_num": 42, "total_layer_num": 50}
+    adapter = BambuAdapter()
+    monkeypatch.setattr(adapter, "_pull_report", lambda config: report)
+    assert (await adapter.fetch_state(None, BAMBU_CONFIG)).layer is None
+    report.update(gcode_state="RUNNING", stg_cur=54)
+    assert (await adapter.fetch_state(None, BAMBU_CONFIG)).layer is None
+    report.update(layer_num=1, total_layer_num=20)
+    state = await adapter.fetch_state(None, BAMBU_CONFIG)
+    assert (state.layer, state.layers) == (1, 20)
+    report.update(gcode_state="PAUSE")
+    assert (await adapter.fetch_state(None, BAMBU_CONFIG)).layer == 1
+    report.update(gcode_state="FINISH")
+    assert (await adapter.fetch_state(None, BAMBU_CONFIG)).layer is None

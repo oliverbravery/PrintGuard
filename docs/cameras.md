@@ -6,7 +6,7 @@
 
 </div>
 
-Where PrintGuard gets its video feeds from and how to add each type of camera.
+If your printer has a built-in camera, check Printer cams first. PrintGuard may have already added it.
 
 - [Camera sources](#camera-sources)
 - [Printer cameras](#printer-cameras)
@@ -17,7 +17,7 @@ Where PrintGuard gets its video feeds from and how to add each type of camera.
 
 ## Camera sources
 
-Head to the **Cameras** page. Printer webcams live in their own tab, and the **+ Add** button next to the tabs lets you add the other three types.
+Open Cameras and click + Add for a stream, USB webcam or browser camera.
 
 | Source | What it is | Keeps watching when all browsers are closed |
 |---|---|---|
@@ -26,19 +26,21 @@ Head to the **Cameras** page. Printer webcams live in their own tab, and the **+
 | **This machine** | A USB camera plugged straight into the hub machine | Yes |
 | **This browser** | The camera on the phone or laptop currently viewing the dashboard | Only while that tab stays open |
 
-Each device or stream URL can only be registered once. Trying to add a duplicate (including a printer webcam that's already there) is rejected, and PrintGuard won't add a second copy of a printer webcam you already added by hand. URLs are normalised before checking, so differences in capitalisation, default ports, trailing slashes, query parameter order, embedded credentials or alternate host spellings like `127.1` all count as the same camera. If you register a USB device manually and later declare it in your compose file, it stays as that single camera and keeps its Remove button.
+You can use the same camera on several monitors. Add it once. PrintGuard checks for duplicate devices and URLs, including cameras you've already added by hand.
+
+Changing the case, credentials, default port, trailing slash or query order won't create a second camera. PrintGuard recognises equivalent addresses such as `127.1` and `127.0.0.1`. A USB camera you added by hand keeps its Remove button if you later list it in Compose.
 
 ## Printer cameras
 
-If a registered printer exposes a webcam, PrintGuard detects it and adds it automatically so you don't have to hunt down a stream URL. Hit **Refresh** on the **Printer cams** tab if you plug a camera in later; PrintGuard also checks each printer's cameras once after it first connects on startup. Neither check will disturb a camera that is already streaming frames or isn't being watched by any monitor.
+PrintGuard checks for webcams when it first connects to each printer. If you plug one in later, click Refresh on the Printer cams tab. This leaves working streams and cameras without a monitor alone.
 
-If a printer's webcam can't be opened, PrintGuard shows a warning on the dashboard and skips adding it (hit **Refresh** once it's reachable). The same applies if a printer service fails when queried for webcams, with one quirk: if OctoPrint or Moonraker returns an error, it simply reports an empty list, so no camera appears without an extra warning. See [Where a printer's webcam is read from](printers.md#where-a-printers-webcam-is-read-from) for how relative paths from OctoPrint or Moonraker are resolved.
+If a webcam won't open, PrintGuard skips it and shows a warning. Click Refresh once it's reachable. OctoPrint and Moonraker can return an empty list on error, so you may see no cameras and no warning. Check [how PrintGuard finds the webcam address](printers.md#where-a-printers-webcam-is-read-from).
 
-Printer cameras are owned by their printer, so they can't be deleted individually and are removed automatically when you remove the printer. If a printer stops exposing a camera, it stays listed until you remove the printer. [Supported print services](printers.md#supported-print-services) shows which integrations expose a webcam.
+A printer camera stays in the list until you remove its printer. You can't remove it separately. See [which printers provide a webcam](printers.md#supported-print-services).
 
 ## Stream URLs
 
-Paste in a stream URL and PrintGuard pulls RTSP, RTMP and WHEP feeds through its bundled MediaMTX server. For MJPEG streams, PrintGuard reads the frames directly and re-encodes them into H.264 for the dashboard's live view. Because detection runs straight on the decoded MJPEG frames, even if re-encoding ever fails, you only lose the live preview and never fault detection.
+Paste the camera's stream URL. PrintGuard uses MediaMTX for RTSP, RTMP and WHEP. It reads MJPEG directly and converts it to H.264 for the dashboard. If that conversion fails, detection can still use the original frames.
 
 | Scheme | Typical source |
 |---|---|
@@ -49,42 +51,52 @@ Paste in a stream URL and PrintGuard pulls RTSP, RTMP and WHEP feeds through its
 
 Cameras that use custom WebRTC signalling (like camera-streamer or stock Creality feeds) don't expose a WHEP endpoint. Use their MJPEG URL instead, or put [go2rtc](https://github.com/AlexxIT/go2rtc) in front of them.
 
-If you have a camera that pushes a stream instead of serving one, point it at your hub on port `8554` (RTSP) or `1935` (RTMP). Pushed streams aren't listed in the dashboard picker, so either register them through the [REST API](api.md#rest-api) (where `POST /cameras/discover` lists pushed paths, ignoring paths belonging to already-registered cameras) or add them as a normal stream URL like `rtsp://localhost:8554/<path>` (or your hub's IP). In Docker with bridge networking, the container can't tell that the host's IP is itself, so use `localhost` there. Those two ports only need to be published if you actually push streams to the hub (see [what listens where](deployment.md#what-listens-where); the default compose file only exposes `8554`).
+The hub needs to reach the camera. In Docker, `localhost` means the container itself. See [networking caveats](printers.md#networking-caveats) for cameras on the host.
 
-Make sure the hub itself can reach the URL. Inside Docker, `localhost` means the container itself, not the host machine (covered in [networking caveats](printers.md#networking-caveats)).
+### Cameras that push video to PrintGuard
 
-PrintGuard waits up to 25 seconds for a real video frame before saving a new stream. If nothing arrives, adding it fails with `no frames from camera` and the underlying reason (with credentials stripped). Seeing `no decoder for this stream` usually means the URL returned something that isn't video, like an HTML page or SVG. An already-saved camera that stops responding shows as offline with the same reason and keeps retrying in the background. You can't edit a camera's URL in place, so remove and re-add it if its address changes. If the bundled MediaMTX rejects an address, you'll see `PrintGuard can't use that address` along with why.
+1. Send RTSP to port `8554` or RTMP to `1935` on the hub. In Docker, [publish the port](deployment.md#what-listens-where) you're using. The default Compose file only publishes `8554` for video.
+2. Add the stream by URL, for example `rtsp://localhost:8554/<path>`. Use `localhost` on a Docker bridge network so the container recognises its own stream.
+
+Pushed streams don't appear in the picker. You can also use [`POST /cameras/discover`](api.md#rest-api) to list paths you haven't added yet.
+
+### If the camera won't connect
+
+PrintGuard waits up to 25 seconds for the first frame before saving a stream. If you see `no frames from camera`, check the reason beside it. PrintGuard removes credentials from the message. `no decoder for this stream` usually means the URL returned a web page or image.
+
+If MediaMTX rejects the address, you'll see `PrintGuard can't use that address` and the reason. Saved cameras retry automatically when offline. If the URL changes, remove the camera and add it again.
 
 ## Cameras plugged into the hub
 
-In the desktop app, any webcams plugged into the computer show up under **This machine**, ready to add. On Windows, two identical cameras appear as `(1)` and `(2)` and both can be added (if you already added one by name back in 2.5.0, it counts as the first and is filtered out of the picker). On macOS, cameras are opened by name, so if you have two identical models only the first can be used.
+In the desktop app, choose This machine. Windows numbers identical cameras `(1)` and `(2)`. A camera saved by name in 2.5.0 counts as the first. On macOS you can only use the first camera of each model because PrintGuard opens it by name.
 
-In Docker, a USB webcam only shows up if you pass it into the container. Once passed through, PrintGuard registers it automatically. Run `ls /dev/v4l/by-id/` on your host to find stable device paths that won't shuffle around after a reboot, and map them in your compose file:
+In Docker, pass the webcam through to the container. PrintGuard adds it automatically. Run `ls /dev/v4l/by-id/` on the host and use the device's stable path in your Compose file.
 
 ```yaml
     devices:
       - /dev/v4l/by-id/usb-046d_HD_Pro_Webcam_C920_A1B2C3-video-index0:/dev/nozzle-cam
 ```
 
-Passed-in cameras show up under their hardware name, so rename them to something friendlier on the **Cameras** page. There is no Remove button while the device is still mounted into the container, because your compose file is the source of truth.
+You can rename the camera on the Cameras page. To add another, add its `devices:` entry and run `docker compose up -d`.
 
-Be aware that Docker may refuse to start a container if a device listed under `devices:` isn't currently plugged in. If the container does start with a missing device, PrintGuard keeps the camera registered (along with its name, crop and tuning), marks it offline and alerts you that its monitor isn't being watched. Plug it back in and restart the container to pick up right where you left off. To remove a passed-in camera permanently, delete its `devices:` line, restart the container, and click the Remove button that now appears.
-
-Docker can't hot-plug a new USB device into a running container, so adding another camera means adding a `devices:` entry and running `docker compose up -d`.
+- To remove a camera, delete its entry and recreate the container with `docker compose up -d`. You can then click Remove in PrintGuard.
+- If a listed webcam is unplugged, Docker may refuse to start. If it starts, PrintGuard marks the camera offline and keeps its name, crop and settings. Plug it back in and restart the container.
 
 If you'd rather add passed-in cameras manually instead of auto-registering them, set `PRINTGUARD_CAMERAS=off` in your environment. Any cameras that were auto-registered previously are cleared on the next start (unless their device was missing at the time).
 
 ## This browser
 
-You can turn an old phone or spare laptop into a printer camera just by opening the dashboard on it, adding **This browser** and leaving the tab open. It streams to the hub over a WebSocket and automatically reconnects if the hub restarts (on that same device and browser). If a browser can only record VP8, PrintGuard can still monitor it, though there won't be a live preview in the dashboard because the HLS player expects H.264. Chrome, Edge and Safari all record H.264. This tab isn't shown inside the desktop app itself, since **This machine** already handles local cameras directly.
+Open the dashboard on a spare phone or laptop, add a camera and choose This browser. Leave the tab open. It streams video to the hub and reconnects if the hub restarts. In the desktop app, use This machine instead.
+
+If the browser only records VP8, detection still works. The dashboard needs H.264 for live video. Try Chrome, Edge or Safari if the preview is blank.
 
 > [!IMPORTANT]
 > Browsers only allow camera access on secure origins, so this requires serving your hub over HTTPS or opening it on `localhost`. [Deployment](deployment.md) covers HTTPS with Tailscale or a Cloudflare Tunnel.
 
 ## After a camera is added
 
-Open the camera on the **Cameras** page to give it a clear name and get it ready for the model: rotation, cropping to the build plate, brightness, contrast, sharpness and detection rate are all covered in [tuning the camera](monitoring.md#tuning-the-camera). Once it looks right, link it to a monitor.
+Name the camera, [crop the picture](monitoring.md#tuning-the-camera) around your print bed and link it to a monitor.
 
 ![A camera open on the Cameras page, with its name, brightness, contrast, sharpness, detection rate and rotation](assets/camera-editor.png)
 
-If no monitor is actively watching a camera and nobody has its live feed open, PrintGuard puts the camera into standby after about 10 seconds and stops decoding video. That covers idle printers, switched-off monitors and unassigned cameras. As soon as a print starts or someone opens the dashboard, it wakes straight back up.
+PrintGuard stops decoding video after about 10 seconds if nobody's viewing the feed and no monitor is watching it. Opening the feed or starting detection wakes it up. A [build plate photo](feedback.md#build-plate-photos) can also wake the camera briefly.

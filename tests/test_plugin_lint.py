@@ -234,3 +234,16 @@ def test_a_source_is_hashed_with_its_line_endings_as_the_hub_reads_it(tmp_path: 
     (tmp_path / "plugin.js").write_bytes(b"plugin.render(() => null);\r\n")
 
     assert pin.source_files(tmp_path) == {"plugin.js": "plugin.render(() => null);\r\n"}
+
+
+def test_verification_requests_are_checked_against_the_manifest() -> None:
+    manifest = plugins.sanitise_manifest({"id": "check", "version": "1"})
+    code = """plugin.verify((request, ctx) => {
+      if (request.response) return "unsure";
+      return { http: { url: "https://vision.example/check", json: request.print?.preview } };
+    });"""
+    findings = pin.findings(manifest, {"worker.js": code})
+    assert set(found(findings, "undeclared")) == {"alert:verify", "camera:frames", "print:preview", "net", "https://vision.example/check"}
+    assert not found(findings, "dynamic")
+    context = "plugin.context((request, ctx) => ({ note: request.print?.gcode }));"
+    assert set(found(pin.findings(manifest, {"worker.js": context}), "undeclared")) == {"print:context", "print:preview", "print:gcode"}

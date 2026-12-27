@@ -6,26 +6,27 @@
 
 </div>
 
-A PrintGuard plugin is just a folder containing a `plugin.json` manifest and up to three plain JavaScript/HTML files. There's no build step and nothing minified, so what you write is exactly what users (and I, if you submit it to the catalogue) read. See [Plugins](plugins.md) for how installation, permissions and the sandbox work.
+You can write a PrintGuard plugin in JavaScript without a build step. Start with a manifest and the code for a single dashboard row. Add a worker if you need the plugin to keep running when the dashboard is closed.
 
 - [A minimal plugin](#a-minimal-plugin)
 - [The manifest](#the-manifest)
-- [The three halves](#the-three-halves)
+- [Where your code runs](#where-your-code-runs)
 - [The ctx API](#the-ctx-api)
 - [Events](#events)
 - [Nodes](#nodes)
 - [Effects](#effects)
 - [Credentials](#credentials)
 - [Talking to other plugins](#talking-to-other-plugins)
+- [Checking defect alerts](#checking-defect-alerts)
 - [Routes and gate](#routes-and-gate)
 - [Limits](#limits)
 - [Editor setup](#editor-setup)
-- [The shipped plugins](#the-shipped-plugins)
+- [Catalogue examples](#catalogue-examples)
 - [Publishing](#publishing)
 
 ## A minimal plugin
 
-Two files are enough to build a working plugin that lists your monitors in its own row:
+This example lists your monitors underneath the camera feeds. Put both files in the same folder.
 
 ```
 hello-monitors/
@@ -59,7 +60,9 @@ plugin.render((ctx) => ({
 }));
 ```
 
-Zip the folder, install it with **Import a .zip** under **Settings -> Plugins**, and enable it. A zip must contain a single `plugin.json` with its source files alongside it (either at the root or inside one top-level folder; duplicate files or multiple `plugin.json` files are rejected). While iterating, it's even easier to point PrintGuard at your GitHub repo and hit **Update** whenever you push.
+Zip the folder, open Plugins in Settings and click Import a .zip. Enable the plugin to see the new row.
+
+Keep the code beside a single `plugin.json` at the root of the zip or in one top-level folder. PrintGuard rejects duplicate files. If you're using GitHub, you can install from your repository and click Update after each push.
 
 ## The manifest
 
@@ -142,13 +145,16 @@ Installation is refused if any requested permission lacks a reason, if `urls` is
 
 ### Reasons
 
-Write one clear sentence per permission explaining what *your plugin* uses it for, not a generic definition of the permission. Users read your reason right next to PrintGuard's own permission summary when deciding whether to enable the plugin.
+Give the reader a reason to grant each permission. For example, Picture in picture asks for `state:read` to find which camera each monitor is watching. PrintGuard shows your reason beside its own description.
 
 ### Icon, media and README
 
-`icon`, `media` and `README.md` power your plugin's detail page (icon beside the title, media images in a gallery at the top, README rendered below). GitHub installs load these from the pinned commit; zip installs read them from inside the archive. Because they never execute inside the sandbox, SVGs are allowed here even though they aren't allowed in `assets`.
+PrintGuard shows `icon` beside the plugin name and the images in `media` above your README. You can use SVGs here because these images stay outside the sandbox. You can't use them in `assets`.
 
-READMEs render as strict Markdown: headings, paragraphs, lists, links, images, code blocks, tables and blockquotes are preserved (along with `align` on table cells/paragraphs and `width`/`height` on images). Everything else (`<details>`, forms, video, inline SVG, `style`, `class`, task checkboxes) is stripped to plain text. On GitHub installs, relative links and images resolve against your plugin folder at the pinned commit (external images from other hosts are blocked). Zip installs have no base URL, so relative links are inactive and only images listed in `media` show in the gallery.
+The README supports headings, paragraphs, lists, links, images, code blocks, tables and blockquotes. You can set `align` on table cells and paragraphs and `width` or `height` on images. PrintGuard strips unsupported markup such as `<details>`, forms, video, inline SVG, styles, classes and task checkboxes.
+
+- For a GitHub install, relative links and images point to the plugin folder at the pinned commit. PrintGuard blocks images from other hosts.
+- For a zip, include the README and list gallery images in `media`. Relative links have no base URL. If the zip matches a verified plugin, PrintGuard uses the [catalogue copy](plugins.md#verified-and-third-party) of the README and images.
 
 ### Surfaces
 
@@ -205,9 +211,9 @@ Any pattern targeting local/private networks requires `net:local` in addition to
 
 Plugins can never call PrintGuard's own API (even with `net:local`): every plugin request, OAuth call and socket sends `X-PrintGuard-Plugin: 1`, which the hub answers with `403`. Setting `X-PrintGuard-Plugin`, `Host` or `Connection` manually is rejected. Use `state:read`, `camera:frames` and `history:read` instead.
 
-## The three halves
+## Where your code runs
 
-A plugin can include any combination of the three source files, all sharing one key-value store (note that `panel.html` reads `pg.store` as it was when drawn, so writes from other halves don't auto-push into it without reloading):
+Use any combination of these files. They share one store. A panel reads `pg.store` when it loads, so reload the panel to see changes made by another file.
 
 | | `plugin.js` | `panel.html` | `worker.js` |
 |---|---|---|---|
@@ -217,7 +223,7 @@ A plugin can include any combination of the three source files, all sharing one 
 | Global API | `plugin` | `pg` | `plugin` |
 | `render`, `action` | Yes | No (`pg.view` + `pg.on("action")`) | No |
 | `on`, `serve` | Yes | `on` only | Yes |
-| `route`, `gate` | No | No | Yes |
+| `route`, `gate`, `verify`, `context` | No | No | Yes |
 | In-memory variables | Persist until page reload | Persist until reload or panel redraw (e.g. toggling **Layout**) | Never (fresh VM per invocation) |
 
 `plugin.js` and `worker.js` execute inside a wrapper function with `plugin` in scope (`import` is a syntax error, and there is no direct network). Treat `plugin.js` as DOM-less (its hidden iframe blocks styles/images and storage); `worker.js` has no DOM at all.
@@ -315,7 +321,7 @@ Example using `pg.view` to draw a native row from `panel.html`:
 
 ### worker.js
 
-`worker.js` runs headlessly on the hub even when nobody has the dashboard open. It wakes on manifest-declared events, its `tick_s` timer, and incoming HTTP routes/gate checks. Every invocation gets a fresh QuickJS VM, so persist anything you need in `ctx.store`:
+`worker.js` runs on the hub even when nobody has the dashboard open. It wakes on manifest-declared events, its `tick_s` timer, HTTP routes, gate checks and [alert checks](#checking-defect-alerts). Every invocation gets a fresh QuickJS VM. You can save data between events in `ctx.store`.
 
 ```js
 plugin.on("alert", (event, ctx) => {
@@ -325,7 +331,7 @@ plugin.on("alert", (event, ctx) => {
 plugin.on("tick", (event, ctx) => ctx.log(`${ctx.store.alerts || 0} alerts so far`));
 ```
 
-If a worker is still busy when a new event arrives, the event is skipped rather than building a backlog. Crashing, exceeding fuel/memory limits or returning malformed output (such as overriding `toJSON` on built-in prototypes) disables the plugin and logs the reason.
+If an event arrives while the worker is busy, PrintGuard skips the event. A crash, invalid output or exceeding the memory or execution budget disables the plugin. Check the logs for the reason.
 
 Workers have standard JS built-ins plus `plugin`, `atob`, `btoa`, `performance`, `navigator` and `queueMicrotask`. There is no `console` (use `ctx.log`), no timers and no `fetch`. Execution ends as soon as your synchronous handler returns, so promises and microtasks won't complete.
 
@@ -333,7 +339,7 @@ Store updates from `worker.js`, `plugin.js` and `panel.html` are merged at key l
 
 ## The ctx API
 
-Handlers in `plugin.js` and `worker.js` receive `ctx` (in `panel.html`, the same methods live on `pg` under the same permissions):
+Handlers in `plugin.js` and `worker.js` receive `ctx`. In `panel.html`, the same methods live on `pg` under the same permissions. The two [alert check](#checking-defect-alerts) hooks only get a copy of the store and configured secret names.
 
 | Member | What it does | Permission |
 |---|---|---|
@@ -393,9 +399,9 @@ Register listeners with `plugin.on(name, handler)` (or `pg.on(name, handler)` in
 | `result` | Inference result (up to 5 Hz per monitor) | `monitor_id`, `camera_id`, `score`, `prediction`, `ms`, `ts` | `state:read` |
 | `alert` | Sustained defect triggered | `monitor_id`, `score`, `action`, `ts` | `state:read` |
 | `warning` | Watchdog fault or recovery | `monitor_id`, `message`, `recovered` | `state:read` |
-| `device` | Printer status/temp/progress changed | `printer_id`, `status`, `progress`, `job`, `remaining_s`, `nozzle`, `bed`, `outcome` | `state:read` |
+| `device` | Printer status/temp/progress changed | `printer_id`, `status`, `progress`, `job`, `remaining_s`, `nozzle`, `bed`, `outcome`, optional `layer` and `layers` | `state:read` |
 | `error` | Hub-level error (command errors go only to their caller) | `message` | `state:read` |
-| `state` | Periodic state snapshot (1 Hz; UI halves also receive post-command snapshots) | Permission-filtered state | `state:read` |
+| `state` | Once a second and, in the dashboard, after commands | State the plugin has permission to read | `state:read` |
 | `tick` | Worker timer fired | None | `tick_s` set |
 
 Registering a second handler for the same event name replaces the first. `plugin.js` and `worker.js` receive `(event, ctx)`; `panel.html` receives `(event)`.
@@ -480,7 +486,11 @@ plugin.on("http", (event, ctx) => {
 
 JSON responses arrive parsed, other responses arrive as strings, and `binary: true` returns base64. Remember to include `"http"` in `events`.
 
-Redirects aren't followed (the 3xx status comes back in `http`), setting a custom `Host` header is refused, and responses over 256 KB (decompressed, before base64) or non-gzip encodings fail without emitting `http` (UI requests show an error toast; worker requests log to the hub log). Error messages omit URLs, headers and names (since any `state:read` plugin hears hub errors), reporting only the error class like `ConnectTimeout` while full details go to the log.
+PrintGuard returns redirects as `3xx` responses in `http`. It won't follow them or let you set a custom `Host` header.
+
+Responses over 256 KB after decompression and before base64 encoding fail without an `http` event. The same happens with compression formats other than gzip. The dashboard shows an error for UI requests. Worker errors go to the hub log.
+
+Plugins with `state:read` can hear hub errors, so the message gives the error class (for example `ConnectTimeout`) and omits URLs, headers and names. Check the hub log for details.
 
 ### Sockets
 
@@ -543,7 +553,11 @@ For OAuth services, declare `oauth` and use `{{secret.oauth}}` (PrintGuard runs 
 }
 ```
 
-Never hardcode a client ID in the manifest (it's stripped on install); users register their own app using the redirect URI shown in PrintGuard (see [Credentials](plugins.md#credentials)). Both `authorize_url` and `token_url` must be plain `https://` URLs with ASCII hosts and no wildcards or credentials (query strings on `authorize_url` are kept; local URLs need `net:local`). Changing either URL in an update signs users out and requires re-consent, and token responses over 64 KB fail the sign-in.
+PrintGuard strips client IDs from the manifest during installation. Each user [registers their own app](plugins.md#credentials) with the redirect URI shown in PrintGuard.
+
+Use `https://` for `authorize_url` and `token_url`. Both need ASCII hostnames without wildcards or credentials. PrintGuard keeps query strings on `authorize_url`. Local addresses require `net:local`.
+
+Changing either URL signs users out. They'll need to approve the change and sign in again. A token response over 64 KB fails the sign-in.
 
 ## Talking to other plugins
 
@@ -579,6 +593,55 @@ plugin.on("tick", (event, ctx) => ctx.publish({ channel: "now-playing", body: { 
 ```
 
 Disabled plugins don't answer, unanswered calls expire after 30 seconds, and only the first reply to a call is kept.
+
+## Checking defect alerts
+
+Set `min_printguard` to `3.2.0` or later. Each monitor can [use one verifier](plugins.md#checking-defect-alerts) and a separate plugin to add information about the current layer.
+
+Both hooks run in `worker.js`. Each gets a private request, a temporary copy of `ctx.store` and the names of available secrets in `ctx.secrets`. Changes to the copy disappear when the call ends. Neither hook can issue commands, log messages or return other effects.
+
+### Verifying an alert
+
+Request `alert:verify` and `camera:frames`. Register `plugin.verify((request, ctx) => ...)` directly in the worker. Leave it out of the manifest's `events` list.
+
+With verification on, the hub asks for a verdict before it pauses, cancels or sends a notification. If the user only wants a diagnosis, the printer action goes ahead first. The normal `alert` event is separate.
+
+| Field | What you get |
+|---|---|
+| `identify` | Whether the user wants a suspected failure type. Also present on the HTTP reply call. |
+| `monitor_id`, `score` | The monitor asking for the check and the local defect score from 0 to 1 |
+| `progress`, `layer` | Progress from 0 to 100 and the current layer starting at 1. Each is null if unknown |
+| `print` | A matching active library print with `print:preview`, otherwise null |
+| `jpeg`, `latest_jpeg` | Triggering frame and a different frame if available, otherwise the second is null |
+| `context` | The paired worker's note or image, otherwise null |
+
+Return `"confirmed"`, `"dismissed"` or `"unsure"`. If `request.identify` is true, you can return a failure type as well, for example `{ verdict: "confirmed", failure_type: "spaghetti" }`.
+
+Choose from `spaghetti`, `detachment`, `first_layer`, `blob`, `layer_shift`, `warping`, `stringing` and `unknown`. The hub supplies the description, saves it with the snapshot and emits a `diagnosis` event. It uses `unknown` if there's no specific type.
+
+Only `"dismissed"` can stop a pause, cancellation or push, and only with verification enabled. An invalid answer, error or timeout lets the alert go ahead. A dismissed alert is still recorded and broadcast.
+
+For a remote check, return one `{ http: { method, url, headers, json } }` request. The usual [network permissions](#requests), URL checks, secret substitution and rate limits apply.
+
+The hub calls the same hook in a fresh VM with `request.identify` and `request.response`. Read `status` and `body` from the response and return your verdict. Only your hook receives the response. It doesn't trigger an `http` event.
+
+[Second opinion](../plugins/second-opinion/worker.js) sends up to three pictures to fit the worker's output limit.
+
+### Working with layers
+
+With `print:preview`, `request.print` can include `layer`, `layers`, `meta`, `thumbnail` and `preview`. The preview shows the print from above up to the current layer. Either image can be null.
+
+To read the G-code for the current layer, request `print:gcode` too. The worker gets `print.gcode` as null without permission or if the layer is too large. Print progress alone can't identify a layer. See [Printers](printers.md) for supported jobs and formats.
+
+To add context for another verifier, request `print:context` and `print:preview`. The hub only calls this hook when it has a matching print. It gets the first three rows of the table above. The verifier also needs `print:preview` to receive context.
+
+```js
+plugin.context((request) => ({
+  note: `Layer ${request.print.layer} of ${request.print.layers}`,
+}));
+```
+
+Return a short `note`, a JPEG data URL in `image`, both or an empty object. Leave out secret placeholders and any information the verifier shouldn't forward. The hub checks and re-encodes the image before passing it on. The [Layer supports example](examples/layer-supports) shows how to use G-code locally and share a description of the supports.
 
 ## Routes and gate
 
@@ -650,11 +713,14 @@ plugin.gate((request, ctx) => request.path.startsWith("/api/") || Boolean(ctx.st
 | `tick_s` | 5 to 86400 s (evaluated on a 5 s clock, so 7 rounds up to 10) |
 | Effects per call | 32 (extras dropped) |
 | `plugin.js` execution | 4 s timeout (enforced in Chromium; an infinite loop in Safari/WebKit freezes the tab) |
-| Worker execution | 96 MB RAM, 400M wasmtime fuel, 5 s queue timeout |
-| Worker output | 512 KB combined (store + effects + route body) |
+| Worker execution | 96 MB RAM, 400M wasmtime fuel, 5 s queue timeout (an alert check waits for as long as its monitor allows) |
+| Worker output | 512 KB combined (store + effects + route body, or just the result of a private check) |
+| Alert check | 10 to 60 s in total as the user chooses, 20 by default. Covers any wait for one of the two slots, preparation and a single HTTP request |
+| Check images | JPEG data URLs, 512 pixels on the longest side and 80 KiB per JPEG before base64 |
+| Layer context | 400 characters per note and 128 KiB of raw G-code per layer |
 | Node tree | 400 nodes max; `label` 80 chars, `action`/`placeholder` 60 chars; `select` 60 options |
 | `panel.html` height | 900px max |
-| `ctx.http` rate & timeout | 60 req/min (including socket opens), 10 s timeout, 256 KB max decompressed response. Denied URL/Host/secret-position calls don't count against the 60; blank-secret or failed-OAuth calls do |
+| `ctx.http` rate & timeout | 60 req/min (including socket opens), 10 s timeout outside an alert check, 256 KB max decompressed response. Denied URL/Host/secret-position calls don't count against the 60; blank-secret or failed-OAuth calls do |
 | Sockets | 4 open max, 64 KB sent / 256 KB received per frame, 10 s connect timeout, >300 frames/10 s closes socket |
 | Sandbox boot | 8 s |
 | OAuth login window | 10 min |
@@ -678,31 +744,32 @@ curl -O https://raw.githubusercontent.com/oliverbravery/PrintGuard/main/plugins/
 
 [`plugin.d.ts`](../plugins/plugin.d.ts) carries TSDoc on every member (note: `binary` on `ctx.http` isn't typed there yet). Without `jsconfig.json`, adding `// @ts-check` at the top of a file gives the same checking per file.
 
-## The shipped plugins
+## Catalogue examples
 
-All four official plugins in [`plugins/`](../plugins) are commented specifically to serve as examples:
+I keep the official plugins in [`plugins/`](../plugins) with comments so you can use them as examples.
 
 | Plugin | Files | Good example of |
 |---|---|---|
 | [`picture-in-picture`](../plugins/picture-in-picture) | `plugin.js` | Minimal 5-line `monitor` surface returning a `float` node |
 | [`alert-sounds`](../plugins/alert-sounds) | `plugin.js` | Per-monitor `settings` controls, watching `alert` state and playing synth tones |
 | [`progress-reports`](../plugins/progress-reports) | `plugin.js`, `worker.js` | Sharing `store` between UI settings and a background worker sending `notify.send` |
+| [`second-opinion`](../plugins/second-opinion) | `plugin.js`, `worker.js` | Check a possible failure with a vision model and an optional layer preview |
 | [`spotify`](../plugins/spotify) | `panel.html` | Native row via `pg.view`, OAuth sign-in, polling with `pg.http`, `binary: true` album art and `ctx.background` |
 
 ## Publishing
 
-Push your plugin folder to any public GitHub repo and anyone can install it straight from **Settings -> Plugins**. Make sure the built-in static linter shows no unused or missing permissions first.
+Check the plugin page for missing or unused permissions. Once you push the folder to a public GitHub repository, anyone can install it from Plugins in Settings.
 
-To get reviewed and listed as **verified** in the official catalogue, open a PR adding your folder under `plugins/` in [PrintGuard](https://github.com/oliverbravery/PrintGuard), commit your plugin files, and run:
+To add your plugin to the catalogue, put it under `plugins/` in [PrintGuard](https://github.com/oliverbravery/PrintGuard). Commit the plugin files first so `pin.py` can find the commit, then run the following commands.
 
 ```bash
 cd web && npm install && cd ..
 uv run python plugins/pin.py
 ```
 
-`pin.py` runs the static permission linter over every plugin (refusing mismatches, while noting dynamic runtime URLs/commands), pins each plugin to the last commit touching its folder, and rewrites `plugins/catalogue.json` with canonical SHA-256 digests of the manifest, source files and assets. Always commit your plugin changes *before* running `pin.py` so the pinned commit matches what's in git history.
+`pin.py` checks permissions and writes the latest commit for each plugin folder to `plugins/catalogue.json` along with the SHA-256 digests. It reports URLs and commands it can't check and stops if it finds a permission mismatch. Commit the updated catalogue and open a pull request so I can review it.
 
-Remember that any update expanding permissions, URLs, links or OAuth settings disables the plugin on users' hubs until they re-accept it (see [Updates](plugins.md#updates)).
+If an [update](plugins.md#updates) asks for more access, PrintGuard disables the plugin until the user approves it.
 
 Example catalogue entry:
 
