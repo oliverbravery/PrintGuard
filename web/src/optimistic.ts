@@ -1,4 +1,4 @@
-import type { Camera, EngineState, Monitor, PrintFile } from "./types";
+import type { Camera, EngineState, Monitor, PrintFile, Verification } from "./types";
 
 export type OptimisticKind = "camera" | "monitor" | "verification" | "print" | "settings";
 
@@ -25,6 +25,16 @@ export function settle(overlay: Record<string, OptimisticEntry>, reqId: string):
   return settled;
 }
 
+function withMonitorPatch(monitor: Monitor, patch: Partial<Monitor>): Monitor {
+  const rebound = (["camera_id", "printer_id"] as const).some((key) => key in patch && patch[key] !== monitor[key]);
+  return { ...monitor, ...(rebound && { verification: undefined, last_verification: undefined }), ...patch };
+}
+
+function withVerificationPatch(monitor: Monitor, patch: Partial<Verification>): Monitor {
+  if (!monitor.verification && !("verifier" in patch)) return monitor;
+  return { ...monitor, verification: { ...monitor.verification, ...patch } as Verification };
+}
+
 export function applyOptimistic(engine: EngineState, overlay: Record<string, OptimisticEntry>): EngineState {
   let cameras = engine.cameras;
   let monitors = engine.monitors;
@@ -32,9 +42,8 @@ export function applyOptimistic(engine: EngineState, overlay: Record<string, Opt
   let settings = engine.settings;
   for (const entry of Object.values(overlay)) {
     if (entry.kind === "camera") cameras = cameras.map((c) => (c.id === entry.id ? ({ ...c, ...entry.patch } as Camera) : c));
-    else if (entry.kind === "monitor") monitors = monitors.map((m) => (m.id === entry.id ? ({ ...m, ...entry.patch } as Monitor) : m));
-    else if (entry.kind === "verification")
-      monitors = monitors.map((m) => (m.id === entry.id ? { ...m, verification: entry.patch as Monitor["verification"] } : m));
+    else if (entry.kind === "monitor") monitors = monitors.map((m) => (m.id === entry.id ? withMonitorPatch(m, entry.patch) : m));
+    else if (entry.kind === "verification") monitors = monitors.map((m) => (m.id === entry.id ? withVerificationPatch(m, entry.patch) : m));
     else if (entry.kind === "print") prints = prints.map((p) => (p.id === entry.id ? ({ ...p, ...entry.patch } as PrintFile) : p));
     else settings = { ...settings, ...entry.patch } as EngineState["settings"];
   }

@@ -143,6 +143,8 @@ async def test_an_ordinary_patch_cannot_grant_access_and_a_new_camera_needs_fres
         with pytest.raises(RuntimeError, match="separate context"):
             await engine.request({"cmd": "monitor.verification", "id": mid, "verifier": "second-opinion", "context_plugin": "second-opinion"})
         await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"camera_id": engine.cameras.values()[1].id}})
+        with pytest.raises(RuntimeError, match="Choose a verifier"):
+            await engine.request({"cmd": "monitor.verification", "id": mid, "timeout_s": 45})
         assert "verification" not in engine.monitors[mid]
 
 
@@ -275,12 +277,12 @@ async def test_the_whole_time_allowed_is_the_endpoints_to_use(platform):
     platform.responses[CLOUD] = (200, {})
     async with running_engine(platform, [20]) as (engine, _):
         mid = await enable(engine)
-        selection = {"cmd": "monitor.verification", "id": mid, "verifier": "second-opinion"}
+        chosen = engine.monitors[mid]["verification"]
         for asked, kept in ((5, 10), (45, 45), (600, 60)):
-            await engine.request({**selection, "timeout_s": asked})
-            assert engine.monitors[mid]["verification"]["timeout_s"] == platform.state["monitors"][0]["verification"]["timeout_s"] == kept
+            await engine.request({"cmd": "monitor.verification", "id": mid, "timeout_s": asked})
+            assert engine.monitors[mid]["verification"] == platform.state["monitors"][0]["verification"] == {**chosen, "timeout_s": kept}
         with pytest.raises(RuntimeError, match="timeout_s"):
-            await engine.request({**selection, "timeout_s": "long"})
+            await engine.request({"cmd": "monitor.verification", "id": mid, "timeout_s": "long"})
         platform.failing = True
         await until(lambda: engine.monitors[mid].get("last_verification") == "dismissed")
         [outbound] = [r for r in platform.http_requests if r["url"] == CLOUD]

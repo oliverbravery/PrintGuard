@@ -1989,12 +1989,24 @@ class Engine:
         if not monitor_on(updated):
             updated["alert"] = None
 
+        """Chooses what checks a monitor's alerts, or changes part of that choice.
+
+        Only a command naming a verifier makes one, so a setting changed as
+        another tab moves the monitor to a new camera cannot share that one.
+
+        Raises:
+            LookupError: If there is no such monitor.
+            PermissionError: If a plugin cannot take its role.
+            ValueError: If no verifier has been chosen, or a value is not of the kind its setting takes.
+        """
     async def _cmd_monitor_verification(self, message: dict[str, Any]) -> None:
         monitor = self.monitors.get(message["id"])
         if not monitor:
             raise LookupError(f"no monitor {message['id']}")
-        selection = sanitise_verification(message)
-        if selection["verifier"] or selection["context_plugin"]:
+        if "verifier" not in message and "verification" not in monitor:
+            raise ValueError("Choose a verifier for this monitor first")
+        selection = sanitise_verification({**monitor.get("verification", {}), **message})
+        if selection["verifier"]:
             verification.workers(self, selection)
         monitor = self.monitors[monitor["id"]] = monitor.copy()
         verification.clear(monitor)

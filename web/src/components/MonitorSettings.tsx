@@ -1,7 +1,7 @@
 import { Link } from "react-router";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../store";
-import type { Monitor, PluginRecord } from "../types";
+import type { Monitor, PluginRecord, Verification as VerificationChoice } from "../types";
 import { NameField } from "./NameField";
 import { PluginNodeView, usePluginSurface } from "./PluginNode";
 import { Slider } from "./Slider";
@@ -32,8 +32,7 @@ function Verification({ monitor, plugins }: { monitor: Monitor; plugins: PluginR
   if (!verifiers.length && !verifier) return null;
   const selected = verifiers.find((p) => p.id === verifier);
   const sources = workers.filter((p) => p.id !== verifier && p.granted.includes("print:context") && p.granted.includes("print:preview"));
-  const choose = (patch: Partial<NonNullable<Monitor["verification"]>>) =>
-    updateVerification(monitor.id, { verifier, context_plugin, verify, identify, timeout_s, ...patch });
+  const choose = (patch: Partial<VerificationChoice>) => updateVerification(monitor.id, patch);
   const acts = monitor.on_defect !== "none" && Boolean(monitor.printer_id);
   const canVerify = acts || monitor.notify;
   const filtering = canVerify && verify;
