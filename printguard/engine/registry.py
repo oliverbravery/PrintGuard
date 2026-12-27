@@ -202,7 +202,7 @@ class Printer:
         device_state: Last normalised state polled from the service, or None.
         reported_status: The last status the service could actually report,
             kept through an outage and a restart, or None before the first.
-        prints_ended: How many prints it has reported over.
+        prints_ended: How many prints it has reported over, or swapped for another job.
         tracked_print: A library start awaiting confirmation or in progress.
         layer_index: The preview data for that start, built on demand.
         indexing: Held while it is built, so checks that overlap share one.
@@ -219,6 +219,7 @@ class Printer:
     tracked_print: PrintFile | None = None
     layer_index: LayerIndex | None = None
     indexing: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
+    _last_job: str | None = None
     _expected_job: str | None = None
     _pending_until: float | None = None
 
@@ -233,6 +234,11 @@ class Printer:
         self.tracked_print = record
         self._expected_job = INTEGRATIONS[self.provider].job_name(filename)
         self._pending_until = time.monotonic() + START_CONFIRM_S
+
+    def forget_service(self) -> None:
+        """Drops everything read through a connection it no longer has."""
+        self.device_state = self.reported_status = self._last_job = None
+        self.clear_print()
 
     def clear_print(self) -> None:
         """Drops the library link and its preview data together."""
@@ -274,9 +280,12 @@ class Printer:
         changed = state != self.device_state
         self.device_state = state
         if self.online:
-            if state["status"] in ENDED_STATUSES and self.reported_status not in ENDED_STATUSES:
+            job = state.get("job") or self._last_job
+            replaced = self._last_job is not None and job != self._last_job
+            if self.reported_status not in ENDED_STATUSES and (state["status"] in ENDED_STATUSES or replaced):
                 self.prints_ended += 1
             self.reported_status = state["status"]
+            self._last_job = job
         if self.tracked_print:
             pending = self._pending_until
             restarted = state["status"] == "preparing" and previous.get("status") in ("printing", "paused")

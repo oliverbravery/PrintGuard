@@ -46,6 +46,22 @@ def picture(url: str) -> Image.Image:
     return Image.open(io.BytesIO(base64.b64decode(url.removeprefix(vision.JPEG_PREFIX))))
 
 
+@pytest.mark.parametrize("reads, ended", [
+    (["printing a", "paused a", "printing a"], 0),
+    (["printing a", "offline", "printing a"], 0),
+    (["preparing", "printing a"], 0),
+    (["printing a", "idle a", "idle b", "printing b"], 1),
+    (["printing a", "printing b"], 1),
+    (["printing a", "offline", "printing b"], 1),
+])
+def test_a_print_ends_once_when_it_is_over_or_swapped_for_another_job(reads: list[str], ended: int) -> None:
+    printer = Printer("p", "Workshop", "klipper", {})
+    for read in reads:
+        status, _, job = read.partition(" ")
+        printer.observe({"status": status, "job": job or None})
+    assert printer.prints_ended == ended
+
+
 @pytest.mark.parametrize("status", ["idle", "error", "offline", "unknown", "printing"])
 def test_a_link_to_the_library_only_lasts_for_one_confirmed_job(status: str) -> None:
     _, printer, record = started()

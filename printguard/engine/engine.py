@@ -1509,7 +1509,7 @@ class Engine:
     def _start_over(self, monitor: dict[str, Any]) -> None:
         """Forgets what a monitor gathered through a camera or printer it no longer has."""
         verification.clear(monitor)
-        self.watchdog.drop_streak(monitor["id"])
+        self.watchdog.start_over(monitor["id"])
         self.bed_photos.pending.pop(monitor["id"], None)
 
     async def reconcile_declared_cameras(self) -> None:
@@ -1706,9 +1706,7 @@ class Engine:
         existing.provider = record["provider"]
         existing.config = record["config"]
         if was != existing.connection:
-            existing.device_state = None
-            existing.reported_status = None
-            existing.clear_print()
+            existing.forget_service()
             for monitor in self.monitors.values():
                 if monitor["printer_id"] == existing.id:
                     self._start_over(monitor)
@@ -1923,9 +1921,10 @@ class Engine:
             raise RuntimeError(f"{printer.name} is already being sent a file, so {record.name} was not sent")
         self._starting.add(printer.id)
         try:
-            state = await adapter.fetch_state(self.service_http, printer.config)
-            if state.status is not DeviceStatus.IDLE:
-                raise RuntimeError(f"{printer.name} is {state.status.value}, so {record.name} was not sent")
+            await self.watchdog.refresh(printer)
+            status = printer.device_state["status"] if printer.device_state else DeviceStatus.UNKNOWN.value
+            if status != DeviceStatus.IDLE.value:
+                raise RuntimeError(f"{printer.name} is {status}, so {record.name} was not sent")
             try:
                 data = await self.platform.files.read(record.file_key)
             except FileNotFoundError:
@@ -1977,18 +1976,19 @@ class Engine:
         updated = sanitise_monitor(message["id"], message.get("patch", {}), existing)
         self._require_bound(updated, existing)
         rebound = any(updated[key] != existing[key] for key in ("camera_id", "printer_id"))
-        if rebound:
-            verification.clear(updated)
-        if rebound or not monitor_on(updated):
-            self.bed_photos.pending.pop(message["id"], None)
         self.monitors[message["id"]] = updated
+        if rebound:
+            self._start_over(updated)
+        if not monitor_on(updated):
+            self.bed_photos.pending.pop(message["id"], None)
         vote = self.watchdog.uses_vote(updated)
         rule_changed = vote != self.watchdog.uses_vote(existing) or (not vote and updated["consecutive"] != existing["consecutive"])
-        if rebound or rule_changed or updated["threshold"] != existing["threshold"] or not monitor_watching(updated, self.printers):
+        if rule_changed or updated["threshold"] != existing["threshold"] or not monitor_watching(updated, self.printers):
             self.watchdog.drop_streak(updated["id"])
         if not monitor_on(updated):
             updated["alert"] = None
 
+    async def _cmd_monitor_verification(self, message: dict[str, Any]) -> None:
         """Chooses what checks a monitor's alerts, or changes part of that choice.
 
         Only a command naming a verifier makes one, so a setting changed as
@@ -1999,7 +1999,6 @@ class Engine:
             PermissionError: If a plugin cannot take its role.
             ValueError: If no verifier has been chosen, or a value is not of the kind its setting takes.
         """
-    async def _cmd_monitor_verification(self, message: dict[str, Any]) -> None:
         monitor = self.monitors.get(message["id"])
         if not monitor:
             raise LookupError(f"no monitor {message['id']}")

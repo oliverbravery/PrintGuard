@@ -195,6 +195,7 @@ class FakePlatform:
         self.infer_s = infer_s
         self.failing = failing
         self.device_status = "Printing"
+        self.device_job = "benchy.gcode"
         self.device_progress = 40.0
         self.reject_actions = False
         self.action_delay_s = 0.0
@@ -297,7 +298,7 @@ class FakePlatform:
             return 204, ""
         if method == "POST" and url.endswith("/api/files/local"):
             return 201, {"files": {}, "done": True, "effectiveSelect": True, "effectivePrint": True}
-        return 200, {"state": self.device_status, "progress": {"completion": self.device_progress}, "job": {"file": {"name": "benchy.gcode"}}}
+        return 200, {"state": self.device_status, "progress": {"completion": self.device_progress}, "job": {"file": {"name": self.device_job}}}
 
     async def encode_jpeg(self, rgb: np.ndarray) -> bytes | None:
         return b"\xff\xd8fake"

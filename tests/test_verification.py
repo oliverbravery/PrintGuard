@@ -187,59 +187,214 @@ async def test_the_printer_is_left_alone_until_the_verifier_answers_or_runs_out_
         assert any(e["event"] == "warning" and "timeout" in e["message"] for e in events)
 
 
-@pytest.mark.parametrize("status", ["Paused", "Operational"])
-async def test_a_print_stopped_during_the_check_is_not_acted_on(platform, status):
+def messages(platform):
+    """What each push said."""
+    return [r["headers"]["Message"] for r in platform.http_requests if r["url"] == "http://ntfy/topic"]
+
+
+async def read(engine, platform, status, job="benchy.gcode"):
+    """Has the hub read its printer in a given state."""
+    platform.device_status, platform.device_job = status, job
+    await engine.watchdog.refresh(engine.printers.values()[0])
+
+
+async def next_print(engine, platform, how):
+    """Moves a printer on to its next print, whichever way the hub gets to see it."""
+    if how == "finished":
+        await read(engine, platform, "Operational")
+        await read(engine, platform, "Printing")
+    elif how == "swapped for another file":
+        await read(engine, platform, "Printing", "cube.gcode")
+    elif how == "swapped while out of reach":
+        await read(engine, platform, "Offline")
+        await read(engine, platform, "Printing", "cube.gcode")
+    else:
+        platform.files.blobs["benchy.gcode"] = b";LAYER:0\nG1 X25 Y25 E1\n"
+        platform.device_status = "Operational"
+        await engine.request({"cmd": "print.add", "id": "benchy", "filename": "benchy.gcode"})
+        await engine.request({"cmd": "print.start", "id": "benchy", "printer_id": engine.printers.values()[0].id})
+        await read(engine, platform, "Printing")
+
+
+@pytest.mark.parametrize("how", ["finished", "swapped for another file", "swapped while out of reach", "started from the library"])
+async def test_a_held_cancel_never_reaches_the_next_print_which_gets_a_check_of_its_own(platform, how):
     started, release = held(platform, "confirmed")
     async with running_engine(platform, [20]) as (engine, events):
         printer_id = await _register_printer(engine)
-        await enable(engine, printer_id=printer_id, on_defect="cancel")
+        await read(engine, platform, "Printing")
+        mid = await enable(engine, printer_id=printer_id, on_defect="cancel", cooldown_s=600)
         platform.failing = True
         await asyncio.wait_for(started.wait(), 3)
-        platform.device_status = status
-        await engine.watchdog.refresh(engine.printers.get(printer_id))
-        if status == "Operational":
-            platform.device_status = "Printing"
-            await engine.watchdog.refresh(engine.printers.get(printer_id))
+        await next_print(engine, platform, how)
+        await until(lambda: platform.plugin_runtime.check.await_count == 2)
+        [alert] = [e for e in events if e["event"] == "alert"]
+        assert alert["action"] == "none" and not commands(platform)
+        assert [message.split(",")[0] for message in messages(platform)] == ["No cancel sent"]
+        assert not any(e["event"] == "warning" and "unchecked" in e["message"] for e in events)
+        platform.failing = False
+        release.set()
+        await until(lambda: mid not in engine.watchdog.responding)
+        assert set(commands(platform)) == {"cancel"}, "the next print's own alert was confirmed"
+
+
+@pytest.mark.parametrize("change", ["printer.update", "printer.remove", "printer_id", "camera_id", "monitor.remove"])
+async def test_a_held_cancel_goes_nowhere_once_the_monitor_watches_something_else(platform, change):
+    started, _ = held(platform, "confirmed")
+    async with running_engine(platform, [20, 20]) as (engine, events):
+        printer_id = await _register_printer(engine)
+        await engine.request({"cmd": "printer.add", "printer": {"name": "B", "provider": "octoprint", "config": {"base_url": "http://other", "api_key": "k"}}})
+        mid = await enable(engine, printer_id=printer_id, on_defect="cancel")
+        platform.failing = True
+        await asyncio.wait_for(started.wait(), 3)
+        platform.failing = False
+        other = {"printer_id": engine.printers.values()[1].id, "camera_id": engine.cameras.values()[1].id}
+        await engine.request({
+            "printer.update": {"cmd": change, "id": printer_id, "patch": {"config": {"base_url": "http://new", "api_key": "k"}}},
+            "printer.remove": {"cmd": change, "id": printer_id},
+            "monitor.remove": {"cmd": change, "id": mid},
+        }.get(change) or {"cmd": "monitor.update", "id": mid, "patch": {change: other[change]}})
+        await until(lambda: mid not in engine.watchdog.responding)
+        assert not commands(platform)
+        assert [e["action"] for e in events if e["event"] == "alert"] == ([] if change == "monitor.remove" else ["none"])
+
+
+async def test_a_print_paused_by_hand_during_the_check_is_left_paused(platform):
+    started, release = held(platform, "confirmed")
+    async with running_engine(platform, [20]) as (engine, _):
+        await enable(engine, printer_id=await _register_printer(engine), on_defect="cancel")
+        platform.failing = True
+        await asyncio.wait_for(started.wait(), 3)
+        await read(engine, platform, "Paused")
         release.set()
         await until(lambda: _pushes(platform))
-        assert not commands(platform), "the command would have reached a print the alert was not about"
-        [message] = [r["headers"]["Message"] for r in platform.http_requests if r["url"] == "http://ntfy/topic"]
-        assert message.startswith("No cancel sent")
-        assert [e["action"] for e in events if e["event"] == "alert"][0] == "none"
+        assert not commands(platform) and messages(platform)[0].startswith("No cancel sent")
 
 
-async def test_losing_the_camera_pauses_a_print_whose_alert_is_still_being_checked(platform, monkeypatch):
+@pytest.mark.parametrize("before, after", [("pause", "cancel"), ("cancel", "pause")])
+async def test_an_edit_during_the_check_can_only_soften_the_action(platform, before, after):
+    started, release = held(platform, "confirmed")
+    async with running_engine(platform, [20]) as (engine, _):
+        mid = await enable(engine, printer_id=await _register_printer(engine), on_defect=before)
+        platform.failing = True
+        await asyncio.wait_for(started.wait(), 3)
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"on_defect": after}})
+        release.set()
+        await until(lambda: commands(platform))
+        assert commands(platform) == ["pause"]
+
+
+async def test_renaming_a_monitor_during_the_check_does_not_throw_the_answer_away(platform):
+    started, release = held(platform)
+    async with running_engine(platform, [20]) as (engine, _):
+        mid = await enable(engine, printer_id=await _register_printer(engine), on_defect="cancel")
+        platform.failing = True
+        await asyncio.wait_for(started.wait(), 3)
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"name": "Workshop"}})
+        release.set()
+        await until(lambda: mid not in engine.watchdog.responding)
+        assert engine.monitors[mid]["last_verification"] == "dismissed" and not commands(platform)
+
+
+async def test_an_action_with_no_printer_to_take_it_shares_no_pictures(platform):
+    platform.plugin_runtime.check = AsyncMock(return_value="dismissed")
+    async with running_engine(platform, [20]) as (engine, events):
+        await enable(engine, on_defect="cancel", notify=False)
+        platform.failing = True
+        await until(lambda: any(e["event"] == "alert" for e in events))
+        await asyncio.sleep(0.1)
+        platform.plugin_runtime.check.assert_not_awaited()
+
+
+@pytest.mark.parametrize("change", [{"notify": False}, None])
+async def test_a_monitor_muted_or_removed_while_its_picture_is_encoded_sends_no_push(platform, change):
+    encoding, done = asyncio.Event(), asyncio.Event()
+
+    async def encode(*args, **kwargs):
+        encoding.set()
+        await done.wait()
+        return b"jpeg"
+
+    async with running_engine(platform, [20]) as (engine, _):
+        await engine.request({"cmd": "settings.update", "patch": {"feedback": "off"}})
+        mid = await enable(engine)
+        platform.encode_jpeg = encode
+        platform.failing = True
+        await asyncio.wait_for(encoding.wait(), 3)
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": change} if change else {"cmd": "monitor.remove", "id": mid})
+        done.set()
+        await until(lambda: mid not in engine.watchdog.responding)
+        assert not _pushes(platform)
+
+
+@pytest.fixture
+def quick_faults(monkeypatch):
     monkeypatch.setattr(watchdog, "WATCH_TICK_S", 0.02)
     monkeypatch.setattr(watchdog, "GRACE_MIN_S", 0.0)
-    started, release = held(platform)
+
+
+@pytest.mark.parametrize("answer", ["dismissed", "confirmed"])
+@pytest.mark.parametrize("read_back", ["quick", "slow"])
+async def test_losing_the_camera_pauses_a_print_whose_alert_is_still_being_checked(platform, quick_faults, answer, read_back):
+    started, release = held(platform, answer)
+    platform.action_delay_s = 0.2 if read_back == "slow" else 0.0
     async with running_engine(platform, [20]) as (engine, _):
         await engine.request({"cmd": "settings.update", "patch": {"fault_grace_s": 0.1}})
         mid = await enable(engine, printer_id=await _register_printer(engine), on_defect="cancel", pause_on_camera_loss=True)
         platform.failing = True
         await asyncio.wait_for(started.wait(), 3)
-        next(iter(engine.cameras.values())).frame_source.online = False
+        engine.cameras.values()[0].frame_source.online = False
         await until(lambda: commands(platform))
         assert mid in engine.watchdog.responding, "the alert's own response is still running"
         release.set()
         await until(lambda: mid not in engine.watchdog.responding)
-        assert commands(platform) == ["pause"]
+        assert commands(platform) == ["pause"], "the alert's cancel followed a pause the printer had taken"
 
 
-async def test_a_dismissed_action_waits_for_the_next_check_whatever_the_cooldown(platform, monkeypatch):
-    monkeypatch.setattr(watchdog, "NOTIFY_COOLDOWN_S", 0.4)
-    asked = []
+async def test_a_dismissed_alert_still_being_saved_does_not_hold_back_a_camera_loss_pause(platform, quick_faults):
+    platform.plugin_runtime.check = AsyncMock(return_value="dismissed")
+    saving, saved = asyncio.Event(), asyncio.Event()
+    store = platform.files.store
 
-    async def dismiss(*args):
-        asked.append(asyncio.get_running_loop().time())
-        return "dismissed"
+    async def slow_store(*args):
+        saving.set()
+        await saved.wait()
+        return await store(*args)
 
-    platform.plugin_runtime.check = dismiss
-    async with running_engine(platform, [30]) as (engine, _):
-        await enable(engine, printer_id=await _register_printer(engine), on_defect="pause", cooldown_s=0)
+    async with running_engine(platform, [20]) as (engine, _):
+        await engine.request({"cmd": "settings.update", "patch": {"fault_grace_s": 0.1, "feedback": "off"}})
+        await enable(engine, printer_id=await _register_printer(engine), on_defect="cancel", pause_on_camera_loss=True)
+        platform.files.store = slow_store
         platform.failing = True
-        await until(lambda: len(asked) >= 3)
-        assert not commands(platform) and not _pushes(platform)
+        await asyncio.wait_for(saving.wait(), 3)
+        engine.cameras.values()[0].frame_source.online = False
+        await until(lambda: commands(platform))
+        assert commands(platform) == ["pause"]
+        saved.set()
+
+
+@pytest.mark.parametrize("answer", ["dismissed", "confirmed"])
+async def test_a_monitor_that_pauses_leaves_a_gap_between_checks_whatever_its_cooldown(platform, monkeypatch, answer):
+    monkeypatch.setattr(watchdog, "NOTIFY_COOLDOWN_S", 0.4)
+    http, asked = platform.http, []
+
+    async def pausing(method, url, **request):
+        if method == "POST" and url.endswith("/api/job"):
+            platform.device_status = "Paused"
+        return await http(method, url, **request)
+
+    async def check(*args):
+        asked.append(asyncio.get_running_loop().time())
+        return answer
+
+    platform.http, platform.plugin_runtime.check = pausing, check
+    async with running_engine(platform, [30]) as (engine, _):
+        mid = await enable(engine, printer_id=await _register_printer(engine), on_defect="pause", cooldown_s=0)
+        platform.failing = True
+        for checks in (1, 2, 3):
+            await until(lambda: len(asked) == checks and mid not in engine.watchdog.responding)
+            await read(engine, platform, "Printing")
         assert all(later - earlier > 0.35 for earlier, later in zip(asked, asked[1:]))
+        assert commands(platform) == (["pause"] * 3 if answer == "confirmed" else [])
 
 
 async def test_a_slow_check_does_not_leave_the_next_alert_unchecked(platform, monkeypatch):
@@ -265,8 +420,7 @@ async def test_a_third_alert_waits_for_a_free_check_instead_of_pausing_unchecked
             await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"consecutive": 1, "printer_id": printer_id, "on_defect": "pause"}})
             await engine.request({"cmd": "monitor.verification", "id": mid, "verifier": "second-opinion"})
         platform.failing = True
-        await until(lambda: len(engine.watchdog.responding) == 3)
-        assert platform.plugin_runtime.check.await_count == 2
+        await until(lambda: len(engine.watchdog.responding) == 3 and platform.plugin_runtime.check.await_count == 2)
         release.set()
         await until(lambda: sum(e["event"] == "alert" for e in events) == 3)
         assert platform.plugin_runtime.check.await_count == 3 and not commands(platform)
@@ -303,6 +457,19 @@ async def test_dismissing_one_alert_never_uses_up_the_next_push(platform):
         await until(lambda: _pushes(platform))
         platform.plugin_runtime.check.assert_awaited_once()
         assert len(_pushes(platform)) == 1
+
+
+async def test_a_dismissed_push_leaves_the_next_prints_alert_to_its_own_check(platform):
+    platform.plugin_runtime.check = AsyncMock(return_value="dismissed")
+    async with running_engine(platform, [20]) as (engine, _):
+        printer_id = await _register_printer(engine)
+        await read(engine, platform, "Printing")
+        mid = await enable(engine, printer_id=printer_id, cooldown_s=600)
+        platform.failing = True
+        await until(lambda: engine.monitors[mid].get("last_verification"))
+        await next_print(engine, platform, "finished")
+        await until(lambda: platform.plugin_runtime.check.await_count == 2)
+        assert not _pushes(platform)
 
 
 def held(platform, answer="dismissed"):
@@ -342,7 +509,7 @@ async def test_a_check_from_the_last_print_does_not_hold_back_the_next_ones_aler
         await until(lambda: platform.plugin_runtime.check.await_count == 2)
         assert sum(event["event"] == "alert" for event in events) == 2
         release.set()
-        await until(lambda: not engine.watchdog._checking)
+        await until(lambda: engine.monitors[mid].get("last_verification"))
         assert not _pushes(platform)
 
 
@@ -390,7 +557,7 @@ async def test_another_printers_news_leaves_a_check_on_an_idle_one_alone(platfor
         for _ in range(3):
             engine.watchdog.follow_printers()
             await asyncio.sleep(0.1)
-        assert sum(event["event"] == "alert" for event in events) >= 2 and mid in engine.watchdog._checking
+        assert sum(event["event"] == "alert" for event in events) >= 2
         assert platform.plugin_runtime.check.await_count == 1 and not _pushes(platform)
         release.set()
 

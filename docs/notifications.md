@@ -28,7 +28,9 @@ Each push goes to every enabled channel, so there's no routing setup to fuss wit
 
 If a particular build plate keeps setting off false alarms, you can choose a [verification plugin](plugins.md#checking-defect-alerts) in **Configure**. It asks a second model before PrintGuard acts. I leave this off by default because a second model can dismiss a real failure.
 
-With **Verify alerts** on, a pause, cancellation or alert-only push waits for the answer. A dismissal stops it and the print carries on. An uncertain answer, unavailable picture, error or timeout lets it go ahead, as does changing the monitor or stopping the hub during a check. If the print stops or you switch detection off before the answer comes, PrintGuard leaves the printer alone. The last result appears under **Alert checks**. Switching notifications off or removing the monitor drops a pending push.
+With **Verify alerts** on, a pause, cancellation or alert-only push waits for the answer. A dismissal stops it and the print carries on. An uncertain answer, unavailable picture, error or timeout lets it go ahead, as does choosing a different verifier during a check. If you stop the hub during a check, the alert gets 5 seconds to go ahead unchecked. The last result appears under **Alert checks**. Switching notifications off or removing the monitor drops a pending push.
+
+PrintGuard leaves the printer alone if the print stops, another one starts or you switch detection off before the answer comes, and the push says so. The same goes if you give the monitor another camera or printer, which also turns its verifier off until you choose it again. If you switch from pausing to cancelling during a check, that alert still only pauses.
 
 **Wait up to** is how long the answer can take, from 10 to 60 seconds. I set it to 20 to begin with. A failing print keeps going while it waits, so only raise it if your model needs longer. Two checks can run at once, and time spent waiting for a free one counts.
 
@@ -36,7 +38,7 @@ With **Verify alerts** on, a pause, cancellation or alert-only push waits for th
 
 The dashboard, history, MQTT and other plugins still see a dismissed alert. On a monitor set to pause or cancel they see it once the check is over. A plugin that sends its own notifications may still buzz your phone. Fault warnings and [camera loss pauses](#faults-and-the-grace-period) never wait for a check.
 
-Each monitor checks one alert at a time and starts checks at least 30 seconds apart. Repeated detections during the check share that decision, unless the printer has since finished that print. The next print's alerts get their own check. A dismissal doesn't use up the 30 second push allowance. If an alert-only monitor triggers again within those 30 seconds, the next eligible push goes out unchecked. A monitor set to pause or cancel waits them out after a dismissal, so it never acts on an unchecked repeat.
+Each monitor checks one alert at a time per print and starts checks at least 30 seconds apart. Repeated detections during the check share that decision, unless the printer has since finished that print. The next print's alerts get their own check. A dismissal doesn't use up the 30 second push allowance. If an alert-only monitor triggers again within those 30 seconds, the next eligible push goes out unchecked. A monitor set to pause or cancel waits them out whatever its cooldown, so it never acts on an unchecked repeat.
 
 ## Channels
 

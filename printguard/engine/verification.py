@@ -115,7 +115,7 @@ async def check(engine: Engine, monitor: dict[str, Any], frame: Frame, score: fl
 
     def authorised() -> None:
         current = engine.monitors.get(monitor["id"])
-        if current is not monitor or current.get("verification") is not selection or verifier.config is not config:
+        if not current or current.get("verification") is not selection or verifier.config is not config:
             raise PermissionError("Monitor or verifier changed")
         first, second = workers(engine, selection)
         if tuple(first.granted) != grants or (second and tuple(second.granted) != source_grants):

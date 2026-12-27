@@ -44,6 +44,11 @@ _CLAMPS = {"threshold": (0.05, THRESHOLD_MAX), "consecutive": (1, 30), "cooldown
 VERIFICATION_DEFAULTS = {"context_plugin": "", "verify": True, "identify": False, "timeout_s": 20}
 
 
+def defect_action(monitor: dict[str, Any]) -> str:
+    """What a monitor does to its printer on a defect, which is ``none`` when no printer is linked."""
+    return monitor["on_defect"] if monitor["printer_id"] else "none"
+
+
 def monitor_on(monitor: dict[str, Any]) -> bool:
     """Whether a monitor's detection is switched on, by hand or by Auto-detect.
 
@@ -147,6 +152,9 @@ def sanitise_verification(selection: dict[str, Any]) -> dict[str, Any]:
 
     Args:
         selection: The plugin ids, switches and time allowed, with defaults for what it leaves out.
+
+    Returns:
+        The complete, validated selection.
 
     Raises:
         KeyError: If it names no verifier.
