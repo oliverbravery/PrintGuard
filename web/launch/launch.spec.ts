@@ -69,7 +69,7 @@ test("a failing print is caught end to end", async ({ page, baseURL, cameraUrl }
 
   await page.getByRole("link", { name: "Failing print", exact: true }).click();
   await page.getByRole("tab", { name: "Tune" }).click();
-  await page.getByRole("slider", { name: /Alert threshold/ }).press("Home");
+  await expect(page.getByRole("slider", { name: "Sensitivity" })).toHaveAttribute("aria-valuetext", "Balanced, recommended");
 
   for (const feed of FEEDS) {
     await page.getByRole("link", { name: feed.monitor, exact: true }).click();

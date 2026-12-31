@@ -39,7 +39,7 @@ function MonitorRow({ monitor, selected, handle, visible, group }: { monitor: Mo
       thumb={<Feed camera={camera} compact active={!covered} className="w-20 shrink-0" />}
       trailing={
         score !== null && (
-          <span className="mono text-xs font-semibold" style={{ color: riskColor(score, monitor.threshold) }}>
+          <span className="mono text-xs font-semibold" style={{ color: riskColor(score, monitor.effective_threshold) }}>
             <span className="sr-only">risk </span>
             {Math.round(score * 100)}%
           </span>

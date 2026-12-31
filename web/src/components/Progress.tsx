@@ -1,4 +1,4 @@
-export function Progress({ label, value, total, className = "" }: { label: string; value: number; total: number; className?: string }) {
+export function Progress({ label, value, total, text = `${value} of ${total}`, className = "" }: { label: string; value: number; total: number; text?: string; className?: string }) {
   return (
     <div
       className={`flex items-center gap-3 ${className}`}
@@ -14,9 +14,7 @@ export function Progress({ label, value, total, className = "" }: { label: strin
           style={{ width: `${(value / total) * 100}%` }}
         />
       </div>
-      <span className="label whitespace-nowrap">
-        {value} of {total}
-      </span>
+      <span className="label whitespace-nowrap">{text}</span>
     </div>
   );
 }

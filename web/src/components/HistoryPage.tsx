@@ -122,7 +122,7 @@ export function HistoryPage() {
       <div className="grid border-b border-rule md:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
         <div className="border-b border-line-0 px-4 py-4 md:border-b-0 md:border-r">
           <div className="label mb-2">Risk now</div>
-          <RiskMeter score={live} threshold={monitor.threshold} size="hero" />
+          <RiskMeter score={live} threshold={monitor.effective_threshold} size="hero" />
         </div>
         <div className="-ml-px grid grid-cols-2 sm:grid-cols-3">
           <StatTile label="average" value={pct(stats.avg)} />
@@ -146,7 +146,7 @@ export function HistoryPage() {
           {grouped.length === 0 ? (
             <p className="mono py-8 text-center text-xs text-text-2">{history ? "awaiting results" : "loading history"}</p>
           ) : (
-            <RiskPeriodChart data={grouped} span={GROUP_S[period]} threshold={monitor.threshold} time={axisTime} />
+            <RiskPeriodChart data={grouped} span={GROUP_S[period]} threshold={monitor.effective_threshold} time={axisTime} />
           )}
         </div>
       </section>
@@ -172,7 +172,7 @@ export function HistoryPage() {
             <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4">
               {history &&
                 snaps.map((snap) => (
-                  <SnapshotThumb key={snap.id} monitorId={monitor.id} snap={snap} threshold={monitor.threshold} now={history.now} onOpen={() => setEnlarged(snap)} />
+                  <SnapshotThumb key={snap.id} monitorId={monitor.id} snap={snap} threshold={monitor.effective_threshold} now={history.now} onOpen={() => setEnlarged(snap)} />
                 ))}
             </div>
           )}
@@ -182,7 +182,7 @@ export function HistoryPage() {
       {enlarged && (
         <SnapshotLightbox
           snapshotId={enlarged.id}
-          color={riskColor(enlarged.score, monitor.threshold)}
+          color={riskColor(enlarged.score, monitor.effective_threshold)}
           onClose={() => setEnlarged(null)}
           caption={
             <>

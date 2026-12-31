@@ -3,7 +3,9 @@ import { Link } from "react-router";
 import { useShallow } from "zustand/react/shallow";
 import { sourceLabel } from "../cameras";
 import { alertOutcome } from "../history";
-import { needsStandardAlerts, STANDARD_ALERTS } from "../models";
+import { activeProfile, savedPrintRates, sensitivityLevel } from "../detection";
+import { COPY } from "../detectionCopy";
+import { isDetector, MODEL_NAMES, needsStandardAlerts, STANDARD_ALERTS, type DetectorId } from "../models";
 import { useStore } from "../store";
 import type { Monitor, Printer } from "../types";
 import { Feed, useCovered } from "./Feed";
@@ -15,6 +17,7 @@ import { ReviewList } from "./ReviewList";
 import { RiskMeter } from "./RiskMeter";
 import { SaveStatus } from "./SaveStatus";
 import { Segmented } from "./Segmented";
+import { Sensitivity } from "./Sensitivity";
 import { Slider } from "./Slider";
 import { Sparkline } from "./Sparkline";
 import { DeviceStatus, monitorState, Status } from "./Status";
@@ -58,9 +61,9 @@ function RiskBlock({ monitor }: { monitor: Monitor }) {
           History
         </Link>
       </div>
-      <RiskMeter score={score} threshold={monitor.threshold} size="hero" />
+      <RiskMeter score={score} threshold={monitor.effective_threshold} size="hero" />
       <div className="mt-2">
-        <Sparkline points={points} threshold={monitor.threshold} />
+        <Sparkline points={points} threshold={monitor.effective_threshold} />
       </div>
       {monitor.alert && (
         <p className="mono mt-2 text-xs text-bad">
@@ -146,7 +149,25 @@ function ControlPane({ monitor }: { monitor: Monitor }) {
   );
 }
 
-function TunePane({ monitor }: { monitor: Monitor }) {
+function SensitivityBlock({ monitor, model }: { monitor: Monitor; model: DetectorId }) {
+  const settings = useStore((s) => s.engine!.settings);
+  const info = useStore((s) => s.engine!.detection.models[model]);
+  const updateMonitor = useStore((s) => s.updateMonitor);
+  return (
+    <Block>
+      <h3 className="label mb-1">{COPY.sensitivityFor(MODEL_NAMES[model])}</h3>
+      <Sensitivity
+        model={model}
+        rates={savedPrintRates(info, activeProfile(settings, model))}
+        recommended={info.recommended}
+        level={sensitivityLevel(monitor, model, info)}
+        onChange={(level) => updateMonitor(monitor.id, { sensitivity_by_model: { ...monitor.sensitivity_by_model, [model]: level } })}
+      />
+    </Block>
+  );
+}
+
+function ThresholdBlocks({ monitor }: { monitor: Monitor }) {
   const updateMonitor = useStore((s) => s.updateMonitor);
   const standard = useStore((s) => s.engine?.settings.model === "standard");
   const vote = standard && Boolean(monitor.standard_vote);
@@ -168,7 +189,7 @@ function TunePane({ monitor }: { monitor: Monitor }) {
           <Toggle
             label="Two out of three"
             on={vote}
-            hint="Recommended for Standard at 0.85. The latest frame and one of the previous two must be flagged. Standard then checks the whole view."
+            hint="Recommended for Standard 3.2 at 0.85. The latest frame and one of the previous two must be flagged. It then checks the whole view."
             onChange={(v) => updateMonitor(monitor.id, { standard_vote: v })}
           />
           {needsStandardAlerts(monitor) && (
@@ -192,6 +213,16 @@ function TunePane({ monitor }: { monitor: Monitor }) {
           />
         </Block>
       )}
+    </>
+  );
+}
+
+function TunePane({ monitor }: { monitor: Monitor }) {
+  const updateMonitor = useStore((s) => s.updateMonitor);
+  const model = useStore((s) => s.engine!.settings.model);
+  return (
+    <>
+      {isDetector(model) ? <SensitivityBlock monitor={monitor} model={model} /> : <ThresholdBlocks monitor={monitor} />}
       <Block>
         <Segmented label="On sustained defect" options={RESPONSES} value={monitor.on_defect} onChange={(v) => updateMonitor(monitor.id, { on_defect: v })} />
       </Block>

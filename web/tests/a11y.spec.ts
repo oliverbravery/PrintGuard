@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { camera, dashboard, emit, engine, monitor, printer, review } from "./fixtures";
+import { benchmark, camera, dashboard, detection, emit, engine, monitor, printer, review } from "./fixtures";
 
 const WCAG_22_AA = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
@@ -24,6 +24,11 @@ const downloaded = {
   update: { current: "1.0.0", latest: "2.0.0", available: true, download: null, checked_at: 0, releases_url: "https://github.com/o/r/releases", ready: "2.0.0" },
 };
 
+const DETECTION = {
+  "benchmark results": detection({ benchmark: benchmark({ skipped: [{ model: "heavy-3.3", reason: "not enough memory" }] }) }),
+  "a benchmark running": detection({ benchmark: { status: "downloading", run_id: "run1", camera_count: 2, progress: 0.4 } }),
+};
+
 const ROUTES = [
   "/",
   "/monitors/m2",
@@ -39,6 +44,7 @@ const ROUTES = [
   "/settings/appearance",
   "/settings/alerts",
   "/settings/detection",
+  "/settings/detection/benchmark",
   "/settings/plugins",
   "/settings/home-assistant",
   "/settings/updates",
@@ -64,6 +70,15 @@ for (const theme of ["dark", "light"] as const) {
           await dashboard(page, { engine: route === "/settings/updates" ? downloaded : state }, route);
           await expect(page.locator("main h1")).toBeAttached();
           const { violations } = await new AxeBuilder({ page }).withTags(WCAG_22_AA).exclude("video").analyze();
+          expect(violations.map(({ id, nodes }) => `${id}: ${nodes.map((node) => node.target.join(" ")).join(", ")}`)).toEqual([]);
+        });
+      }
+
+      for (const [name, over] of Object.entries(DETECTION)) {
+        test(`the detection page meets WCAG 2.2 AA with ${name}`, async ({ page }) => {
+          await dashboard(page, { engine: { ...state, settings: { ...state.settings, model: "standard-3.3" }, detection: over } }, "/settings/detection");
+          for (const summary of await page.locator("main summary").all()) await summary.click();
+          const { violations } = await new AxeBuilder({ page }).withTags(WCAG_22_AA).analyze();
           expect(violations.map(({ id, nodes }) => `${id}: ${nodes.map((node) => node.target.join(" ")).join(", ")}`)).toEqual([]);
         });
       }

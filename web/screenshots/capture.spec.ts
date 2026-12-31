@@ -4,7 +4,9 @@ import { fileURLToPath } from "node:url";
 import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { deflateSync } from "node:zlib";
 import { SHOT_SIZES } from "../src/guideShots";
-import type { Camera, CatalogueEntry, DeviceState, EngineState, Monitor, PluginRecord, PrintFile, Printer, ScorePoint } from "../src/types";
+import type {
+  BenchmarkCandidate, Camera, CatalogueEntry, Detection, DetectionProfile, DeviceState, EngineState, InferenceConfig, Monitor, PluginRecord, PrintFile, Printer, SavedPrintRates, ScorePoint,
+} from "../src/types";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const asset = (name: string) => resolve(here, "../../docs/assets", name);
@@ -46,7 +48,7 @@ const PREHEAT = [
 ];
 
 const monitor = (id: string, name: string, camera_id: string, printer_id: string, alerting = false): Monitor => ({
-  id, name, camera_id, printer_id, enabled: true, override: null, threshold: 0.85, consecutive: 3, standard_vote: true,
+  id, name, camera_id, printer_id, enabled: true, override: null, threshold: 0.85, effective_threshold: 0.5, consecutive: 3, standard_vote: true,
   notify: true, on_defect: "pause", cooldown_s: 90, pause_on_camera_loss: false, detecting: !alerting, watching: true,
   alert: alerting ? { score: 0.86, action: "pause", ts: NOW } : null,
 });
@@ -55,6 +57,34 @@ const history: Record<string, ScorePoint[]> = {
   m1: series((i) => 0.1 + 0.05 * Math.sin(i / 3)),
   m2: series((i) => (i < 30 ? 0.12 + 0.03 * Math.sin(i / 3) : 0.12 + (i - 29) * 0.045)),
   m3: series((i) => 0.08 + 0.04 * Math.sin(i / 4 + 1)),
+};
+
+const savedPrints = (extra_pct: number, counts: [caught: number, flagged: number][]) => ({
+  extra_pct, rates: counts.map(([caught, flagged]): SavedPrintRates => [(caught / 93) * 100, (flagged / 429) * 100]),
+});
+const cpu = (profile: DetectionProfile = "normal"): InferenceConfig => ({ provider: "cpu", threads: 4, workers: 1, profile });
+const STANDARD_CONFIG = cpu();
+const tested = (id: string, model: BenchmarkCandidate["model"], rate: number, longest_ms: number, full_ms: number, extra_pct: number, config = cpu()): BenchmarkCandidate => ({
+  id, model, profile: config.profile, config, rates: [rate, rate, rate], longest_ms, full_ms, extra_pct,
+});
+const DETECTION: Detection = {
+  models: {
+    "light-3.3": { recommended: 2, profiles: { normal: savedPrints(19.1, [[37, 6], [41, 13], [47, 16], [53, 31], [57, 45]]) } },
+    "standard-3.3": { recommended: 2, profiles: { normal: savedPrints(17.4, [[38, 2], [56, 6], [67, 11], [70, 25], [70, 37]]) } },
+    "heavy-3.3": {
+      recommended: 3,
+      profiles: {
+        normal: savedPrints(22.6, [[38, 0], [48, 1], [60, 4], [74, 13], [76, 26]]),
+        fewer: savedPrints(11.2, [[38, 0], [50, 1], [63, 5], [73, 16], [77, 31]]),
+      },
+    },
+  },
+  heavy: { installed: false, download_bytes: 270_950_000, required_bytes: 587_200_000, free_bytes: 42_000_000_000, blocked: null, estimated_fps: 1.3 },
+  benchmark: {
+    status: "done", run_id: "shot", camera_count: 3, progress: 1, error: null, skipped: [],
+    candidates: [tested("light", "light-3.3", 10.1, 72.5, 55.5, 19.1), tested("standard", "standard-3.3", 5.4, 194.4, 174.1, 17.4)],
+    recommendations: { speed: "light", balanced: "standard", accuracy: "standard" },
+  },
 };
 
 function engine(): EngineState {
@@ -80,8 +110,8 @@ function engine(): EngineState {
       monitor("m2", "Ender 3 V3", "c2", "p2", true),
       monitor("m3", "Bambu X1C", "c3", ""),
     ],
-    settings: { notifiers: {}, update_check: true, auto_update: false, skipped_version: "", whats_new_seen: VERSION, theme: "dark", themes: [], glass: { opacity: 0, tone: 0 }, model: "standard", inference_runtime: "auto", catalogue_url: "", fault_grace_s: 120, preheat: PREHEAT, feedback: "ask", recording_days: 7 },
-    tokens: [], stats: { inference_device: "CPU", infer_ms: 18, capacity_fps: 1783 }, integrations: INTEGRATIONS, notifiers: [],
+    settings: { notifiers: {}, update_check: true, auto_update: false, skipped_version: "", whats_new_seen: VERSION, theme: "dark", themes: [], glass: { opacity: 0, tone: 0 }, model: "standard-3.3", detection_priority: "balanced", inference: STANDARD_CONFIG, inference_runtime: "auto", catalogue_url: "", fault_grace_s: 120, preheat: PREHEAT, feedback: "ask", recording_days: 7 },
+    tokens: [], stats: { inference_device: "CPU", infer_ms: 18, capacity_fps: 1783 }, integrations: INTEGRATIONS, notifiers: [], detection: DETECTION,
     plugins: [], plugin_permissions: PERMISSIONS, plugin_events: {}, plugin_platforms: PLATFORMS,
     plugin_event_permissions: { state: "state:read", frame: "camera:frames", history: "history:read" },
     plugin_oauth_callback: "", plugin_assets: {},
@@ -98,7 +128,7 @@ const PERMISSIONS = [
     id: "state:read", label: "Read the dashboard",
     description: "Monitor names, scores and alerts, camera and printer status.",
     fields: {
-      monitors: ["id", "name", "camera_id", "printer_id", "enabled", "override", "detecting", "watching", "threshold", "result", "alert"],
+      monitors: ["id", "name", "camera_id", "printer_id", "enabled", "override", "detecting", "watching", "threshold", "effective_threshold", "result", "alert"],
       cameras: ["id", "name", "online", "standby", "in_use", "max_fps", "achieved_fps"],
       printers: ["id", "name", "provider", "online", "device_state"],
     },

@@ -1,0 +1,54 @@
+import { Gauge, SlidersHorizontal, Target } from "lucide-react";
+import { COPY } from "./detectionCopy";
+import type { DetectorId } from "./models";
+import type { Benchmark, BenchmarkCandidate, DetectorInfo, DetectionProfile, EngineState, InferenceConfig, Monitor, Priority, SavedPrintRates } from "./types";
+
+export const PRIORITIES: { value: Priority; label: string; icon: typeof Gauge }[] = [
+  { value: "speed", label: COPY.priorities.speed, icon: Gauge },
+  { value: "balanced", label: COPY.priorities.balanced, icon: SlidersHorizontal },
+  { value: "accuracy", label: COPY.priorities.accuracy, icon: Target },
+];
+
+export const percent = (value: number) => `${value.toFixed(1)}%`;
+export const megabytes = (bytes: number) => `${Math.round(bytes / 1e6).toLocaleString("en-GB")} MB`;
+export const duration = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`);
+export const relativeChange = (value: number, base: number) => percent((Math.abs(value - base) / base) * 100);
+
+export const isBenchmarking = ({ status }: Benchmark) => status === "running" || status === "downloading";
+export const slowestRate = ({ rates }: BenchmarkCandidate) => Math.min(...rates);
+
+export function testedCandidates({ status, candidates = [] }: Benchmark): BenchmarkCandidate[] {
+  return status === "done" ? candidates : [];
+}
+
+export function recommendedCandidate(benchmark: Benchmark, priority: Priority): BenchmarkCandidate | undefined {
+  return testedCandidates(benchmark).find(({ id }) => id === benchmark.recommendations?.[priority]);
+}
+
+export function candidateFor(model: DetectorId, tested: BenchmarkCandidate[], recommended?: BenchmarkCandidate, chosenId?: string): BenchmarkCandidate | undefined {
+  const candidates = tested.filter((candidate) => candidate.model === model);
+  const automatic = recommended?.model === model ? recommended : [...candidates].sort((a, b) => slowestRate(b) - slowestRate(a))[0];
+  return candidates.find(({ id }) => id === chosenId) ?? automatic;
+}
+
+export function sameConfig(a: InferenceConfig, b?: InferenceConfig | null): boolean {
+  return a.provider === b?.provider && a.threads === b.threads && a.workers === b.workers && a.profile === b.profile;
+}
+
+export function configLabel({ provider, threads, workers, profile }: InferenceConfig): string {
+  const device = provider.toUpperCase();
+  const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+  return [device, plural(threads, "thread"), workers > 1 && plural(workers, "worker"), profile === "fewer" && COPY.fewerChecks].filter(Boolean).join(" · ");
+}
+
+export function activeProfile({ model, inference }: EngineState["settings"], id: DetectorId): DetectionProfile {
+  return model === id && inference ? inference.profile : "normal";
+}
+
+export function savedPrintRates(info: DetectorInfo, profile: DetectionProfile): SavedPrintRates[] {
+  return info.profiles[profile]!.rates;
+}
+
+export function sensitivityLevel(monitor: Monitor | undefined, model: DetectorId, info: DetectorInfo): number {
+  return monitor?.sensitivity_by_model?.[model] ?? info.recommended;
+}

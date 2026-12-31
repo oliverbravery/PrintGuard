@@ -1,4 +1,4 @@
-import type { ModelId } from "./models";
+import type { DetectorId, ModelId } from "./models";
 
 export interface Crop {
   x: number;
@@ -122,6 +122,8 @@ export interface Monitor {
   enabled: boolean;
   override: boolean | null;
   threshold: number;
+  effective_threshold: number;
+  sensitivity_by_model?: Partial<Record<DetectorId, number>>;
   consecutive: number;
   standard_vote?: boolean;
   notify: boolean;
@@ -420,6 +422,60 @@ export interface EngineStats {
   capacity_fps: number;
 }
 
+export type Priority = "speed" | "balanced" | "accuracy";
+export type DetectionProfile = "normal" | "fewer";
+
+export interface InferenceConfig {
+  provider: string;
+  threads: number;
+  workers: number;
+  profile: DetectionProfile;
+}
+
+export interface BenchmarkCandidate {
+  id: string;
+  model: DetectorId;
+  profile: DetectionProfile;
+  config: InferenceConfig;
+  rates: number[];
+  longest_ms: number;
+  full_ms: number;
+  extra_pct: number;
+}
+
+export interface Benchmark {
+  status: "idle" | "running" | "downloading" | "done" | "cancelled" | "error";
+  run_id?: string;
+  camera_count?: number;
+  progress?: number;
+  candidates?: BenchmarkCandidate[];
+  recommendations?: Record<Priority, string | null>;
+  skipped?: { model: DetectorId; reason: string }[];
+  error?: string | null;
+}
+
+export interface HeavyModel {
+  installed: boolean;
+  download_bytes: number;
+  required_bytes: number;
+  free_bytes: number;
+  blocked: string | null;
+  estimated_fps: number | null;
+}
+
+export type SavedPrintRates = [caught: number, flagged: number];
+
+export interface DetectorInfo {
+  recommended: number;
+  profiles: Partial<Record<DetectionProfile, { extra_pct: number; rates: SavedPrintRates[] }>> & { normal: { extra_pct: number; rates: SavedPrintRates[] } };
+}
+
+export interface Detection {
+  models: Record<DetectorId, DetectorInfo>;
+  heavy: HeavyModel;
+  benchmark: Benchmark;
+}
+
 export interface UpdateRelease {
   version: string;
   name: string;
@@ -463,6 +519,8 @@ export interface EngineState {
     glass: Glass;
     layout?: Layout;
     model: ModelId;
+    detection_priority?: Priority;
+    inference?: InferenceConfig | null;
     inference_runtime: "auto" | "litert" | "onnx";
     catalogue_url: string;
     fault_grace_s: number;
@@ -474,6 +532,7 @@ export interface EngineState {
   secrets_set?: { notifiers: Record<string, string[]>; mqtt: string[] };
   tokens: ApiToken[];
   stats: EngineStats;
+  detection: Detection;
   integrations: AdapterMeta[];
   notifiers: AdapterMeta[];
   plugins: PluginRecord[];

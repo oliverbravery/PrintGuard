@@ -1,15 +1,13 @@
 import { Bug } from "lucide-react";
 import type { ReactNode } from "react";
 import { AutoUpdateToggle } from "./components/AutoUpdateToggle";
-import { StandardComparison } from "./components/ModelChart";
-import { ModelPicker } from "./components/ModelPicker";
+import { GuidedDetectionModel } from "./components/DetectionModel";
 import { NewTab } from "./components/NewTab";
 import type { Target } from "./components/Page";
 import { ReviewOptIn } from "./components/ReviewOptIn";
 import { SaveStatus } from "./components/SaveStatus";
+import { COPY } from "./detectionCopy";
 import type { SHOT_SIZES } from "./guideShots";
-import { needsStandardAlerts, STANDARD_ALERTS } from "./models";
-import { useStore } from "./store";
 import type { EngineState } from "./types";
 
 const REPO = "https://github.com/oliverbravery/PrintGuard";
@@ -38,76 +36,6 @@ function setting(scope: string, toggle: ReactNode) {
       {toggle}
       <div className="flex justify-end empty:hidden">
         <SaveStatus scope={scope} />
-      </div>
-    </div>
-  );
-}
-
-function StandardSwitch() {
-  const active = useStore((s) => s.engine?.settings.model === "standard");
-  const canApply = useStore((s) => s.engine?.monitors.some(needsStandardAlerts));
-  const switching = useStore((s) => "settings:model" in s.optimistic);
-  const updateSettings = useStore((s) => s.updateSettings);
-  return (
-    <div className="space-y-4">
-      <StandardComparison />
-      <div className="space-y-2">
-        {!active && <p className="text-sm text-text-1">Switching models keeps your monitor settings.</p>}
-        <button className="btn btn-primary w-full" disabled={active || switching} onClick={() => updateSettings({ model: "standard" }, "model")}>
-          {switching ? "Switching to Standard…" : active ? "Using the new Standard" : "Switch to the new Standard"}
-        </button>
-      </div>
-      <p className="text-sm leading-relaxed text-text-1">
-        I recommend Standard with a threshold of <span className="mono text-text-0">{STANDARD_ALERTS.threshold}</span> and Two out of three enabled.{" "}
-        {canApply ? "You can apply both settings to all monitors on the next page." : "The next page shows how it works."}
-      </p>
-    </div>
-  );
-}
-
-function ApplyStandardAlerts() {
-  const { monitors, settings } = useStore((s) => s.engine!);
-  const optimistic = useStore((s) => s.optimistic);
-  const updateMonitor = useStore((s) => s.updateMonitor);
-  if ("settings:model" in optimistic) return <p role="status">Switching to Standard…</p>;
-  if (settings.model !== "standard") return <p>Go back and switch to Standard to use Two out of three.</p>;
-  if (!monitors.length) return <p>New monitors use these settings automatically.</p>;
-  const changes = monitors.filter(needsStandardAlerts);
-  if (monitors.some((monitor) => `monitor:${monitor.id}` in optimistic)) return <p role="status">Saving…</p>;
-  if (!changes.length) return <p role="status" className="text-ok">All monitors use 0.85 and Two out of three.</p>;
-  function applyToAll() {
-    for (const monitor of changes) updateMonitor(monitor.id, STANDARD_ALERTS);
-  }
-  return (
-    <>
-      <p>New monitors use these settings automatically. Existing monitors keep their settings unless you apply them here.</p>
-      <p className="text-xs text-text-2">This replaces custom thresholds. Printer actions and cooldowns stay the same.</p>
-      <button className="btn btn-primary w-full" onClick={applyToAll}>Apply to all monitors</button>
-    </>
-  );
-}
-
-function StandardAlerts() {
-  return (
-    <div className="space-y-4 text-sm leading-relaxed text-text-1">
-      <p>
-        I recommend a threshold of <span className="mono text-text-0">{STANDARD_ALERTS.threshold}</span> with Two out of three enabled.
-        The latest frame and one of the previous two must reach the threshold.
-      </p>
-      <figure className="space-y-2">
-        <div className="grid grid-cols-3 gap-2 text-center">
-          {[0.90, 0.20, 0.88].map((score, i) => (
-            <div key={i} className="border border-line-0 py-2">
-              <div className="label">{["Oldest", "Middle", "Latest"][i]}</div>
-              <div className="mono text-lg font-semibold">{score.toFixed(2)}</div>
-              {score >= STANDARD_ALERTS.threshold ? <span className="text-ok">Detected</span> : "Missed"}
-            </div>
-          ))}
-        </div>
-        <figcaption>Standard then checks the whole picture before raising an alert.</figcaption>
-      </figure>
-      <div className="space-y-3 border-t border-line-0 pt-4">
-        <ApplyStandardAlerts />
       </div>
     </div>
   );
@@ -150,7 +78,7 @@ export const INTRO: GuideSection[] = [
     body: (
       <>
         A monitor tells PrintGuard which camera to watch and what to do if a print fails.
-        Choose the camera and optional printer in Configure. Set the alert threshold and printer action in Tune.
+        Choose the camera and optional printer in Configure. Set the sensitivity and printer action in Tune.
       </>
     ),
   },
@@ -182,14 +110,9 @@ export const INTRO: GuideSection[] = [
   {
     id: "model",
     led: "led-infer",
-    title: "Pick a detection model",
-    body: (
-      <>
-        I recommend Standard. It caught the most failed prints in my tests. Try Light if your computer struggles
-        to keep up with your cameras. You can change models under Detection in Settings.
-      </>
-    ),
-    visual: <ModelPicker />,
+    title: COPY.chooseTitle,
+    body: COPY.introPage,
+    visual: <GuidedDetectionModel />,
   },
   {
     id: "review",
@@ -243,31 +166,20 @@ export interface GuidePage {
 
 export const WHATS_NEW: Release[] = [
   {
-    version: "3.2.0",
+    version: "3.3.0",
     pages: [
       {
-        id: "standard",
+        id: "detection-model",
         led: "led-infer",
-        title: "New Standard model!",
-        body: (
-          <>
-            Standard is now the default on new installs. If you already use Standard, you have the new model.
-          </>
-        ),
-        visual: <StandardSwitch />,
+        title: COPY.chooseTitle,
+        body: COPY.whatsNew,
+        visual: <GuidedDetectionModel />,
       },
-      {
-        id: "two-out-of-three",
-        led: "led-infer",
-        title: "Two out of three",
-        body: (
-          <>
-            Previously, PrintGuard's default was to wait for three consecutive detections before raising an alert.
-            Standard can now tolerate one missed detection, which helps catch failures that briefly disappear behind the print head.
-          </>
-        ),
-        visual: <StandardAlerts />,
-      },
+    ],
+  },
+  {
+    version: "3.2.0",
+    pages: [
       {
         id: "second-opinion",
         led: "led-infer",
@@ -400,7 +312,7 @@ export const GUIDE: GuideSection[] = [
     body: (
       <>
         Give each camera a monitor and choose what should happen if a print fails. For two views of the same
-        printer, link both monitors to it. Each can have its own alert threshold.
+        printer, link both monitors to it. Each can have its own sensitivity.
       </>
     ),
     action: { label: "Add a monitor", dialog: "monitor" },
@@ -410,32 +322,13 @@ export const GUIDE: GuideSection[] = [
     led: "led-warn",
     title: "How detection works",
     shot: "tuning",
-    body: (
-      <>
-        Each picture gets a risk score. With Two out of three on, the latest score and at least one of
-        the previous two must reach your threshold. Standard then checks the whole view before raising an alert.
-        To require consecutive detections instead, open Tune.
-      </>
-    ),
+    body: COPY.detectionGuide,
   },
   {
     id: "models",
     led: "led-infer",
     title: "Detection models",
-    body: (
-      <>
-        I recommend Standard for most printers. Try Light if you need a higher frame rate. Legacy is my
-        original model. Open Detection to compare my test results with Obico and see how fast your computer runs the model.{" "}
-        <a
-          className={link}
-          href="https://oliverbravery.uk/blog/rebuilding-printguards-brain"
-          target="_blank"
-          rel="noreferrer"
-        >
-          How I trained the original 3.0 models <NewTab />
-        </a>
-      </>
-    ),
+    body: COPY.modelsGuide,
     action: { label: "Choose a model", to: "/settings/detection" },
   },
   {

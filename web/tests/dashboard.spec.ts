@@ -88,45 +88,6 @@ test("a setting still saving holds its value when a later setting is acknowledge
   await expect.poll(pendingFields).toEqual([]);
 });
 
-test("picking a detection model in Settings sends it and marks it in use", async ({ page }) => {
-  const { commands } = await hub(page, () => {}, engine({ settings: { ...engine().settings, model: "standard", inference_runtime: "auto" } }), "/settings/detection");
-  const light = page.getByRole("group", { name: "Detection model" }).getByRole("button", { name: /^Light/ });
-  await light.click();
-  await expect.poll(() => commands.filter((c) => c.cmd === "settings.update").map((c) => c.patch)).toEqual([{ model: "light" }]);
-  await expect(light).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("group", { name: "Detection model" }).getByRole("button", { name: /^Standard/ })).toContainText("First layer19%");
-});
-
-test("the model chart compares the same prints across releases, bars and latency", async ({ page }) => {
-  await dashboard(page, { engine: engine() }, "/settings/detection");
-  const history = page.getByRole("table", { name: "Failed prints caught by release" });
-  await expect(history.getByRole("columnheader")).toHaveText(["Model", "Legacy", "v3.0", "v3.1", "v3.2"]);
-  await expect(history.getByRole("row", { name: /Standard/ }).getByRole("cell")).toHaveText(["0", "18", "18", "26"]);
-  await expect(history.getByRole("row", { name: /Light/ }).getByRole("cell")).toHaveText(["0", "13", "17", "17"]);
-
-  const metric = page.getByRole("combobox", { name: "Comparison metric" });
-  const references = page.getByRole("group", { name: "Obico reference scores" });
-  await expect(references).toContainText("Obico 2025 7 of 47");
-  await expect(references).toContainText("Obico 2023 13 of 47");
-  await metric.selectOption({ label: "False alarms" });
-  await expect(references).toContainText("Obico 2025 0 of 221");
-  await expect(references).toContainText("Obico 2023 2 of 221");
-  await page.getByRole("radio", { name: "Bars" }).check();
-  const bars = page.getByRole("table", { name: "False alarms by model" });
-  await expect(bars.getByRole("row", { name: /^Standard 7 of 221/ })).toBeVisible();
-  await expect(bars.getByRole("row", { name: /^Obico 2025 0 of 221/ })).toBeVisible();
-
-  await metric.selectOption({ label: "First layer flagged" });
-  await page.getByRole("radio", { name: "Latency" }).check();
-  const latency = page.getByRole("group", { name: "First layer flagged against latency" });
-  await expect(latency.getByRole("button", { name: /^Obico 2023/ })).toBeVisible();
-  const obico = latency.getByRole("button", { name: /^Obico 2025/ });
-  await obico.click();
-  await expect(obico).toHaveAttribute("aria-pressed", "true");
-  await page.getByText("All benchmarks", { exact: true }).click();
-  await expect(page.getByRole("table", { name: "All benchmarks" }).getByRole("row", { name: /^Standard 49.1/ })).toContainText("26.1 ms");
-});
-
 test("Standard can use two out of three or the monitor's saved consecutive count", async ({ page }) => {
   const state = engine({ settings: { ...engine().settings, model: "standard" }, monitors: [monitor({ standard_vote: true, threshold: 0.85 })] });
   const { commands } = await hub(page, () => {}, state, "/monitors/m1");
@@ -2122,89 +2083,6 @@ test("what's new shows every release a hub missed once, newest first, before the
   await expect(page.getByRole("dialog", { name: "Update available" })).toBeVisible();
 });
 
-function standardRelease(model: string, monitors = [monitor()]) {
-  return engine({ version: "3.2.0", settings: { ...engine().settings, model, whats_new_seen: "3.1.1" }, monitors });
-}
-
-test("the 3.2.0 highlights compare Standard with Light and keep switching separate from tuning", async ({ page }) => {
-  const { commands, sockets } = await hub(page, undefined, standardRelease("light"));
-  const dialog = page.getByRole("dialog", { name: "What's new" });
-  const next = dialog.getByRole("button", { name: "Next", exact: true });
-  await expect(dialog.getByRole("heading", { name: "New Standard model!" })).toBeVisible();
-  const caught = dialog.getByRole("table", { name: "Failed prints caught by model" });
-  const alarms = dialog.getByRole("table", { name: "False alarms by model" });
-  for (const table of [caught, alarms]) {
-    await expect(table.getByRole("rowheader")).toHaveText(["Standard 3.1", "Light", "Standard 3.2"]);
-  }
-  await expect(caught.getByRole("row")).toContainText(["18 of 47", "17 of 47", "26 of 47"]);
-  await expect(alarms.getByRole("row")).toContainText(["25 of 221", "13 of 221", "7 of 221"]);
-  await expect(dialog.getByText(/on the next page/)).toBeVisible();
-  await next.click();
-  await expect(dialog.getByRole("heading", { name: "Two out of three" })).toBeVisible();
-  await expect(dialog.getByText(/Go back and switch to Standard/)).toBeVisible();
-  const apply = dialog.getByRole("button", { name: "Apply to all monitors" });
-  await expect(apply).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Back" }).click();
-  expect(commands.filter((c) => c.cmd === "settings.update").map((c) => c.patch)).toEqual([{ whats_new_seen: "3.2.0" }]);
-  await dialog.getByRole("button", { name: "Switch to the new Standard" }).click();
-  await expect(dialog.getByRole("button", { name: "Switching to Standard…" })).toBeDisabled();
-  await next.click();
-  await expect(dialog.getByRole("status")).toHaveText("Switching to Standard…");
-  await expect(apply).toHaveCount(0);
-  const switched = () => commands.filter((c) => c.cmd === "settings.update").at(-1);
-  await expect.poll(() => switched()?.patch).toEqual({ model: "standard" });
-  sockets[0].send(JSON.stringify({ event: "state", ...standardRelease("standard"), req_id: switched().req_id }));
-  await expect(apply).toBeEnabled();
-  await next.click();
-  await expect(dialog.getByRole("heading", { name: "Get a second opinion" })).toBeVisible();
-  await dialog.getByText("Browse plugins").click();
-  await expect(page).toHaveURL(/#\/settings\/plugins$/);
-  expect(commands.filter((c) => c.cmd === "monitor.update")).toEqual([]);
-});
-
-test("the 3.2.0 highlights apply only the two recommended settings and retry only unsaved monitors", async ({ page }) => {
-  const patch = { threshold: 0.85, standard_vote: true };
-  const monitors = [
-    monitor({ threshold: 0.85, standard_vote: false, consecutive: 5 }),
-    monitor({ id: "m2", threshold: 0.6, standard_vote: true, enabled: false }),
-    monitor({ id: "m3", ...patch }),
-  ];
-  const { commands, sockets } = await hub(page, undefined, standardRelease("standard", monitors));
-  const dialog = page.getByRole("dialog", { name: "What's new" });
-  await expect(dialog.getByRole("button", { name: "Using the new Standard" })).toBeDisabled();
-  await dialog.getByRole("button", { name: "Next", exact: true }).click();
-  const apply = dialog.getByRole("button", { name: "Apply to all monitors" });
-  const updates = () => commands.filter((c) => c.cmd === "monitor.update");
-  await apply.click();
-  await expect(dialog.getByText("Saving…")).toBeVisible();
-  await expect.poll(() => updates().map(({ id, patch }) => ({ id, patch }))).toEqual([{ id: "m1", patch }, { id: "m2", patch }]);
-  const confirm = (index: number) => {
-    const { id, req_id } = updates()[index];
-    Object.assign(monitors.find((m) => m.id === id)!, patch);
-    sockets[0].send(JSON.stringify({ event: "state", ...standardRelease("standard", monitors), req_id }));
-  };
-  confirm(0);
-  sockets[0].send(JSON.stringify({ event: "error", req_id: updates()[1].req_id, message: "Save failed" }));
-  await expect(apply).toBeEnabled();
-  await apply.click();
-  await expect.poll(() => updates().map((c) => c.id)).toEqual(["m1", "m2", "m2"]);
-  confirm(2);
-  await expect(dialog.getByText("All monitors use 0.85 and Two out of three.")).toBeVisible();
-  await expect(apply).toHaveCount(0);
-});
-
-test("the 3.2.0 highlights leave monitors alone if the hub cannot switch models", async ({ page }) => {
-  const { commands } = await hub(page, (command, socket) => {
-    if (command.patch?.model) socket.send(JSON.stringify({ event: "error", req_id: command.req_id, message: "Model unavailable" }));
-  }, standardRelease("legacy"));
-  const dialog = page.getByRole("dialog", { name: "What's new" });
-  await dialog.getByRole("button", { name: "Switch to the new Standard" }).click();
-  await dialog.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(dialog.getByText(/Go back and switch to Standard/)).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Apply to all monitors" })).toHaveCount(0);
-  expect(commands.some((c) => c.cmd === "monitor.update")).toBe(false);
-});
-
 test("what's new waits until the introduction has been seen", async ({ page }) => {
   await updatedHub(page, "1.0.0");
   await expect(page.getByRole("dialog", { name: "How PrintGuard works" })).toBeVisible();
@@ -3561,6 +3439,26 @@ test("a crop wider than a square shows the squares the model scores and says wha
   await expect(editor.locator(".border-dashed")).toHaveCount(0);
 });
 
+test("the new models check the whole picture or crop, so the editor shows no squares and any shape is fine", async ({ page }) => {
+  const settings = { ...engine().settings, model: "standard-3.3" };
+  await dashboard(page, { engine: engine({ settings }) }, "/cameras/c1");
+  const editor = page.locator("main");
+  await expect(editor.getByText("Without a crop, the model checks the whole picture. Frame the bed with a small margin.")).toBeVisible();
+  const picture = (await page.locator(".ReactCrop").boundingBox())!;
+  const watched = (await page.locator(".ReactCrop__crop-selection").boundingBox())!;
+  expect(watched.width).toBeCloseTo(picture.width, 0);
+  expect(watched.height).toBeCloseTo(picture.height, 0);
+
+  await editor.getByRole("button", { name: "Set crop", exact: true }).click();
+  await expect(editor.getByRole("group", { name: "Crop shape" })).toHaveCount(0);
+  await page.locator(".ReactCrop__drag-handle.ord-e").focus();
+  for (let press = 0; press < 5; press++) await page.keyboard.press("Shift+ArrowLeft");
+  await expect.poll(async () => (await lastSent(page, "camera.update"))?.patch.crop.w).toBeLessThan(1);
+  expect((await lastSent(page, "camera.update")).patch.crop.h).toBeCloseTo(1, 5);
+  await expect(page.locator(".ReactCrop .border-dashed")).toHaveCount(0);
+  await expect(editor.getByText(/Square crops generally/)).toHaveCount(0);
+});
+
 test("a new crop is square until freeform is chosen, which warns that it might detect worse", async ({ page }) => {
   await dashboard(page, {}, "/cameras/c1");
   const editor = page.getByRole("main");
@@ -3771,7 +3669,7 @@ test("the introduction places print review between picking a model and ready to 
   const dialog = page.getByRole("dialog", { name: "How PrintGuard works" });
   const next = dialog.getByRole("button", { name: "Next", exact: true });
 
-  while (!(await dialog.getByRole("heading", { name: "Pick a detection model" }).isVisible())) {
+  while (!(await dialog.getByRole("heading", { name: "Choose a detection model" }).isVisible())) {
     await next.click();
   }
   await next.click();
