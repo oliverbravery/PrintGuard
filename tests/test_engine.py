@@ -2955,9 +2955,9 @@ async def test_a_setting_changed_during_a_runtime_switch_is_kept(monkeypatch) ->
     platform = FakePlatform()
     configure = platform.configure
 
-    async def slow_configure(settings: dict) -> None:
+    async def slow_configure(settings: dict, **asked) -> None:
         await asyncio.sleep(0.2)
-        await configure(settings)
+        await configure(settings, **asked)
 
     async with running_engine(platform, camera_fps=[]) as (engine, _):
         monkeypatch.setattr(platform, "configure", slow_configure)
@@ -2975,9 +2975,9 @@ async def test_overlapping_model_and_runtime_changes_leave_the_settings_naming_w
     platform.state = {"settings": {"model": "light"}}
     configure = platform.configure
 
-    async def slow_configure(settings: dict) -> None:
+    async def slow_configure(settings: dict, **asked) -> None:
         await asyncio.sleep(0.1)
-        await configure(settings)
+        await configure(settings, **asked)
 
     async with running_engine(platform, camera_fps=[]) as (engine, _):
         monkeypatch.setattr(platform, "configure", slow_configure)
@@ -2994,9 +2994,9 @@ async def test_a_runtime_switch_cancelled_while_the_model_loads_still_finishes(m
     platform = FakePlatform()
     configure = platform.configure
 
-    async def slow_configure(settings: dict) -> None:
+    async def slow_configure(settings: dict, **asked) -> None:
         await asyncio.sleep(0.2)
-        await configure(settings)
+        await configure(settings, **asked)
 
     async with running_engine(platform, camera_fps=[]) as (engine, _):
         monkeypatch.setattr(platform, "configure", slow_configure)
@@ -3010,7 +3010,7 @@ async def test_a_runtime_switch_cancelled_while_the_model_loads_still_finishes(m
 async def test_a_model_there_is_not_is_refused_and_the_loaded_one_kept() -> None:
     platform = FakePlatform()
     async with running_engine(platform, camera_fps=[]) as (engine, _):
-        with pytest.raises(RuntimeError, match="model must be legacy, light or standard"):
+        with pytest.raises(RuntimeError, match="model must be legacy, light, standard, light-3.3, standard-3.3 or heavy-3.3"):
             await engine.request({"cmd": "settings.update", "patch": {"model": "huge"}})
         assert (engine.settings["model"], platform.model) == ("standard", "standard")
 
@@ -3588,9 +3588,9 @@ async def test_state_persists_across_restart() -> None:
     platform = FakePlatform()
     async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
         monitor_id = next(iter(engine.monitors))
+        await engine.handle({"cmd": "settings.update", "patch": {"theme": "light", "model": "legacy", "inference_runtime": "onnx"}})
         printer_id = await _register_printer(engine)
         await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"name": "Resurrected", "notify": True, "printer_id": printer_id}})
-        await engine.handle({"cmd": "settings.update", "patch": {"theme": "light", "model": "legacy", "inference_runtime": "onnx"}})
         assert (platform.model, platform.inference_runtime) == ("legacy", "onnx")
 
     reborn = Engine(platform)
@@ -3709,11 +3709,13 @@ async def test_a_camera_cropped_wide_is_scored_square_by_square_and_an_uncropped
         uncropped = set(shapes)
         await engine.handle({"cmd": "camera.update", "id": camera_id, "patch": {"crop": {"x": 0, "y": 0, "w": 1, "h": 0.5}}})
         shapes.clear()
-        await asyncio.sleep(0.3)
+        scored: list[int] = []
+        engine.add_sink(lambda event: scored.append(len(shapes)) if event["event"] == "result" else None)
+        await until(lambda: len(scored) > 1)
 
     assert uncropped == {(48, 64)}, "an uncropped camera is watched in its middle square, scored once"
     squares = len(vision.square_starts(64, 24))
-    assert set(shapes) == {(24, 24)} and squares > 1 and len(shapes) % squares == 0, "every square of a wide crop is scored"
+    assert set(shapes) == {(24, 24)} and squares > 1 and not any(count % squares for count in scored), "every square of a wide crop is scored"
 
 
 @pytest.mark.parametrize("grey", [True, False])
@@ -6949,9 +6951,9 @@ async def test_a_runtime_switch_is_given_the_time_the_model_takes_to_load(monkey
     platform = FakePlatform()
     configure = platform.configure
 
-    async def slow_configure(settings: dict) -> None:
+    async def slow_configure(settings: dict, **asked) -> None:
         await asyncio.sleep(0.4)
-        await configure(settings)
+        await configure(settings, **asked)
 
     async with running_engine(platform, camera_fps=[]) as (engine, _):
         monkeypatch.setattr(platform, "configure", slow_configure)

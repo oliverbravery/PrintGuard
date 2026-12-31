@@ -8,7 +8,8 @@ the cap its user set) and spare capacity flows to cameras that can use it.
 Frames are grabbed at dispatch time and identified by sequence, so a frame is
 never inferred twice and results always describe the present. A camera cropped
 wider than a square is scored square by square, which the latency estimate
-takes in like any other cost.
+takes in like any other cost. A configuration a benchmark picked keeps the
+share of the hardware its rates were worked out without.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
+import math
 import time
 from typing import Any, Awaitable, Callable
 
@@ -80,6 +82,7 @@ class Scheduler:
         self._slots = asyncio.Semaphore(platform.workers)
         self._job_finished = asyncio.Event()
         self.infer_ms = 0.0
+        self.capacity_share = 1.0
 
     def reset(self) -> None:
         """Resets concurrency and latency after the inference runtime changes."""
@@ -101,7 +104,7 @@ class Scheduler:
         """Total sustainable inferences per second given observed latency."""
         if self.infer_ms <= 0:
             return 0.0
-        return self._platform.workers * 1000.0 / self.infer_ms
+        return self.capacity_share * self._platform.workers * 1000.0 / self.infer_ms
 
     def stats(self) -> dict[str, Any]:
         """Live scheduler statistics for the state event."""
@@ -128,9 +131,11 @@ class Scheduler:
             for camera in cameras:
                 camera.target_fps = camera.effective_fps
             return
+        # A camera has one inference in flight, so spare workers cannot keep the reserve free for it.
+        alone = math.inf if self.capacity_share == 1.0 else self.capacity_share * 1000.0 / self.infer_ms
         for index, camera in enumerate(sorted(cameras, key=lambda c: c.effective_fps)):
             share = remaining / (len(cameras) - index)
-            camera.target_fps = min(camera.effective_fps, share)
+            camera.target_fps = min(camera.effective_fps, share, alone)
             remaining -= camera.target_fps
 
     def cancel_camera(self, camera: Camera) -> None:
@@ -199,9 +204,12 @@ class Scheduler:
                 camera.next_due = time.monotonic() + STALE_RETRY_S
                 return
             camera.last_seq = frame.seq
+            camera.frame_size = frame.rgb.shape[1], frame.rgb.shape[0]
             started = time.monotonic()
             view = camera.view()
             rgb = await asyncio.to_thread(vision.transform, frame.rgb, **view)
+            if view != camera.view():
+                return
             result, supports = await self._evaluate(camera, rgb, watching)
             if view != camera.view():
                 return

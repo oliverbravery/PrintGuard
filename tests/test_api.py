@@ -27,7 +27,7 @@ OCTOPRINT = {"provider": "octoprint", "config": {"base_url": "http://op", "api_k
 
 
 @asynccontextmanager
-async def api(scopes: tuple[str, ...] = ()):
+async def api(scopes: tuple[str, ...] = (), *, enabled: bool = True):
     """Yields an HTTP client, the engine, a printer, a monitor and minted token secrets."""
     platform = FakePlatform()
     engine = Engine(platform)
@@ -36,7 +36,7 @@ async def api(scopes: tuple[str, ...] = ()):
     camera_id = next(iter(engine.cameras.items))
     await engine.handle({"cmd": "printer.add", "printer": {"name": "P", **OCTOPRINT}})
     printer_id = next(iter(engine.printers.items))
-    await engine.handle({"cmd": "monitor.add", "monitor": {"name": "M", "camera_id": camera_id, "printer_id": printer_id}})
+    await engine.handle({"cmd": "monitor.add", "monitor": {"name": "M", "camera_id": camera_id, "printer_id": printer_id, "enabled": enabled}})
     monitor_id = next(iter(engine.monitors))
     tokens = {}
     for scope in scopes:
@@ -589,11 +589,59 @@ async def test_heat_route_needs_control_and_returns_the_printer() -> None:
 async def test_standard_can_switch_between_votes_and_streaks() -> None:
     async with api(("manage",)) as (client, engine, _platform, mid, _printer, _camera, tokens):
         headers = {"Authorization": f"Bearer {tokens['manage']}"}
+        assert (await client.patch("/settings", json={"model": "standard"}, headers=headers)).status_code == 200
         assert engine.settings["model"] == "standard" and engine.monitors[mid]["standard_vote"]
         for active in (False, True):
             response = await client.patch(f"/monitors/{mid}", json={"standard_vote": active}, headers=headers)
             assert response.json()["standard_vote"] is active
             assert engine.watchdog.uses_vote(engine.monitors[mid]) is active
+
+
+@pytest.mark.parametrize("model", ["legacy", "light", "standard", "light-3.3", "standard-3.3"])
+async def test_every_bundled_detection_model_can_be_chosen_over_rest(model: str) -> None:
+    async with api(("manage",), enabled=False) as (client, engine, _platform, _monitor, _printer, _camera, tokens):
+        answer = await client.patch("/settings", json={"model": model}, headers={"Authorization": f"Bearer {tokens['manage']}"})
+        assert answer.status_code == 200 and answer.json()["model"] == engine.settings["model"] == model
+
+
+async def test_heavy_is_a_model_the_api_knows_and_a_made_up_one_is_not() -> None:
+    async with api(("manage",), enabled=False) as (client, engine, _platform, _monitor, _printer, _camera, tokens):
+        manage = {"Authorization": f"Bearer {tokens['manage']}"}
+        before = engine.settings["model"]
+        assert (await client.patch("/settings", json={"model": "heavy"}, headers=manage)).status_code == 422
+        assert engine.settings["model"] == before
+        assert (await client.patch("/settings", json={"model": "heavy-3.3"}, headers=manage)).status_code != 422
+
+
+async def test_a_benchmarks_inference_config_cannot_be_written_over_rest() -> None:
+    async with api(("manage",)) as (client, engine, _platform, _monitor, _printer, _camera, tokens):
+        before = dict(engine.settings)
+        config = {"provider": "cpu", "threads": 4, "workers": 1, "profile": "fewer"}
+        await client.patch("/settings", json={"inference": config}, headers={"Authorization": f"Bearer {tokens['manage']}"})
+        assert engine.settings == before
+
+
+async def test_a_monitors_sensitivity_is_set_per_model_and_moves_its_effective_threshold() -> None:
+    async with api(("manage",), enabled=False) as (client, _engine, _platform, mid, _printer, _camera, tokens):
+        manage = {"Authorization": f"Bearer {tokens['manage']}"}
+        assert (await client.patch("/settings", json={"model": "standard-3.3"}, headers=manage)).status_code == 200
+        thresholds = []
+        for level in (0, 4):
+            changed = await client.patch(f"/monitors/{mid}", json={"sensitivity_by_model": {"standard-3.3": level}}, headers=manage)
+            assert changed.status_code == 200, changed.text
+            assert changed.json()["sensitivity_by_model"]["standard-3.3"] == level
+            thresholds.append(changed.json()["effective_threshold"])
+        assert thresholds[0] != thresholds[1]
+        assert changed.json()["threshold"] == 0.85, "the older models' threshold is kept"
+
+
+@pytest.mark.parametrize(("levels", "status"), [({"standard-3.3": True}, 422), ({"standard-3.3": "2"}, 422), ({"standard-3.3": 1.5}, 422), ({"standard-3.3": 5}, 400), ({"standard-3.3": -1}, 400), ({"made-up": 2}, 400)])
+async def test_a_sensitivity_that_is_not_one_of_the_stops_is_refused(levels: dict, status: int) -> None:
+    async with api(("manage",)) as (client, engine, _platform, mid, _printer, _camera, tokens):
+        before = dict(engine.monitors[mid])
+        refused = await client.patch(f"/monitors/{mid}", json={"sensitivity_by_model": levels}, headers={"Authorization": f"Bearer {tokens['manage']}"})
+        assert refused.status_code == status, refused.text
+        assert engine.monitors[mid] == before
 
 
 async def test_a_number_sent_as_a_boolean_or_text_is_refused_not_converted() -> None:

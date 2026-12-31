@@ -264,8 +264,54 @@ class Platform(Protocol):
     login in the address of an external video server. The engine scrubs them
     from every message and report."""
 
-    async def configure(self, settings: dict[str, Any]) -> None:
-        """Loads the detection model and runtime the settings name before inference starts."""
+    async def configure(self, settings: dict[str, Any], *, can_swap: Callable[[], bool] | None = None) -> None:
+        """Loads the detection model and runtime the settings name, keeping the working one if that fails.
+
+        Args:
+            settings: The engine's settings. ``inference`` is the configuration
+                a detector runs on, or None for the platform's own choice.
+            can_swap: Asked once the model has loaded, right before it takes over.
+
+        Raises:
+            RuntimeError: If ``can_swap`` refused.
+        """
+        ...
+
+    async def run_stage(self, index: int, rgb: np.ndarray) -> np.ndarray:
+        """Runs one stage of the loaded detector on a whole frame.
+
+        Args:
+            index: 0 for the check every frame gets, 1 for the full one.
+            rgb: The transformed frame.
+
+        Returns:
+            The stage's raw output as a flat vector, for ``detector.Detector``.
+        """
+        ...
+
+    def detection_info(self) -> dict[str, Any]:
+        """Describes the downloadable model under ``heavy`` and the last or running ``benchmark``.
+
+        It is read for every state event, so it answers from memory.
+        """
+        ...
+
+    async def benchmark(self, camera_count: int, include_heavy: bool, cameras: list[dict[str, Any]], progress: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        """Measures the detectors on this hardware, stopping when its task is cancelled.
+
+        Args:
+            camera_count: How many cameras to measure for.
+            include_heavy: Whether to download the optional model first if it is missing.
+            cameras: Each registered camera's frame size, rate and view, in registry order.
+            progress: Called with what has changed as the benchmark goes on.
+
+        Returns:
+            The finished benchmark, which ``detection_info`` holds too.
+        """
+        ...
+
+    def rescan_models(self) -> None:
+        """Looks for models put in the data directory by hand, which blocks while it checks them."""
         ...
 
     def take_notices(self) -> list[Notice]:
@@ -286,7 +332,11 @@ class Platform(Protocol):
         ...
 
     async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
-        """Runs the model on an RGB frame and returns a classify() result."""
+        """Runs the model on an RGB frame and returns a classify() result.
+
+        A detector scores it as the first frame of a print, both stages on the
+        model that was loaded when this was called.
+        """
         ...
 
     async def discover_cameras(self) -> list[dict[str, Any]]:

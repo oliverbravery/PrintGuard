@@ -129,6 +129,7 @@ class MonitorFields(_FiniteNumbers):
     threshold: float | None = None
     consecutive: int | None = None
     standard_vote: bool | None = None
+    sensitivity_by_model: dict[str, int] | None = None
     notify: bool | None = None
     on_defect: Literal["none", "pause", "cancel"] | None = None
     cooldown_s: int | None = None
@@ -165,7 +166,7 @@ class ProviderTest(BaseModel):
 class SettingsPatch(_FiniteNumbers):
     notifiers: dict[str, FiniteObject] | None = None
     mqtt: FiniteObject | None = None
-    model: Literal["legacy", "light", "standard"] | None = None
+    model: Literal["legacy", "light", "standard", "light-3.3", "standard-3.3", "heavy-3.3"] | None = None
     inference_runtime: Literal["auto", "litert", "onnx"] | None = None
     preheat: list[FiniteObject] | None = None
     fault_grace_s: float | None = None
@@ -271,8 +272,10 @@ class MonitorOut(_ReadModel):
     enabled: bool | None = None
     override: bool | None = None
     threshold: float | None = None
+    effective_threshold: float | None = None
     consecutive: int | None = None
     standard_vote: bool | None = None
+    sensitivity_by_model: dict[str, int] | None = None
     notify: bool | None = None
     on_defect: Literal["none", "pause", "cancel"] | None = None
     cooldown_s: int | None = None

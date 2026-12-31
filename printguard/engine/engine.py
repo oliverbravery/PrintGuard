@@ -19,17 +19,18 @@ import traceback
 import uuid
 from collections import Counter, defaultdict, deque
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, Coroutine
 
 import numpy as np
 
-from . import credentials, feedback, gcode, logs, oauth, plugins, reports, updates, urls, verification, vision
+from . import benchmark, credentials, detector, feedback, gcode, logs, oauth, plugins, reports, updates, urls, verification, vision
 from .adapters import Adapter
 from .bed_photos import BedPhotos
 from .cameras import declared_camera_id, same_stream, sanitise_camera, sanitise_source, stored_camera, tidy_stream_url
-from .history import MonitorHistory
+from .history import WATCH_GAP_S, MonitorHistory
 from .integrations import INTEGRATIONS, DeviceAction, DeviceStatus, integrations_meta
-from .monitors import ALERT_RULE, MONITOR_DEFAULTS, monitor_on, monitor_watching, persisted_monitor, sanitise_monitor, sanitise_verification, settle_override, stored_monitor
+from .monitors import ALERT_RULE, ENDED_STATUSES, MONITOR_DEFAULTS, alert_threshold, monitor_on, monitor_watching, persisted_monitor, sanitise_monitor, sanitise_verification, settle_override, stored_monitor
 from .notifiers import NOTIFIERS, notifiers_meta
 from .platform import CAMERA_OPEN_WAIT_S, PLUGIN_HEADER, Frame, FrameSource, Platform, as_chunks, plain_failure
 from .printers import PREHEAT_DEFAULTS, connection_settings, sanitise_printer, sanitise_targets
@@ -64,6 +65,7 @@ READ_BACK_S = 5.0
 CAMERA_SETTLE_S = 10.0
 CAMERAS_OPENED_IN_TURN = 4
 RUNTIME_LOAD_ALLOWANCE_S = 60.0
+MODEL_CHECK_ALLOWANCE_S = 120.0
 RECENT_EVENTS_MAX = 100
 TEST_PICTURE_SHAPE = (180, 320, 3)
 NUMBERED_LABEL = re.compile(r" \(\d+\)$")
@@ -77,7 +79,19 @@ UPDATE_INSTALL_GRACE_S = 3600.0
 """How long a downloaded update waits for the user to restart into it before installing by itself."""
 RUNTIME_DRAIN_TIMEOUT_S = 10.0
 INFERENCE_SETTINGS = ("model", "inference_runtime")
-"""The settings the platform loads detection with, so changing one reloads it."""
+"""The settings a user can change that the platform loads detection with, so changing one reloads it."""
+FRESH_MODEL = "standard-3.3"
+HEAVY_MODEL = "heavy-3.3"
+"""The one model that is downloaded, so its file can be missing."""
+BENCHMARK_CAMERAS_MAX = 64
+DETECTOR_MODELS = {
+    model: {
+        "recommended": spec["recommended"],
+        "profiles": {name: {key: profile[key] for key in ("extra_pct", "rates")} for name, profile in spec["profiles"].items()},
+    }
+    for model, spec in detector.MODELS.items()
+}
+"""What the dashboard shows about each detector."""
 PLUGIN_RATE_LIMIT = 60
 PLUGIN_RATE_WINDOW_S = 60.0
 PLUGIN_TIMEOUT_S = 10.0
@@ -101,6 +115,8 @@ FINISHING_COMMANDS = frozenset(
         "monitor.remove",
         "print.remove",
         "settings.update",
+        "benchmark.apply",
+        "models.rescan",
         "plugin.install",
         "plugin.remove",
         "plugin.update",
@@ -119,6 +135,8 @@ UNSAVED_COMMANDS = frozenset(
         "update.install",
         "report.send",
         "report.bundle",
+        "benchmark.start",
+        "benchmark.cancel",
         "plugin.code",
         "plugin.catalogue",
         "plugin.page",
@@ -144,6 +162,8 @@ SETTINGS_DEFAULTS: dict[str, Any] = {
     "layout": {},
     "model": "standard",
     "inference_runtime": "auto",
+    "inference": None,
+    "detection_priority": "balanced",
     "catalogue_url": plugins.CATALOGUE_URL,
     "fault_grace_s": GRACE_DEFAULT_S,
     "preheat": PREHEAT_DEFAULTS,
@@ -167,6 +187,19 @@ def _address(source: dict[str, Any]) -> Any:
     return source.get("device_id") or source.get("path") or (same_stream(source["url"]) if source.get("url") else None)
 
 
+@dataclass(eq=False)
+class _Detection:
+    """The detector following one camera, with the history it has built up.
+
+    Attributes:
+        detector: It, which only one frame is given to at a time.
+        watches: The prints its frames have been scored for.
+    """
+
+    detector: detector.Detector
+    watches: set[Watch] = field(default_factory=set)
+
+
 class Engine:
     """Wires the shared components together and serves the protocol."""
 
@@ -182,6 +215,8 @@ class Engine:
         self.feedback_token: str | None = None
         self._sends: dict[str, asyncio.Task[None]] = {}
         self._send_requests: dict[str, list[Any]] = {}
+        self._detections: dict[str, _Detection] = {}
+        self._benchmark: asyncio.Task[None] | None = None
         self._results: dict[str, dict[str, float]] = {}
         self._result_emitted_at: dict[str, float] = {}
         self.tokens = TokenRegistry()
@@ -257,6 +292,10 @@ class Engine:
             "notify.test": self._cmd_notify_test,
             "notify.send": self._cmd_notify_send,
             "settings.update": self._cmd_settings_update,
+            "benchmark.start": self._cmd_benchmark_start,
+            "benchmark.cancel": self._cmd_benchmark_cancel,
+            "benchmark.apply": self._cmd_benchmark_apply,
+            "models.rescan": self._cmd_models_rescan,
             "token.create": self._cmd_token_create,
             "token.remove": self._cmd_token_remove,
             "update.check": self._cmd_update_check,
@@ -293,6 +332,8 @@ class Engine:
         from, and any other would refuse every edit after it. A hub with no
         saved state installs its updates automatically, while one saved before
         that setting existed keeps installing them by hand until it is turned on.
+        In the same way it starts on the newest model, while one saved before
+        there was a choice keeps the model it had.
         A hub with no saved state has also seen its own version's highlights, so
         only a hub that was updated is shown what's new.
         """
@@ -301,6 +342,7 @@ class Engine:
             **SETTINGS_DEFAULTS,
             "auto_update": not persisted,
             "whats_new_seen": "" if persisted else self.platform.version,
+            **({} if persisted else {"model": FRESH_MODEL}),
         }
         self.settings.update({k: v for k, v in persisted.get("settings", {}).items() if k in SETTINGS_DEFAULTS})
         unusable = []
@@ -310,13 +352,16 @@ class Engine:
             except (TypeError, ValueError) as exc:
                 self.settings[key] = SETTINGS_DEFAULTS[key]
                 unusable.append(f"The saved {key} setting could not be used, so it was reset: {logs.describe(exc)}")
+        if not self._runs_as_measured(self.settings["model"], self.settings["inference"]):
+            self.settings["inference"] = None
+            unusable.append("The saved benchmark result could not be used, so detection runs with its default setup")
         for warning in unusable:
             self._warn_at_start(warning)
         self.settings["notifiers"] = {
             provider: self._restored_config(NOTIFIERS[provider], config, NOTIFIERS[provider].label) if provider in NOTIFIERS else config
             for provider, config in self.settings["notifiers"].items()
         }
-        await self.platform.configure(self.settings)
+        await self._load_detection()
         for notice in self.platform.take_notices():
             self._warn_at_start(notice.message)
         self.scheduler.reset()
@@ -381,6 +426,27 @@ class Engine:
             len(self.monitors),
             len(self.prints.items),
         )
+
+    @staticmethod
+    def _runs_as_measured(model: str, config: dict[str, Any] | None) -> bool:
+        """Whether a benchmarked configuration, if there is one, is for this model."""
+        return config is None or (model in detector.MODELS and config["profile"] in detector.MODELS[model]["profiles"])
+
+    async def _load_detection(self) -> None:
+        """Loads the saved model, or the default one when Heavy's download has gone, so the hub still starts watching."""
+        try:
+            await self.platform.configure(self.settings)
+        except Exception as exc:
+            if self.settings["model"] != HEAVY_MODEL:
+                raise
+            self.settings.update(model=FRESH_MODEL, inference=None)
+            self._warn_at_start(f"Heavy could not be loaded, so detection is using Standard: {logs.describe(exc)}")
+            await self.platform.configure(self.settings)
+        self._share_capacity()
+
+    def _share_capacity(self) -> None:
+        """Has the scheduler keep back what a benchmark did when it worked out the rates of the setup in use."""
+        self.scheduler.capacity_share = benchmark.RESERVE if self.settings["inference"] else 1.0
 
     def _warn_at_start(self, message: str) -> None:
         """Warns of something start found, and keeps it for a dashboard that connects after it.
@@ -567,6 +633,7 @@ class Engine:
             "monitors": [
                 {
                     **monitor,
+                    "effective_threshold": self.alert_threshold(monitor),
                     "detecting": monitor_watching(monitor, self.printers),
                     "watching": self._watching(monitor),
                     "result": self._results.get(monitor["id"]),
@@ -577,6 +644,7 @@ class Engine:
             "secrets_set": credentials.settings_secrets_set(self.settings),
             "tokens": [t.public() for t in self.tokens.values()],
             "stats": self.scheduler.stats(),
+            "detection": {**self.platform.detection_info(), "models": DETECTOR_MODELS},
             "integrations": integrations_meta(),
             "notifiers": notifiers_meta(),
             "plugins": [{**p.public(), "enabled": p.enabled and plugins_running} for p in self.plugins.values()],
@@ -753,8 +821,10 @@ class Engine:
             return REQUEST_TIMEOUT_S + CAMERA_OPEN_WAIT_S
         if command == "printer.cameras.refresh":
             return REQUEST_TIMEOUT_S + CAMERA_OPEN_WAIT_S * CAMERAS_OPENED_IN_TURN
+        if command == "models.rescan":
+            return REQUEST_TIMEOUT_S + MODEL_CHECK_ALLOWANCE_S
         patch = message.get("patch")
-        if command == "settings.update" and isinstance(patch, dict) and any(key in patch for key in INFERENCE_SETTINGS):
+        if command == "benchmark.apply" or (command == "settings.update" and isinstance(patch, dict) and any(key in patch for key in INFERENCE_SETTINGS)):
             return REQUEST_TIMEOUT_S + RUNTIME_DRAIN_TIMEOUT_S + RUNTIME_LOAD_ALLOWANCE_S
         return REQUEST_TIMEOUT_S
 
@@ -788,6 +858,7 @@ class Engine:
         frame = await camera.frame_source.grab()
         if frame is None or frame.seq == after:
             return None
+        camera.frame_size = frame.rgb.shape[1], frame.rgb.shape[0]
         rgb = await asyncio.to_thread(vision.transform, frame.rgb, **camera.view())
         return Frame(rgb=rgb, seq=frame.seq, ts=frame.ts)
 
@@ -798,11 +869,14 @@ class Engine:
         uses - the stateless equivalent of a camera's latest per-frame result, for a
         frame the caller already holds rather than one PrintGuard pulls itself.
         The whole image is watched, as a cropped camera's frame is, so a wide one
-        is scored square by square.
+        is scored square by square, or whole by a detector, which gives it no
+        history and adds nothing to a camera's.
         """
         rgb = await self.platform.decode_jpeg(data)
         if rgb is None:
             raise RuntimeError("could not decode image")
+        if self.settings["model"] in detector.MODELS:
+            return await self.platform.infer(rgb)
         return await infer_squares(self.platform, vision.squares(rgb))
 
     def save(self) -> None:
@@ -825,6 +899,7 @@ class Engine:
     def sync_cameras(self) -> None:
         """Recomputes which cameras are inferred on and which keep capturing."""
         self.cameras.sync_in_use(self.monitors, self.printers, self.watchdog.awaited_cameras() | self.bed_photos.waking.keys())
+        self._yield_to_monitoring()
 
     def settle_overrides(self) -> bool:
         """Hands every monitor started or stopped by hand back to Auto-detect once its print has moved on, returning whether any did."""
@@ -872,6 +947,7 @@ class Engine:
 
     async def _detach(self, camera: Camera) -> None:
         """Closes a camera's frame source, cancelling its inference in flight, and releases what the platform holds for it."""
+        self._detections.pop(camera.id, None)
         source = camera.frame_source
         if source is not None:
             self.scheduler.cancel_camera(camera)
@@ -1051,6 +1127,45 @@ class Engine:
     def _camera_watches(self, camera: Camera) -> dict[str, Watch]:
         return {mid: self.watchdog.watch_of(monitor) for mid in self.monitors if (monitor := self._watching_through(mid, camera))}
 
+    def alert_threshold(self, monitor: dict[str, Any]) -> float:
+        """The defect score a monitor alerts at with the model in use."""
+        return alert_threshold(monitor, self.settings["model"], self._profile)
+
+    @property
+    def _profile(self) -> str:
+        """The profile the detector in use runs with."""
+        return (self.settings["inference"] or {}).get("profile", "normal")
+
+    def _alert_rule(self, monitor: dict[str, Any]) -> dict[str, Any]:
+        """A monitor's ``ALERT_RULE`` as it applies with the model in use, where one score from a detector is enough."""
+        rule = {**{key: monitor[key] for key in ALERT_RULE}, "threshold": self.alert_threshold(monitor)}
+        return {**rule, "consecutive": 1} if self.settings["model"] in detector.MODELS else rule
+
+    async def _detect(self, camera: Camera, rgb: np.ndarray, watching: dict[str, Watch]) -> dict[str, Any]:
+        """Scores a camera's whole frame with a detector, which compares it with the frames before.
+
+        It starts over for a print it has not seen, a changed view, a
+        re-attached camera or a gap too long for the frames either side to be
+        compared. One whose frame could not be finished starts over too, since
+        its stages would no longer agree on what came before.
+
+        Returns:
+            The detector's result.
+        """
+        now = time.monotonic()
+        gap = max(WATCH_GAP_S, 3 / max(0.1, camera.target_fps or camera.effective_fps))
+        state = self._detections.get(camera.id)
+        if state is None or not state.watches.issuperset(watching.values()) or now - camera.last_done > gap:
+            state = self._detections[camera.id] = _Detection(detector.Detector(self.settings["model"], self._profile))
+        state.watches = set(watching.values())
+        try:
+            needed = state.detector.check(await self.platform.run_stage(0, rgb))
+            return state.detector.finish(await self.platform.run_stage(1, rgb) if needed else None)
+        except BaseException:
+            if self._detections.get(camera.id) is state:
+                del self._detections[camera.id]
+            raise
+
     async def _infer_camera(self, camera: Camera, rgb: np.ndarray, watching: dict[str, Watch]) -> tuple[dict[str, Any], Supports]:
         """Scores a camera's frame, checking the whole view when Standard is about to alert on it.
 
@@ -1065,6 +1180,8 @@ class Engine:
         def supporting(threshold: float) -> Supports:
             return {mid: (watch, threshold) for mid, watch in watching.items()}
 
+        if self.settings["model"] in detector.MODELS:
+            return await self._detect(camera, rgb, watching), supporting(1.0)
         frames = vision.squares(rgb) if camera.crop else [rgb]
         if self.settings["model"] != "standard":
             return await infer_squares(self.platform, frames), supporting(1.0)
@@ -1091,9 +1208,10 @@ class Engine:
             if monitor is None:
                 continue
             ts = time.time()
+            threshold = self.alert_threshold(monitor)
             point = {"score": round(score, 4), "ts": ts}
             self._results[monitor_id] = point
-            self.history.setdefault(monitor_id, MonitorHistory()).record(ts, score, monitor["threshold"])
+            self.history.setdefault(monitor_id, MonitorHistory()).record(ts, score, threshold)
             emitted_at = time.monotonic()
             if emitted_at - self._result_emitted_at.get(monitor_id, 0.0) >= RESULT_EVENT_INTERVAL_S:
                 self._result_emitted_at[monitor_id] = emitted_at
@@ -1103,23 +1221,23 @@ class Engine:
                         "monitor_id": monitor_id,
                         "camera_id": camera.id,
                         **point,
-                        "prediction": "failure" if score >= monitor["threshold"] else "success",
+                        "prediction": "failure" if score >= threshold else "success",
                         "ms": self.scheduler.stats()["infer_ms"],
                     }
                 )
-            streak, fired = await self.watchdog.on_score(monitor, frame, score, ts, supported >= monitor["threshold"])
+            streak, fired = await self.watchdog.on_score(monitor, frame, score, ts, supported >= threshold)
             monitor = self._watching_through(monitor_id, camera)
             if monitor is not None and self.settings["feedback"] == "ask":
                 printer = self.printers.get(monitor["printer_id"])
                 scoring = Scoring(
-                    model=self.settings["model"],
+                    model=self.settings["model"] + (f"-{self._profile}" if self._profile != "normal" else ""),
                     standard_vote=self.watchdog.uses_vote(monitor),
                     runtime=self.platform.inference_runtime,
-                    tiled=bool(camera.crop),
+                    tiled=bool(camera.crop) and self.settings["model"] not in detector.MODELS,
                     streak=streak,
                     status=printer.device_state["status"] if printer and printer.device_state else None,
                     progress=printer.device_state["progress"] if printer and printer.online else None,
-                    **{key: monitor[key] for key in ALERT_RULE},
+                    **self._alert_rule(monitor),
                 )
                 try:
                     changed = await self.reviews.sample(monitor, frame, score, ts, scoring, fired, recording=self.settings["recording_days"] > 0, answered=printer is None or printer.reported_status is not None)
@@ -1246,7 +1364,7 @@ class Engine:
                     taken = await self._send_frame(frame_key(review.id, frame["id"]), details, [], None)
                 else:
                     frame_details = {
-                        **{key: monitor[key] for key in ALERT_RULE},
+                        **self._alert_rule(monitor),
                         **{key: frame.get(key) for key in SCORED_KEYS if frame.get(key) is not None},
                         "outcome": review.outcome,
                         "label": label,
@@ -1450,6 +1568,7 @@ class Engine:
         if "name" in message.get("patch", {}):
             camera.name = settings["name"]
         if any(settings[key] != value for key, value in camera.view().items()):
+            self._detections.pop(camera.id, None)
             for monitor in self.monitors.values():
                 if monitor["camera_id"] == camera.id:
                     self.watchdog.drop_streak(monitor["id"])
@@ -1480,6 +1599,7 @@ class Engine:
         hold its worker for good.
         """
         camera = self.cameras.remove(camera_id)
+        self._detections.pop(camera_id, None)
         await self._cancel_attach(camera_id)
         if camera:
             self.scheduler.cancel_camera(camera)
@@ -1950,6 +2070,7 @@ class Engine:
         if printer.id in self._starting:
             raise RuntimeError(f"{printer.name} is already being sent a file, so {record.name} was not sent")
         self._starting.add(printer.id)
+        self._yield_to_monitoring()
         connection = printer.connection
         try:
             try:
@@ -2018,7 +2139,7 @@ class Engine:
         rule_changed = vote != self.watchdog.uses_vote(existing) or (not vote and updated["consecutive"] != existing["consecutive"])
         if not monitor_watching(updated, self.printers):
             self.watchdog.stand_down(updated["id"])
-        elif rule_changed or updated["threshold"] != existing["threshold"]:
+        elif rule_changed or self.alert_threshold(updated) != self.alert_threshold(existing):
             self.watchdog.drop_streak(updated["id"])
         if not monitor_on(updated):
             updated["alert"] = None
@@ -2207,7 +2328,10 @@ class Engine:
             self._reply({"event": "notify_test", "provider": adapter.id, "ok": False, "error": self._scrubbed(logs.describe(exc), typed), "req_id": message.get("req_id")})
 
     async def _cmd_settings_update(self, message: dict[str, Any]) -> None:
-        """Applies a settings patch, switching the inference runtime first if it changes.
+        """Applies a settings patch, switching the detection model or runtime first if it changes.
+
+        A model picked here runs with its default setup, since only
+        ``benchmark.apply`` can say what suits this hardware.
 
         Only the keys the patch names are written once the switch is done, so
         a change another client made while it ran is kept. A notifier secret
@@ -2226,6 +2350,8 @@ class Engine:
         unknown = sorted(set(patch) - set(SETTINGS_DEFAULTS))
         if unknown:
             raise ValueError(f"there is no {unknown[0]} setting")
+        if "inference" in patch:
+            raise ValueError("inference is set by applying a benchmark")
         for key in ("notifiers", "mqtt"):
             if key in patch:
                 patch[key] = CHECKS[key](patch[key])
@@ -2275,26 +2401,47 @@ class Engine:
         ``settings.update`` is a finishing command so that holds when its
         issuer goes away.
 
+        Nothing is switched under a print. The new model can take a while to
+        load, so that is asked again right before it takes over. What was
+        scored by the old model is forgotten, since the new one's scores do
+        not compare with it, and so is the setup measured for it.
+
         Args:
             chosen: The inference settings to change.
 
         Raises:
-            RuntimeError: If an inference did not finish, so nothing was switched.
+            RuntimeError: If a monitored print is under way or about to be, a
+                benchmark is running, Heavy is not installed or an inference
+                did not finish, so nothing was switched.
         """
         draining = True
+
+        def can_swap() -> bool:
+            return self._monitored_print() is None
 
         async def configure() -> None:
             nonlocal draining
             draining = False
-            await self.platform.configure({**self.settings, **chosen})
+            await self.platform.configure({**self.settings, **chosen}, can_swap=can_swap)
             if chosen.get("model", self.settings["model"]) != self.settings["model"]:
+                self._results.clear()
                 for mid in self.monitors:
                     self.watchdog.drop_streak(mid)
+            self._detections.clear()
             self.settings = {**self.settings, **chosen}
+            self._share_capacity()
 
         async with self._switching:
             if all(self.settings[key] == value for key, value in chosen.items()):
                 return
+            if "model" in chosen and chosen["model"] != self.settings["model"]:
+                chosen = {"inference": None, **chosen}
+            if printer := self._monitored_print():
+                raise RuntimeError(f"{printer.name} may be on a print that is being monitored, so the model and runtime were not switched. Wait for it to end or stop its monitor")
+            if self._benchmarking:
+                raise RuntimeError("A benchmark is running, so the model and runtime were not switched")
+            if chosen.get("model") == HEAVY_MODEL and not self.platform.detection_info()["heavy"]["installed"]:
+                raise RuntimeError("Heavy is not installed, so the model was not switched. Download it with the benchmark first")
             switch = asyncio.ensure_future(self.scheduler.reconfigure(configure))
             try:
                 await asyncio.wait({switch}, timeout=RUNTIME_DRAIN_TIMEOUT_S)
@@ -2306,6 +2453,114 @@ class Engine:
             if switch.cancelled():
                 raise RuntimeError("an inference did not finish, so the model and runtime were not switched")
             switch.result()
+
+    def _monitored_print(self) -> Printer | None:
+        """A printer that is on a print, or may be, while a monitor linked to it is switched on.
+
+        A printer that has never answered counts, since it could be printing.
+        """
+        for monitor in self.monitors.values():
+            printer = self.printers.get(monitor["printer_id"])
+            if printer and monitor_on(monitor) and (printer.id in self._starting or printer.starting or printer.reported_status not in ENDED_STATUSES):
+                return printer
+        return None
+
+    @property
+    def _benchmarking(self) -> bool:
+        return self._benchmark is not None and not self._benchmark.done()
+
+    def _monitoring_wanted(self) -> bool:
+        """Whether a monitor needs the hardware now, or will once a print that is starting shows up."""
+        return bool(self._starting) or self._monitored_print() is not None or any(map(self._holds_a_print, self.monitors.values()))
+
+    def _yield_to_monitoring(self) -> None:
+        """Stops a benchmark as soon as a monitor needs the hardware."""
+        if self._benchmarking and not self._benchmark.cancelling() and self._monitoring_wanted():
+            self._benchmark.cancel()
+            self.emit({"event": "warning", "message": "The benchmark stopped because a monitor needs to watch a print", "recovered": False})
+
+    async def _cmd_benchmark_start(self, message: dict[str, Any]) -> None:
+        """Starts measuring the detectors in the background, while no monitor needs the hardware.
+
+        Its progress is in ``detection.benchmark`` of the state event.
+
+        Raises:
+            ValueError: If the camera count or the Heavy choice is not one.
+            RuntimeError: If one is running already, the model is being
+                switched or a monitor is watching or about to.
+        """
+        camera_count, include_heavy = message.get("camera_count"), message.get("include_heavy", False)
+        if type(camera_count) is not int or not 1 <= camera_count <= BENCHMARK_CAMERAS_MAX:
+            raise ValueError(f"camera_count is a whole number from 1 to {BENCHMARK_CAMERAS_MAX}")
+        if not isinstance(include_heavy, bool):
+            raise ValueError("include_heavy is true or false")
+        if self._benchmarking:
+            raise RuntimeError("A benchmark is already running")
+        if self._switching.locked():
+            raise RuntimeError("The detection model is being switched, so the benchmark was not started")
+        if self._monitoring_wanted():
+            raise RuntimeError("A monitor is watching or a print is starting, so the benchmark was not started. Stop your monitors or wait for the print to end")
+        self._benchmark = self._hold("the benchmark", self._run_benchmark(camera_count, include_heavy))
+        await asyncio.sleep(0)
+
+    async def _run_benchmark(self, camera_count: int, include_heavy: bool) -> None:
+        """Runs a benchmark, telling every dashboard when it moves on. The state refresh carries its progress in between."""
+        status = None
+
+        def progress(update: dict[str, Any]) -> None:
+            nonlocal status
+            if update.get("status", status) != status:
+                status = update["status"]
+                self._broadcast(self.state_event())
+
+        await self.platform.benchmark(camera_count, include_heavy, self._camera_workloads(), progress)
+
+    def _camera_workloads(self) -> list[dict[str, Any]]:
+        return [camera.workload() for camera in self.cameras.values()]
+
+    def _benchmark_run(self, run_id: Any) -> dict[str, Any]:
+        """The benchmark a command names.
+
+        Raises:
+            LookupError: If a later one has replaced it, or there has been none.
+        """
+        result = self.platform.detection_info()["benchmark"]
+        if not run_id or result.get("run_id") != run_id:
+            raise LookupError(f"no benchmark {run_id}")
+        return result
+
+    async def _cmd_benchmark_cancel(self, message: dict[str, Any]) -> None:
+        self._benchmark_run(message.get("run_id"))
+        if not self._benchmarking:
+            raise RuntimeError("That benchmark has already ended")
+        self._benchmark.cancel()
+        await asyncio.wait({self._benchmark})
+
+    async def _cmd_benchmark_apply(self, message: dict[str, Any]) -> None:
+        """Switches to a setup a benchmark measured, and keeps the priority it was picked for.
+
+        Raises:
+            LookupError: If the benchmark or the candidate is not there.
+            ValueError: If the priority is not one, or the benchmark did not
+                finish or no longer describes the cameras.
+            RuntimeError: If the setup could not be switched to.
+        """
+        priority = CHECKS["detection_priority"](message.get("priority"))
+        result = self._benchmark_run(message.get("run_id"))
+        if not benchmark.valid_for(result, self._camera_workloads()):
+            raise ValueError("The cameras have changed or the benchmark did not finish, so run it again")
+        candidate = next((item for item in result["candidates"] if item["id"] == message.get("candidate_id")), None)
+        if candidate is None:
+            raise LookupError(f"no benchmark candidate {message.get('candidate_id')}")
+        config = CHECKS["inference"](candidate["config"])
+        if not self._runs_as_measured(candidate["model"], config):
+            raise ValueError("That setup is for another version of PrintGuard, so run the benchmark again")
+        await self._switch_inference({"model": candidate["model"], "inference": config})
+        self.settings = {**self.settings, "detection_priority": priority}
+
+    async def _cmd_models_rescan(self, message: dict[str, Any]) -> None:
+        """Looks for a model put in the data directory by hand."""
+        await asyncio.to_thread(self.platform.rescan_models)
 
     async def _cmd_token_create(self, message: dict[str, Any]) -> None:
         name = str(message.get("name") or "token").strip() or "token"

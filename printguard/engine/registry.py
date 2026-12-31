@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 START_CONFIRM_S = 120.0
+DEFAULT_FRAME_SIZE = (848, 480)
 PrintRun = tuple[tuple[str, dict[str, Any]], int]
 
 
@@ -77,6 +78,8 @@ class Camera:
             into the container. Such cameras are managed by the deployment and
             cannot be removed on their own. One whose device is missing at boot
             stops being declared until the device is back, so it can be removed.
+        frame_size: Width and height of its last frame before its view is
+            applied, or None while it has given none.
         max_fps: Native frame rate measured when the camera was registered.
         detect_fps: Most inferences a second the user wants spent on this
             camera, to hold down the load on a shared host.
@@ -109,6 +112,7 @@ class Camera:
     next_due: float = 0.0
     last_done: float = 0.0
     last_result: dict[str, Any] | None = None
+    frame_size: tuple[int, int] | None = None
     reason: str | None = None
     frame_source: FrameSource | None = field(default=None, repr=False)
 
@@ -177,6 +181,11 @@ class Camera:
             "detect_fps": self.detect_fps,
             **self.view(),
         }
+
+    def workload(self) -> dict[str, Any]:
+        """Describes what a benchmark needs to stand in for this camera, a common size until it has given a frame."""
+        width, height = self.frame_size or DEFAULT_FRAME_SIZE
+        return {"width": width, "height": height, "effective_fps": round(self.effective_fps, 1), **self.view()}
 
     def view(self) -> dict[str, Any]:
         """Returns the settings that determine which pixels reach the detector."""
@@ -252,6 +261,11 @@ class Printer:
         self.layer_index = None
         self._expected_job = None
         self._pending_until = None
+
+    @property
+    def starting(self) -> bool:
+        """Whether a library start has not shown up in what the printer reports yet."""
+        return self._pending_until is not None
 
     @property
     def active_print(self) -> PrintFile | None:

@@ -1,0 +1,599 @@
+"""The two-stage detectors in the engine: sensitivity, confirmed printer
+actions, switching around prints and the benchmark commands."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Any
+from unittest.mock import AsyncMock
+
+import numpy as np
+import pytest
+from fakes import FakePlatform, FakeSource
+from test_engine import NTFY, _finished_review, _inbox, _linked_monitor, _of, _of_kind, _pushes, running_engine, until
+from test_second_opinion import CLOUD, installed
+
+from printguard.engine import benchmark, detector, watchdog
+from printguard.engine.engine import Engine
+from printguard.engine.platform import Frame
+
+MODELS = list(detector.MODELS)
+CPU = {"provider": "cpu", "threads": 2, "workers": 1, "profile": "normal"}
+CANDIDATES = [
+    {"id": "light", "model": "light-3.3", "profile": "normal", "config": CPU, "rates": [5.0], "longest_ms": 90.0, "full_ms": 80.0, "extra_pct": 5.0},
+    {"id": "fewer", "model": "heavy-3.3", "profile": "fewer", "config": {**CPU, "profile": "fewer"}, "rates": [1.0], "longest_ms": 900.0, "full_ms": 800.0, "extra_pct": 5.0},
+]
+
+
+def on_model(model: str = "standard-3.3", infer_s: float = 0.01, **state: Any) -> FakePlatform:
+    """A platform whose hub was saved with this model."""
+    platform = FakePlatform(infer_s=infer_s)
+    platform.heavy_installed = True
+    platform.state = {"settings": {"model": model}, **state}
+    return platform
+
+
+@pytest.fixture
+def quick(monkeypatch) -> None:
+    """Shrinks the confirmation gap and window, and the time between printer reads."""
+    monkeypatch.setattr(watchdog, "CONFIRM_GAP_S", 0.1)
+    monkeypatch.setattr(watchdog, "CONFIRM_WINDOW_S", 0.6)
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+
+
+@pytest.fixture
+def no_frames(monkeypatch) -> None:
+    """Leaves the monitor only the scores a test gives it."""
+    monkeypatch.setattr(FakeSource, "grab", AsyncMock(return_value=None))
+
+
+def actions(platform: FakePlatform) -> list[tuple[str, str]]:
+    """The pauses and cancellations sent to the printer."""
+    return [call for call in platform.http_calls if call == ("POST", "http://op/api/job")]
+
+
+async def pausing(engine: Engine, platform: FakePlatform, **patch: Any) -> str:
+    """Has the engine's monitor pause a printing printer and push its alerts."""
+    await engine.request({"cmd": "settings.update", "patch": NTFY})
+    mid, _ = await _linked_monitor(engine, platform, "Printing")
+    await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"on_defect": "pause", "notify": True, **patch}})
+    return mid
+
+
+async def score(engine: Engine, mid: str, risk: float, captured: float) -> bool:
+    """Gives a monitor one score, returning whether it set off an alert."""
+    frame = Frame(rgb=np.full((48, 64, 3), captured % 255, np.uint8), seq=captured, ts=captured)
+    _, fired = await engine.watchdog.on_score(engine.monitors[mid], frame, risk, time.time(), confirmed=True)
+    return fired
+
+
+async def test_a_new_hub_starts_on_the_new_standard_and_a_saved_one_keeps_its_model() -> None:
+    fresh, before_models, saved = FakePlatform(), FakePlatform(), FakePlatform()
+    fresh.state, before_models.state, saved.state = {}, {"settings": {"theme": "dark"}}, {"settings": {"model": "light"}}
+    for platform, model in ((fresh, "standard-3.3"), (before_models, "standard"), (saved, "light")):
+        async with running_engine(platform, []) as (engine, _):
+            assert engine.settings["model"] == platform.model == model
+            assert engine.settings["inference"] is None and engine.settings["detection_priority"] == "balanced"
+
+
+async def test_a_fresh_hub_detects_a_defect_and_alerts_on_one_frame() -> None:
+    platform = FakePlatform(infer_s=0.01)
+    platform.state = {}
+    async with running_engine(platform, [30.0]) as (engine, events):
+        await asyncio.sleep(0.2)
+        assert set(platform.stages) == {0}, "a clear frame is only screened"
+        assert not _of(events, "alert")
+        platform.failing = True
+        await until(lambda: _of(events, "alert"))
+        assert not _of(events, "error")
+    [alert] = _of(events, "alert")
+    assert alert["action"] == "none" and 1 in platform.stages
+    assert _of(events, "result")[-1]["prediction"] == "failure"
+
+
+@pytest.mark.parametrize("model", MODELS)
+async def test_a_detector_is_given_the_whole_crop_once(model: str) -> None:
+    platform = on_model(model)
+    shapes = []
+    run_stage = platform.run_stage
+
+    async def seen(index: int, rgb: np.ndarray) -> np.ndarray:
+        shapes.append(rgb.shape[:2])
+        return await run_stage(index, rgb)
+
+    platform.run_stage = seen
+    async with running_engine(platform, []) as (engine, _):
+        await engine.request({"cmd": "camera.add", "source": {"kind": "fake", "fps": 30.0}})
+        camera = engine.cameras.values()[0]
+        await engine.request({"cmd": "camera.update", "id": camera.id, "patch": {"crop": {"x": 0, "y": 0, "w": 1, "h": 0.5}}})
+        await engine.request({"cmd": "monitor.add", "monitor": {"camera_id": camera.id}})
+        await until(lambda: len(shapes) > 3)
+    assert set(shapes) == {(24, 64)}
+
+
+async def test_sensitivity_is_kept_for_each_model_and_the_old_settings_are_left_alone() -> None:
+    platform = on_model("light-3.3", monitors=[{"id": "m", "threshold": 0.6, "consecutive": 4, "standard_vote": False}])
+    async with running_engine(platform, []) as (engine, _):
+        def shown() -> dict:
+            return engine.state_event()["monitors"][0]
+
+        assert shown()["effective_threshold"] == 0.5 and shown()["sensitivity_by_model"] == {}
+        await engine.request({"cmd": "monitor.update", "id": "m", "patch": {"sensitivity_by_model": {"light-3.3": 4}}})
+        await engine.request({"cmd": "monitor.update", "id": "m", "patch": {"sensitivity_by_model": {"standard-3.3": 0}}})
+        assert shown()["sensitivity_by_model"] == {"light-3.3": 4, "standard-3.3": 0}
+        assert shown()["effective_threshold"] == detector.threshold("light-3.3", "normal", 4)
+        await engine.request({"cmd": "settings.update", "patch": {"model": "standard-3.3"}})
+        assert shown()["effective_threshold"] == detector.threshold("standard-3.3", "normal", 0)
+        await engine.request({"cmd": "settings.update", "patch": {"model": "light"}})
+        assert shown()["effective_threshold"] == shown()["threshold"] == 0.6
+        assert (shown()["consecutive"], shown()["standard_vote"]) == (4, False)
+        for wrong in ({"light": 2}, {"light-3.3": 5}, {"light-3.3": -1}, {"light-3.3": True}, {"light-3.3": 1.5}, {"light-3.3": None}, 3, None):
+            with pytest.raises(RuntimeError, match="sensitivity_by_model"):
+                await engine.request({"cmd": "monitor.update", "id": "m", "patch": {"sensitivity_by_model": wrong}})
+
+    async with running_engine(platform, []) as (reborn, _):
+        assert reborn.monitors["m"]["sensitivity_by_model"] == {"light-3.3": 4, "standard-3.3": 0}
+
+
+@pytest.mark.parametrize("stored", [{"sensitivity": 0.4}, {"sensitivity_by_model": 3}, {"sensitivity_by_model": {"light-9": 2, "light-3.3": 9}}])
+async def test_a_sensitivity_that_cannot_be_read_never_drops_its_monitor(stored: dict) -> None:
+    platform = on_model(monitors=[{"id": "m", "name": "Kept", **stored}])
+    async with running_engine(platform, []) as (engine, _):
+        assert engine.monitors["m"]["name"] == "Kept" and engine.monitors["m"]["sensitivity_by_model"] == {}
+        assert "sensitivity" not in engine.monitors["m"] and not engine.startup_warnings
+
+
+async def test_monitors_on_one_camera_each_use_their_own_sensitivity(no_frames) -> None:
+    async with running_engine(on_model(), [15.0]) as (engine, _):
+        quiet = next(iter(engine.monitors))
+        await engine.request({"cmd": "monitor.add", "monitor": {"camera_id": engine.cameras.values()[0].id, "sensitivity_by_model": {"standard-3.3": 4}}})
+        keen = next(mid for mid in engine.monitors if mid != quiet)
+        await engine.request({"cmd": "monitor.update", "id": quiet, "patch": {"sensitivity_by_model": {"standard-3.3": 0}}})
+        assert not await score(engine, quiet, 0.6, 100.0)
+        assert await score(engine, keen, 0.6, 100.0)
+
+
+async def test_history_and_results_use_the_threshold_in_effect() -> None:
+    platform = on_model()
+    async with running_engine(platform, [30.0]) as (engine, events):
+        mid = next(iter(engine.monitors))
+        platform.failing = True
+        await until(lambda: len(_of(events, "result")) > 2)
+        [history] = [event for event in await engine.request({"cmd": "history.get", "monitor_id": mid}) if event["event"] == "history"]
+        assert history["stats"]["defect_frames"] > 0
+
+
+async def test_a_pause_waits_for_a_second_frame_and_the_first_ones_alert_goes_out_once(no_frames, monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    platform = on_model()
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await pausing(engine, platform)
+        assert await score(engine, mid, 0.8, 100.0)
+        for risk, captured in ((0.9, 100.0), (0.9, 101.9), (0.0, 103.0), (0.4, 104.0)):
+            assert not await score(engine, mid, risk, captured)
+        await asyncio.sleep(0.1)
+        assert not actions(platform) and not _of(events, "alert") and not _pushes(platform), "only a later frame over the threshold confirms it"
+        assert not await score(engine, mid, 0.9, 105.0)
+        await until(lambda: _pushes(platform))
+        await asyncio.sleep(0.1)
+    [alert] = _of(events, "alert")
+    assert (alert["score"], alert["action"]) == (0.8, "pause") and "unconfirmed" not in alert
+    assert len(actions(platform)) == 1 and len(_pushes(platform)) == 1
+
+
+async def test_an_alert_no_second_frame_confirms_goes_out_once_without_the_pause(no_frames, quick) -> None:
+    platform = on_model()
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await pausing(engine, platform)
+        assert await score(engine, mid, 0.8, 100.0)
+        await until(lambda: _pushes(platform))
+        assert not await score(engine, mid, 0.9, 100.5), "a frame that comes too late confirms nothing"
+        await asyncio.sleep(0.8)
+    [alert] = _of(events, "alert")
+    assert (alert["score"], alert["action"], alert["unconfirmed"]) == (0.8, "none", True)
+    assert not actions(platform)
+    [push] = [request for request in platform.http_requests if request["url"] == "http://ntfy/topic"]
+    assert push["headers"]["Message"] == "No pause sent, since no second frame confirmed it. Check the printer"
+
+
+async def test_a_frame_from_outside_the_window_does_not_confirm_a_pause(no_frames) -> None:
+    platform = on_model()
+    async with running_engine(platform, [15.0]) as (engine, _):
+        mid = await pausing(engine, platform)
+        assert await score(engine, mid, 0.8, 100.0)
+        for captured in (99.0, 100.0 + watchdog.CONFIRM_WINDOW_S + 0.1):
+            await score(engine, mid, 0.9, captured)
+        await asyncio.sleep(0.1)
+        assert not actions(platform)
+
+
+@pytest.mark.parametrize("change", ["paused", "stopped", "ended", "removed", "alert only", "unlinked"])
+async def test_a_pause_waiting_to_be_confirmed_is_not_sent_once_things_have_changed(no_frames, quick, monkeypatch, change: str) -> None:
+    monkeypatch.setattr(watchdog, "CONFIRM_WINDOW_S", 5.0 if change != "alert only" else 0.6)
+    platform = on_model()
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await pausing(engine, platform)
+        assert await score(engine, mid, 0.8, 100.0)
+        if change in ("paused", "ended"):
+            platform.device_status = "Paused" if change == "paused" else "Operational"
+        elif change == "removed":
+            await engine.request({"cmd": "monitor.remove", "id": mid})
+        else:
+            patch = {"stopped": {"enabled": False}, "alert only": {"on_defect": "none"}, "unlinked": {"printer_id": ""}}[change]
+            await engine.request({"cmd": "monitor.update", "id": mid, "patch": patch})
+        await until(lambda: not engine.watchdog.responding)
+        if change in ("paused", "stopped", "alert only"):
+            await score(engine, mid, 0.9, 101.0)
+        await asyncio.sleep(0.1)
+    assert not actions(platform)
+    assert len(_of(events, "alert")) == len(_pushes(platform)) == (0 if change == "removed" else 1)
+
+
+async def test_a_confirmed_pause_softened_before_it_is_sent_is_not_sent(no_frames, quick) -> None:
+    platform = on_model()
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await pausing(engine, platform)
+        await score(engine, mid, 0.8, 100.0)
+        await score(engine, mid, 0.9, 100.3)
+        engine.watchdog.stand_down(mid)
+        await until(lambda: _of(events, "alert"))
+    assert not actions(platform)
+
+
+async def test_stopping_the_hub_sends_an_alert_still_waiting_to_be_confirmed(no_frames) -> None:
+    platform = on_model()
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await pausing(engine, platform)
+        await score(engine, mid, 0.8, 100.0)
+        await asyncio.sleep(0.05)
+        began = time.monotonic()
+    assert time.monotonic() - began < 2
+    assert len(_pushes(platform)) == len(_of(events, "alert")) == 1 and not actions(platform)
+
+
+@pytest.mark.parametrize(("answer", "confirms"), [("dismissed", True), ("dismissed", False), ("confirmed", True), ("confirmed", False)])
+async def test_a_verifier_is_asked_once_after_the_wait_and_about_the_first_frame(no_frames, quick, answer: str, confirms: bool) -> None:
+    platform = on_model()
+    verifier = installed("plugins/second-opinion")
+    verifier.config = {"endpoint": CLOUD, "authentication": CLOUD, "model": "test"}
+    verifier.secrets = {"api_key": "k"}
+    platform.state["plugins"] = [verifier.persisted()]
+    platform.plugin_runtime.check = AsyncMock(return_value=answer)
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await pausing(engine, platform)
+        bound = {key: engine.monitors[mid][key] for key in ("camera_id", "printer_id")}
+        await engine.request({"cmd": "monitor.verification", "id": mid, **bound, "verifier": "second-opinion"})
+        await score(engine, mid, 0.8, 100.0)
+        await asyncio.sleep(0.05)
+        assert not platform.plugin_runtime.check.await_count
+        if confirms:
+            await score(engine, mid, 0.9, 100.3)
+        await until(lambda: _of(events, "alert"))
+        await asyncio.sleep(0.2)
+    [asked] = [call.args for call in platform.plugin_runtime.check.await_args_list if call.args[1] == "verify"]
+    assert asked[2]["score"] == 0.8
+    assert len(_of(events, "alert")) == 1
+    assert len(actions(platform)) == (1 if confirms and answer == "confirmed" else 0)
+    assert len(_pushes(platform)) == (1 if answer == "confirmed" else 0)
+
+
+async def test_an_alert_only_monitor_does_not_wait_and_an_older_model_never_does(no_frames) -> None:
+    for model, hits in (("standard-3.3", 1), ("light", 3)):
+        platform = on_model(model)
+        async with running_engine(platform, [15.0]) as (engine, events):
+            mid = await pausing(engine, platform, on_defect="none" if hits == 1 else "pause")
+            for n in range(hits):
+                await score(engine, mid, 0.9, 100.0 + n / 100)
+            await until(lambda: _pushes(platform))
+            assert len(actions(platform)) == (0 if hits == 1 else 1)
+
+
+async def test_a_paused_print_is_reviewed_with_the_first_frame_and_what_scored_it(quick, monkeypatch) -> None:
+    platform = on_model("heavy-3.3")
+    platform.state["settings"]["inference"] = {**CPU, "profile": "fewer"}
+    uploads = _inbox(platform, monkeypatch)
+    async with running_engine(platform, [30.0]) as (engine, events):
+        camera = engine.cameras.values()[0]
+        await engine.request({"cmd": "camera.update", "id": camera.id, "patch": {"crop": {"x": 0, "y": 0, "w": 1, "h": 0.5}}})
+        assert platform.inference["profile"] == "fewer"
+        platform.failing = True
+        review = await _finished_review(engine, wait_s=0.5)
+        first = next(event for event in _of(events, "result") if event["prediction"] == "failure")
+    [alert] = _of_kind(review, "alert")
+    assert alert["model"] == "heavy-3.3-fewer" and alert["tiled"] is False
+    assert alert["threshold"] == 0.5 and alert["consecutive"] == 1 and not alert["standard_vote"]
+    assert alert["score"] == round(first["score"], 3) and not uploads
+
+
+async def test_a_detector_keeps_its_history_until_the_view_or_the_print_changes(quick, monkeypatch) -> None:
+    built = []
+
+    class Counted(detector.Detector):
+        def __init__(self, *args) -> None:
+            built.append(args)
+            super().__init__(*args)
+
+    monkeypatch.setattr(detector, "Detector", Counted)
+    platform = on_model()
+    async with running_engine(platform, [30.0]) as (engine, _):
+        mid, _snapshot = await _linked_monitor(engine, platform, "Printing")
+
+        async def starts_over() -> bool:
+            await asyncio.sleep(0.3)
+            started, built[:] = bool(built), []
+            return started
+
+        assert await starts_over()
+        assert not await starts_over()
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"sensitivity_by_model": {"standard-3.3": 4}}})
+        assert not await starts_over()
+        await engine.request({"cmd": "camera.update", "id": engine.cameras.values()[0].id, "patch": {"rotation": 180}})
+        assert await starts_over()
+        platform.device_job = "next.gcode"
+        assert await starts_over()
+        await engine.restart_camera(engine.cameras.values()[0])
+        assert await starts_over()
+
+
+async def test_a_stage_that_fails_is_reported_and_detection_carries_on() -> None:
+    platform = on_model()
+    run_stage = platform.run_stage
+
+    async def failing_once(index: int, rgb: np.ndarray) -> np.ndarray:
+        if index == 1 and 1 not in platform.stages:
+            platform.stages.append(1)
+            return np.full(detector.MODELS["standard-3.3"]["stages"][1]["outputs"], np.nan, np.float32)
+        return await run_stage(index, rgb)
+
+    platform.run_stage = failing_once
+    platform.failing = True
+    async with running_engine(platform, [30.0]) as (engine, events):
+        await until(lambda: _of(events, "alert"))
+        assert any("non-finite" in event["message"] for event in _of(events, "error"))
+
+
+async def test_a_supplied_picture_is_classified_whole_and_apart_from_the_cameras() -> None:
+    platform = on_model()
+    platform.infer = AsyncMock(return_value={"prediction": "success", "defect_score": 0.0, "checked": False})
+    async with running_engine(platform, []) as (engine, _):
+        await engine.classify(b"\xff\xd8")
+        assert platform.infer.await_count == 1 and platform.infer.await_args.args[0].shape == (48, 64, 3)
+        assert not platform.stages
+
+
+@pytest.mark.parametrize("status", ["Printing", "Paused"])
+async def test_a_monitored_print_keeps_its_model_until_it_ends(quick, status: str) -> None:
+    platform = on_model()
+    async with running_engine(platform, [15.0]) as (engine, _):
+        mid, _snapshot = await _linked_monitor(engine, platform, status)
+        for patch in ({"model": "light-3.3"}, {"model": "standard"}, {"inference_runtime": "onnx"}):
+            with pytest.raises(RuntimeError, match="may be on a print"):
+                await engine.request({"cmd": "settings.update", "patch": patch})
+        await engine.request({"cmd": "settings.update", "patch": {"model": "standard-3.3", "theme": "dark"}})
+        assert (engine.settings["model"], platform.model, engine.settings["theme"]) == ("standard-3.3", "standard-3.3", "dark")
+        platform.device_status = "Operational"
+        await asyncio.sleep(0.2)
+        await engine.request({"cmd": "settings.update", "patch": {"model": "light-3.3"}})
+        assert engine.settings["model"] == platform.model == "light-3.3"
+
+
+async def test_a_print_that_starts_while_the_model_loads_keeps_the_old_one(quick) -> None:
+    platform = on_model()
+    configure, loading = platform.configure, asyncio.Event()
+
+    async def slow(settings: dict, **asked: Any) -> None:
+        loading.set()
+        await asyncio.sleep(0.4)
+        await configure(settings, **asked)
+
+    async with running_engine(platform, [15.0]) as (engine, _):
+        await _linked_monitor(engine, platform, "Operational")
+        platform.configure = slow
+        switch = asyncio.ensure_future(engine.request({"cmd": "settings.update", "patch": {"model": "light-3.3"}}))
+        await loading.wait()
+        platform.device_status = "Printing"
+        with pytest.raises(RuntimeError, match="a print started"):
+            await switch
+        assert engine.settings["model"] == platform.model == "standard-3.3"
+
+
+async def test_a_file_being_sent_to_a_printer_counts_as_a_print(quick) -> None:
+    platform = on_model()
+    async with running_engine(platform, [15.0]) as (engine, _):
+        await _linked_monitor(engine, platform, "Operational")
+        printer = engine.printers.values()[0]
+        platform.files.blobs["cube.gcode"] = b"G1 X1 E1\n"
+        await engine.request({"cmd": "print.add", "id": "cube", "filename": "cube.gcode"})
+        await engine.request({"cmd": "print.start", "id": "cube", "printer_id": printer.id})
+        assert printer.starting and printer.reported_status == "idle"
+        with pytest.raises(RuntimeError, match="may be on a print"):
+            await engine.request({"cmd": "settings.update", "patch": {"model": "light-3.3"}})
+
+
+async def test_a_model_that_will_not_load_leaves_the_working_one(monkeypatch) -> None:
+    platform = on_model()
+    async with running_engine(platform, [30.0]) as (engine, events):
+        monkeypatch.setattr(platform, "configure", AsyncMock(side_effect=ValueError("damaged")))
+        with pytest.raises(RuntimeError, match="damaged"):
+            await engine.request({"cmd": "settings.update", "patch": {"model": "light-3.3"}})
+        assert engine.settings["model"] == "standard-3.3"
+        scored = len(_of(events, "result"))
+        await until(lambda: len(_of(events, "result")) > scored)
+
+
+async def test_heavy_is_refused_until_it_is_installed_and_replaced_when_it_goes_missing(monkeypatch) -> None:
+    platform = on_model()
+    platform.heavy_installed = False
+    async with running_engine(platform, []) as (engine, _):
+        with pytest.raises(RuntimeError, match="not installed"):
+            await engine.request({"cmd": "settings.update", "patch": {"model": "heavy-3.3"}})
+        await engine.request({"cmd": "models.rescan"})
+        await engine.request({"cmd": "settings.update", "patch": {"model": "heavy-3.3"}})
+        assert engine.settings["model"] == platform.model == "heavy-3.3"
+
+    configure = platform.configure
+
+    async def missing(settings: dict, **asked: Any) -> None:
+        if settings["model"] == "heavy-3.3":
+            raise FileNotFoundError("d2dense8.onnx")
+        await configure(settings, **asked)
+
+    platform.configure = missing
+    async with running_engine(platform, []) as (engine, _):
+        assert engine.settings["model"] == platform.model == "standard-3.3"
+        assert any("Heavy could not be loaded" in warning for warning in engine.startup_warnings)
+
+
+async def test_the_inference_setup_only_comes_from_a_benchmark_and_a_model_picked_by_hand_resets_it() -> None:
+    platform = on_model()
+    platform.state["settings"].update(inference=CPU, detection_priority="speed")
+    async with running_engine(platform, []) as (engine, _):
+        assert engine.settings["inference"] == platform.inference == CPU
+        assert engine.scheduler.capacity_share == benchmark.RESERVE
+        for given in (None, {**CPU, "threads": 8}):
+            with pytest.raises(RuntimeError, match="applying a benchmark"):
+                await engine.request({"cmd": "settings.update", "patch": {"inference": given}})
+        await engine.request({"cmd": "settings.update", "patch": {"model": "standard-3.3"}})
+        assert engine.settings["inference"] == CPU, "naming the model in use changes nothing"
+        await engine.request({"cmd": "settings.update", "patch": {"model": "light-3.3"}})
+        assert engine.settings["inference"] is platform.inference is None
+        assert engine.scheduler.capacity_share == 1.0 and engine.settings["detection_priority"] == "speed"
+
+
+@pytest.mark.parametrize("stored", [{"provider": "cpu"}, {**CPU, "threads": 0}, {**CPU, "workers": True}, {**CPU, "profile": "fewer"}, "cpu"])
+async def test_a_saved_setup_that_does_not_fit_its_model_is_reset(stored: Any) -> None:
+    platform = on_model()
+    platform.state["settings"]["inference"] = stored
+    async with running_engine(platform, []) as (engine, _):
+        assert engine.settings["inference"] is platform.inference is None
+        assert engine.settings["model"] == "standard-3.3" and engine.startup_warnings
+
+
+async def test_a_benchmarked_setup_keeps_its_reserve_free_even_for_one_camera() -> None:
+    platform = on_model()
+    platform.workers = 2
+    platform.state["settings"]["inference"] = {**CPU, "workers": 2}
+    async with running_engine(platform, [30.0]) as (engine, _):
+        camera = engine.cameras.values()[0]
+        engine.scheduler.infer_ms = 100.0
+        engine.scheduler.allocate()
+        assert camera.target_fps == pytest.approx(8.0)
+        assert engine.scheduler.capacity_fps() == pytest.approx(16.0)
+
+
+async def _finished_benchmark(engine: Engine, platform: FakePlatform) -> str:
+    platform.benchmark_candidates = CANDIDATES
+    platform.benchmark_finishes.set()
+    await engine.request({"cmd": "benchmark.start", "camera_count": 1, "include_heavy": False})
+    await until(lambda: engine.state_event()["detection"]["benchmark"]["status"] == "done")
+    return platform.benchmark_state["run_id"]
+
+
+async def test_a_benchmark_reports_its_progress_to_every_dashboard() -> None:
+    platform = on_model()
+    async with running_engine(platform, []) as (engine, events):
+        await engine.request({"cmd": "camera.add", "source": {"kind": "fake", "fps": 30.0}})
+        camera = engine.cameras.values()[0]
+        assert await engine.snapshot(camera.id)
+        answer = (await engine.request({"cmd": "benchmark.start", "camera_count": 3, "include_heavy": True}))[-1]
+        assert answer["detection"]["benchmark"]["status"] == "running"
+        with pytest.raises(RuntimeError, match="already running"):
+            await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+        with pytest.raises(RuntimeError, match="benchmark is running"):
+            await engine.request({"cmd": "settings.update", "patch": {"model": "light-3.3"}})
+        platform.benchmark_finishes.set()
+        await until(lambda: _of(events, "state")[-1]["detection"]["benchmark"]["status"] == "done")
+        assert set(answer["detection"]["models"]) == set(MODELS) and "heavy" in answer["detection"]
+        assert engine.settings["model"] == "standard-3.3", "a benchmark changes nothing by itself"
+    [(count, heavy, [described])] = platform.benchmark_calls
+    assert (count, heavy) == (3, True)
+    assert described == {
+        "width": 64, "height": 48, "effective_fps": 30.0, "brightness": 1.0, "contrast": 1.0, "sharpness": 0.0, "rotation": 0, "crop": None,
+    }
+
+
+async def test_a_camera_that_has_given_no_frame_is_benchmarked_at_a_common_size(no_frames) -> None:
+    platform = on_model()
+    async with running_engine(platform, []) as (engine, _):
+        await engine.request({"cmd": "camera.add", "source": {"kind": "fake", "fps": 30.0}})
+        await _finished_benchmark(engine, platform)
+    assert (platform.benchmark_calls[0][2][0]["width"], platform.benchmark_calls[0][2][0]["height"]) == (848, 480)
+
+
+async def test_a_benchmark_can_be_cancelled_by_name_and_run_again() -> None:
+    platform = on_model()
+    async with running_engine(platform, []) as (engine, _):
+        await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+        with pytest.raises(RuntimeError, match="no benchmark other"):
+            await engine.request({"cmd": "benchmark.cancel", "run_id": "other"})
+        answer = (await engine.request({"cmd": "benchmark.cancel", "run_id": "run1"}))[-1]
+        assert answer["detection"]["benchmark"]["status"] == "cancelled"
+        with pytest.raises(RuntimeError, match="already ended"):
+            await engine.request({"cmd": "benchmark.cancel", "run_id": "run1"})
+        with pytest.raises(RuntimeError, match="did not finish"):
+            await engine.request({"cmd": "benchmark.apply", "run_id": "run1", "candidate_id": "light", "priority": "speed"})
+        assert await _finished_benchmark(engine, platform) == "run2"
+
+
+@pytest.mark.parametrize("wrong", [{}, {"camera_count": 0}, {"camera_count": True}, {"camera_count": 1.5}, {"camera_count": 1000}, {"camera_count": 1, "include_heavy": 1}])
+async def test_a_benchmark_that_makes_no_sense_is_refused(wrong: dict) -> None:
+    platform = on_model()
+    async with running_engine(platform, []) as (engine, _):
+        with pytest.raises(RuntimeError, match="camera_count|include_heavy"):
+            await engine.request({"cmd": "benchmark.start", **wrong})
+    assert not platform.benchmark_calls
+
+
+async def test_monitoring_comes_before_a_benchmark(quick) -> None:
+    platform = on_model()
+    async with running_engine(platform, [15.0]) as (engine, events):
+        with pytest.raises(RuntimeError, match="A monitor is watching"):
+            await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+        await _linked_monitor(engine, platform, "Operational")
+        await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+        await asyncio.sleep(0.2)
+        assert platform.benchmark_state["status"] == "running", "an idle printer leaves the hardware free"
+        platform.device_status = "Printing"
+        await until(lambda: platform.benchmark_state["status"] == "cancelled")
+        await until(lambda: _of(events, "result"))
+        assert len([event for event in _of(events, "warning") if "benchmark stopped" in event["message"]]) == 1
+
+
+async def test_stopping_the_hub_stops_its_benchmark() -> None:
+    platform = on_model()
+    async with running_engine(platform, []) as (engine, _):
+        await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+    assert platform.benchmark_state["status"] == "cancelled"
+
+
+async def test_applying_a_benchmark_switches_and_saves_the_whole_setup() -> None:
+    platform = on_model()
+    async with running_engine(platform, []) as (engine, _):
+        run_id = await _finished_benchmark(engine, platform)
+        for wrong in ({"candidate_id": "none"}, {"run_id": "run9"}, {"priority": "best"}):
+            with pytest.raises(RuntimeError):
+                await engine.request({"cmd": "benchmark.apply", "run_id": run_id, "candidate_id": "fewer", "priority": "accuracy", **wrong})
+        assert engine.settings["inference"] is None
+        await engine.request({"cmd": "benchmark.apply", "run_id": run_id, "candidate_id": "fewer", "priority": "accuracy"})
+    saved = platform.state["settings"]
+    assert (saved["model"], saved["inference"], saved["detection_priority"]) == ("heavy-3.3", CANDIDATES[1]["config"], "accuracy")
+    assert (platform.model, platform.inference) == ("heavy-3.3", CANDIDATES[1]["config"])
+
+
+async def test_a_benchmark_of_other_cameras_or_under_a_print_is_not_applied(quick) -> None:
+    platform = on_model()
+    async with running_engine(platform, [15.0]) as (engine, _):
+        await _linked_monitor(engine, platform, "Operational")
+        apply = {"cmd": "benchmark.apply", "candidate_id": "light", "priority": "speed"}
+        run_id = await _finished_benchmark(engine, platform)
+        platform.device_status = "Printing"
+        await asyncio.sleep(0.2)
+        with pytest.raises(RuntimeError, match="may be on a print"):
+            await engine.request({**apply, "run_id": run_id})
+        platform.device_status = "Operational"
+        await asyncio.sleep(0.2)
+        await engine.request({"cmd": "camera.update", "id": engine.cameras.values()[0].id, "patch": {"detect_fps": 2.0}})
+        with pytest.raises(RuntimeError, match="cameras have changed"):
+            await engine.request({**apply, "run_id": run_id})
+        assert engine.settings["model"] == "standard-3.3" and engine.settings["detection_priority"] == "balanced"

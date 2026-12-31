@@ -5,13 +5,13 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterable, AsyncIterator
+from typing import Any, AsyncIterable, AsyncIterator, Callable
 from urllib.parse import urlparse
 
 import numpy as np
 import websockets
 
-from printguard.engine import vision
+from printguard.engine import detector, vision
 from printguard.engine.platform import Frame, Notice, Redirects
 
 
@@ -178,8 +178,22 @@ def model_assets(prototypes: dict[str, np.ndarray] | None = None, grey: bool = T
     )
 
 
+def detector_vector(model: str, stage: int, failing: bool) -> np.ndarray:
+    """One stage's output for a frame that plainly shows a defect, or plainly does not."""
+    vector = np.full(detector.MODELS[model]["stages"][stage]["outputs"], -8.0, dtype=np.float32)
+    if failing:
+        vector[0] = 8.0
+        middle = len(vector) // 2
+        vector[middle : middle + 3] = 8.0
+    return vector
+
+
 class FakePlatform:
-    """In-memory platform with deterministic latency and HTTP."""
+    """In-memory platform with deterministic latency and HTTP.
+
+    Its saved state is a 3.2 hub's, on the Standard of that version. Empty
+    ``state`` for a hub that has never run.
+    """
 
     host = "docker"
     workers = 1
@@ -210,14 +224,25 @@ class FakePlatform:
         self.sockets: list[FakeSocket] = []
         self.released_cameras: list[str] = []
         self.devices: list[dict[str, Any]] = []
-        self.state: dict[str, Any] = {}
+        self.state: dict[str, Any] = {"settings": {"model": "standard", "auto_update": True, "whats_new_seen": self.version}}
         self.inference_runtime = "onnx"
         self.model = "standard"
+        self.inference: dict[str, Any] | None = None
+        self.stages: list[int] = []
+        self.heavy_installed = False
+        self.rescans = 0
+        self.benchmark_state: dict[str, Any] = {"status": "idle"}
+        self.benchmark_candidates: list[dict[str, Any]] = []
+        self.benchmark_calls: list[tuple[int, bool, list[dict[str, Any]]]] = []
+        self.benchmark_finishes = asyncio.Event()
         self.files = FakeFileStore()
         self.notices: list[Notice] = []
 
-    async def configure(self, settings: dict[str, Any]) -> None:
-        """Records the selected model and the runtime it runs on, ONNX for ``auto``."""
+    async def configure(self, settings: dict[str, Any], *, can_swap: Callable[[], bool] | None = None) -> None:
+        """Records the selected model, its configuration and the runtime it runs on, ONNX for ``auto``."""
+        if can_swap is not None and not can_swap():
+            raise RuntimeError("a print started while the model was loading, so it was not switched")
+        self.inference = settings["inference"]
         self.model = settings["model"]
         self.inference_runtime = "onnx" if settings["inference_runtime"] == "auto" else settings["inference_runtime"]
 
@@ -239,6 +264,40 @@ class FakePlatform:
             await asyncio.Event().wait()
         await asyncio.sleep(self.infer_s)
         return {"prediction": "failure", "defect_score": 1.0} if self.failing else {"prediction": "success", "defect_score": 0.0}
+
+    async def run_stage(self, index: int, rgb: np.ndarray) -> np.ndarray:
+        """Reads a loose patch in the middle of every frame while ``failing``, and nothing otherwise."""
+        self.stages.append(index)
+        self.inference_started.set()
+        if self.inference_blocked:
+            await asyncio.Event().wait()
+        await asyncio.sleep(self.infer_s)
+        return detector_vector(self.model, index, self.failing)
+
+    def detection_info(self) -> dict[str, Any]:
+        heavy = {"installed": self.heavy_installed, "download_bytes": 1, "required_bytes": 1, "free_bytes": 1, "blocked": None, "estimated_fps": None}
+        return {"heavy": heavy, "benchmark": dict(self.benchmark_state)}
+
+    async def benchmark(self, camera_count: int, include_heavy: bool, cameras: list[dict[str, Any]], progress: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        """Runs until ``benchmark_finishes`` is set, then finds ``benchmark_candidates``."""
+        self.benchmark_calls.append((camera_count, include_heavy, cameras))
+
+        def report(**changes: Any) -> None:
+            self.benchmark_state = {**self.benchmark_state, **changes}
+            progress(dict(self.benchmark_state))
+
+        report(status="running", run_id=f"run{len(self.benchmark_calls)}", camera_count=camera_count, progress=0.0)
+        try:
+            await self.benchmark_finishes.wait()
+        except asyncio.CancelledError:
+            report(status="cancelled")
+            raise
+        report(status="done", progress=1.0, candidates=self.benchmark_candidates, cameras=cameras)
+        return dict(self.benchmark_state)
+
+    def rescan_models(self) -> None:
+        self.rescans += 1
+        self.heavy_installed = True
 
     async def discover_cameras(self) -> list[dict[str, Any]]:
         return list(self.devices)

@@ -86,7 +86,8 @@ class Scoring:
     """What was true when a frame was scored, kept beside it for training.
 
     Attributes:
-        model: The detection model that scored it, as ``settings.model`` names it.
+        model: The detection model that scored it, as ``settings.model`` names
+            it, followed by its profile when that is not ``normal``.
         runtime: The runtime the model ran on.
         tiled: Whether its camera has a crop, so it was scored square by square
             and took the worst, rather than by its middle square.
@@ -96,8 +97,9 @@ class Scoring:
             before it has answered.
         progress: How far through the print the printer said it was, or None
             when the printer could not be read.
-        threshold: The score the monitor alerts at.
-        consecutive: The configured streak length.
+        threshold: The score the monitor alerted at with that model.
+        consecutive: The configured streak length, or 1 for a detector, which
+            has already weighed the frames before.
         standard_vote: Whether Standard used its two-out-of-three rule.
         cooldown_s: How long it waits before alerting again.
         on_defect: What it does to the printer when it alerts.
@@ -753,7 +755,7 @@ class ReviewLibrary:
         changed = not review.underway and scoring.status == "printing" and (scoring.progress or 0.0) > 0.0
         review.underway = review.underway or changed
         printing = review.underway or not monitor.get("printer_id") or not answered
-        over = score >= monitor["threshold"]
+        over = score >= scoring.threshold
         run = self._runs.get(monitor_id)
         if run and (not over or scoring.streak == 1):
             if scoring.standard_vote and not over and run.held and not run.gap:
@@ -802,7 +804,7 @@ class ReviewLibrary:
         if run.fired:
             return False
         run.held.append((spaced, None) if spaced else (record, await self.jpeg(frame)))
-        limit = 2 if record["standard_vote"] else monitor["consecutive"] - 1
+        limit = 2 if record["standard_vote"] else record["consecutive"] - 1
         return await self._trim_run(review, run, limit, stops)
 
     async def _trim_run(self, review: Review, run: _Run, limit: int, stops: int) -> bool:

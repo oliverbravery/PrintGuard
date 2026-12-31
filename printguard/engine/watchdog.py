@@ -16,10 +16,10 @@ import itertools
 import logging
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Coroutine, Iterable
 
-from . import logs, verification
+from . import detector, logs, verification
 from .bounds import clamp
 from .integrations import INTEGRATIONS, DeviceAction, DeviceState, DeviceStatus
 from .monitors import ENDED_STATUSES, ON_DEFECT, defect_action, monitor_on, monitor_watching
@@ -51,6 +51,9 @@ ACT_RETRY_S = 1.0
 ACT_FAILED_COOLDOWN_S = 30.0
 ACT_DEADLINE_S = 45.0
 CLOSE_PUSH_S = 5.0
+CONFIRM_GAP_S = 2.0
+CONFIRM_WINDOW_S = 20.0
+"""How long after the frame that set an alert off another one can confirm it, from ``CONFIRM_GAP_S`` on."""
 
 
 def clamp_grace(seconds: Any) -> float:
@@ -93,6 +96,28 @@ class _Check:
 
 
 @dataclass(eq=False)
+class _Confirmation:
+    """An alert whose pause or cancellation waits for a second frame to show the defect.
+
+    Attributes:
+        captured: When the frame that set the alert off was captured.
+        outcome: ``confirmed``, ``called_off``, or ``expired`` if the window
+            closes with neither.
+        settled: Set once the outcome is known early.
+    """
+
+    captured: float
+    outcome: str = "expired"
+    settled: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def settle(self, outcome: str) -> None:
+        """Ends the wait, unless it has already ended."""
+        if not self.settled.is_set():
+            self.outcome = outcome
+            self.settled.set()
+
+
+@dataclass(eq=False)
 class Watch:
     """What a monitor's alerts share while it watches one print.
 
@@ -107,6 +132,7 @@ class Watch:
         deadline: The time limit of the check a pause or cancellation is waiting on.
         called_off: How often the print was paused or cancelled, or the monitor
             stood down. Any action from before the last time is not sent.
+        confirmation: The alert waiting on a second frame, if there is one.
     """
 
     print_run: PrintRun | None
@@ -115,6 +141,13 @@ class Watch:
     check: _Check | None = None
     deadline: asyncio.Timeout | None = None
     called_off: int = 0
+    confirmation: _Confirmation | None = None
+
+    def call_off(self) -> None:
+        """Rules out every action decided on so far, letting an alert waiting to be confirmed go out without its own."""
+        self.called_off += 1
+        if self.confirmation:
+            self.confirmation.settle("called_off")
 
 
 Supports = dict[str, tuple[Watch, float]]
@@ -147,6 +180,7 @@ class Watchdog:
         self._camera_back_since: dict[str, float | None] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         self._polls: dict[str, asyncio.Task[None]] = {}
+        self._closing = False
 
     @property
     def responding(self) -> set[str]:
@@ -173,7 +207,8 @@ class Watchdog:
         return task
 
     async def close(self) -> None:
-        """Cancels pending printer actions and notifications, giving an alert held for a check CLOSE_PUSH_S to go ahead unchecked."""
+        """Cancels pending printer actions and notifications, giving an alert held for a check or a second frame CLOSE_PUSH_S to go ahead without it."""
+        self._closing = True
         tasks = tuple(self._tasks)
         for task in tasks:
             task.cancel()
@@ -332,6 +367,8 @@ class Watchdog:
         """
         self.drop_streak(monitor_id)
         over = self._watches.pop(monitor_id, None)
+        if over:
+            over.call_off()
         if over and over.deadline and not over.deadline.expired():
             over.deadline.reschedule(0)
 
@@ -370,7 +407,7 @@ class Watchdog:
         """
         self.drop_streak(monitor_id)
         if monitor_id in self._watches:
-            self._watches[monitor_id].called_off += 1
+            self._watches[monitor_id].call_off()
 
     def drop_streak(self, monitor_id: str) -> None:
         """Forgets the defect frames a monitor has counted towards an alert."""
@@ -674,8 +711,10 @@ class Watchdog:
         """
         mid = monitor["id"]
         watch = self.watch_of(monitor)
-        if score < monitor["threshold"] or watch in self._responses or watch in self._camera_pauses or time.monotonic() < watch.cooldown_until:
+        if score < self._engine.alert_threshold(monitor) or watch in self._responses or watch in self._camera_pauses or time.monotonic() < watch.cooldown_until:
             return False
+        if self._engine.settings["model"] in detector.MODELS:
+            return True
         if self.uses_vote(monitor):
             return self.supported(mid, complete=True)
         return self._streaks.get(mid, 0) + 1 >= monitor["consecutive"]
@@ -683,7 +722,10 @@ class Watchdog:
     async def on_score(self, monitor: dict[str, Any], frame: Frame, score: float, ts: float, confirmed: bool) -> tuple[int, bool]:
         """Advances the defect streak for a monitor and triggers responses.
 
-        Apply one rule per monitor. Standard's second view can veto a response
+        Apply one rule per monitor. A detector has already weighed the frames
+        before, so one score over the threshold sets off an alert, but a pause
+        or cancellation waits for another captured CONFIRM_GAP_S to
+        CONFIRM_WINDOW_S after it. Standard's second view can veto a response
         without losing the score as evidence for later frames or starting a cooldown.
 
         A response still in flight is the only one a monitor has for a print, so
@@ -706,7 +748,10 @@ class Watchdog:
         """
         mid = monitor["id"]
         fired = confirmed and self.would_respond(monitor, score)
-        over = score >= monitor["threshold"]
+        over = score >= self._engine.alert_threshold(monitor)
+        watch = self.watch_of(monitor)
+        if over and watch.confirmation and CONFIRM_GAP_S <= frame.ts - watch.confirmation.captured <= CONFIRM_WINDOW_S:
+            watch.confirmation.settle("confirmed")
         streak = self._streaks[mid] = self._streaks.get(mid, 0) + 1 if over else 0
         if not over:
             monitor["alert"] = None
@@ -714,14 +759,37 @@ class Watchdog:
             self._recent.setdefault(mid, deque(maxlen=2)).append(over)
         if not fired:
             return streak, False
-        watch = self.watch_of(monitor)
+        if self._engine.settings["model"] in detector.MODELS and defect_action(monitor) != "none":
+            watch.confirmation = _Confirmation(frame.ts)
         watch.cooldown_until = time.monotonic() + max(monitor["cooldown_s"], NOTIFY_COOLDOWN_S if _asks_first(monitor) else 0)
         self._responses[watch] = mid
         self._schedule(f"the defect response for '{monitor['name']}'", self._respond(monitor, watch, watch.called_off, frame, score, ts))
         return streak, True
 
+    async def _confirmation(self, watch: Watch, waiting: _Confirmation) -> str:
+        """Waits for the second frame an alert's printer action needs.
+
+        Only ``close`` cancels the wait, and the alert still has to go out then.
+
+        Args:
+            watch: What the monitor holds about the print the alert is for.
+            waiting: The confirmation it is waiting on.
+
+        Returns:
+            The outcome.
+        """
+        with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+            async with asyncio.timeout(CONFIRM_WINDOW_S):
+                await waiting.settled.wait()
+        watch.confirmation = None
+        return waiting.outcome
+
     async def _respond(self, monitor: dict[str, Any], watch: Watch, called_off: int, frame: Frame, score: float, ts: float) -> None:
         """Acts on the printer, announces the alert, notifies and then records it.
+
+        A detector's alert first waits for a second frame when it is to pause
+        or cancel. One that is not confirmed goes out with no printer action,
+        and either way the alert is the first frame's and goes out once.
 
         A monitor that verifies its alerts asks before it pauses or cancels.
         Only a dismissal leaves the printer alone and sends no notification.
@@ -760,10 +828,15 @@ class Watchdog:
             ts: When the frame was scored.
         """
         mid = monitor["id"]
+        action, outcome = defect_action(monitor), "confirmed"
         try:
+            if watch.confirmation:
+                outcome = await self._confirmation(watch, watch.confirmation)
+                monitor = self._engine.monitors.get(mid)
+                if monitor is None:
+                    return
             selection = monitor.get("verification")
-            action = defect_action(monitor)
-            asks_first = _asks_first(monitor) and self._watches.get(mid) is watch
+            asks_first = _asks_first(monitor) and self._watches.get(mid) is watch and not self._closing
             verdict = failure = None
             if asks_first:
                 watch.deadline = asyncio.timeout(selection["timeout_s"])
@@ -771,7 +844,7 @@ class Watchdog:
                 watch.deadline = None
 
             def wanted() -> str:
-                current = self._still_acting(mid, watch, called_off) if verdict != "dismissed" else None
+                current = self._still_acting(mid, watch, called_off) if outcome == "confirmed" and verdict != "dismissed" else None
                 return min(action, defect_action(current), key=ON_DEFECT.index) if current else "none"
 
             taken, failed_action = await self._act(monitor, wanted, read_first=asks_first)
@@ -780,7 +853,7 @@ class Watchdog:
                 return
             if taken == "failed":
                 watch.cooldown_until = time.monotonic() + ACT_FAILED_COOLDOWN_S
-            alert = {"score": round(score, 3), "action": taken, "ts": ts}
+            alert = {"score": round(score, 3), "action": taken, "ts": ts, **({"unconfirmed": True} if outcome == "expired" else {})}
             watching = self._watches.get(mid) is watch and monitor_watching(monitor, self._engine.printers)
             if self._streaks.get(mid) != 0 and monitor_on(monitor) and (taken in ("pause", "cancel") or watching):
                 monitor["alert"] = alert
@@ -794,7 +867,7 @@ class Watchdog:
                     return
                 if picture is None:
                     self._engine.emit({"event": "warning", "monitor_id": mid, "message": f"The alert for '{monitor['name']}' went without a picture, since its frame could not be encoded", "recovered": False})
-                unchecked = not asks_first and selection and verification.same_choice(monitor, selection)
+                unchecked = not asks_first and not self._closing and selection and verification.same_choice(monitor, selection)
                 await self._notify(monitor, watch, alert, failed_action or action, score, picture, frame if unchecked else None)
             try:
                 await self._engine.note_alert(mid, alert, frame)
@@ -947,7 +1020,7 @@ class Watchdog:
                     else:
                         for watch in self._watches.values():
                             if watch.print_run == print_run:
-                                watch.called_off += 1
+                                watch.call_off()
                         return action, None
                     await self.refresh(printer)
                     if not stopped():
@@ -990,7 +1063,7 @@ class Watchdog:
                 if wait:
                     return
         if push:
-            await self._push(monitor, score, action, wanted, image, alert.get("diagnosis"))
+            await self._push(monitor, score, alert, wanted, image)
 
     async def _check(self, monitor: dict[str, Any], selection: dict[str, Any], watch: Watch, deadline: asyncio.Timeout, frame: Frame, score: float) -> tuple[str, str | None]:
         """Asks a monitor's verifier about an alert, warning when no answer came.
@@ -1043,7 +1116,7 @@ class Watchdog:
             if verdict == "dismissed" and selection["verify"]:
                 return
             if check.pending and current["notify"] and time.monotonic() - self._last_notified.get((mid, "none"), float("-inf")) >= NOTIFY_COOLDOWN_S:
-                await self._push(monitor, score, "none", "none", image, check.alert.get("diagnosis"))
+                await self._push(monitor, score, check.alert, "none", image)
         finally:
             watch.check = None
 
@@ -1057,7 +1130,8 @@ class Watchdog:
                 break
         self._engine.emit({"event": "diagnosis", "monitor_id": mid, "ts": alert["ts"], **diagnosis})
 
-    async def _push(self, monitor: dict[str, Any], score: float, action: str, wanted: str, image: bytes | None, diagnosis: dict[str, str] | None = None) -> None:
+    async def _push(self, monitor: dict[str, Any], score: float, alert: dict[str, Any], wanted: str, image: bytes | None) -> None:
+        action = alert["action"]
         self._last_notified[(monitor["id"], action)] = time.monotonic()
         title = f"PrintGuard: {monitor['name']} defect ({score * 100:.0f}%)"
         if action in ("pause", "cancel"):
@@ -1066,9 +1140,11 @@ class Watchdog:
             body = f"AUTOMATIC {wanted.upper()} FAILED, check the printer"
         elif wanted == "none":
             body = "Alert only: no printer action configured"
+        elif alert.get("unconfirmed"):
+            body = f"No {wanted} sent, since no second frame confirmed it. Check the printer"
         else:
             body = f"No {wanted} sent, since the print stopped or the monitor changed first"
-        if diagnosis:
+        if diagnosis := alert.get("diagnosis"):
             label = diagnosis["failure_type"].replace("_", " ")
             body += f". Suspected failure: {label}. {diagnosis['reason']}"
         await self._engine.send_alerts(title, body, image)
