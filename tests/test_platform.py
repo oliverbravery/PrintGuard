@@ -184,6 +184,7 @@ def test_each_worker_gets_the_threads_it_was_given(
     for options, chosen, fallback in opened:
         assert (options.intra_op_num_threads, options.inter_op_num_threads) == (threads, 1)
         assert options.get_session_config_entry("session.intra_op.allow_spinning") == "0"
+        assert options.get_session_config_entry("session.x64quantprecision") == "1"
         assert (chosen, fallback) == (["CPUExecutionProvider"], 0)
 
 
@@ -419,6 +420,10 @@ def test_the_processor_allowance_follows_the_container_quota(
     monkeypatch.setattr(server_inference.os, "sched_getaffinity", lambda _: set(range(8)), raising=False)
     config = default_config()
     assert cpu_allowance() == allowed and config["threads"] * config["workers"] <= allowed
+
+
+def test_the_default_setup_takes_the_profile_asked_for(tmp_path: Path) -> None:
+    assert _platform(tmp_path).default_inference("fewer") == {**default_config(), "profile": "fewer"}
 
 
 async def test_the_benchmark_and_model_store_are_reached_through_the_platform(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

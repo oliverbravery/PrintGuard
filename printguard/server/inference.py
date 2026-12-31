@@ -537,6 +537,8 @@ def _open_stage(
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")
         options.add_session_config_entry("session.inter_op.allow_spinning", "0")
         options.add_session_config_entry("session.record_ep_graph_assignment_info", "1")
+        # Without VNNI, x86 can overflow on the detectors' 8-bit weights and shift their scores.
+        options.add_session_config_entry("session.x64quantprecision", "1")
         session = accelerator.open(model, options)
         # Kept only for the CPU retry that is switched off, and it is 300 MB for Heavy.
         session._model_bytes = None
