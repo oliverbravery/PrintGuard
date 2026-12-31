@@ -18,7 +18,7 @@ For the local 3.3 build I keep the new weights outside Git. Before starting the 
 
 Run `uv run --locked scripts/stage_models.py` without a folder to check the files already in place and their licences. The Docker and desktop builds run the same check, then package a copy of `models/` holding the pinned weights, the earlier models and the licences. Anything else you keep in `models/` stays out of the image and the installer.
 
-A weight file can't be staged or packaged until [models/LICENSE.md](models/LICENSE.md) names it and the licence texts are beside it.
+Commit the terms for each new file in [models/LICENSE.md](models/LICENSE.md) and include the upstream licences before adding weights or publishing downloads. Staging and packaging stop if a new file isn't named or a licence is missing or empty. I keep the 3.3 exports and the Heavy download out of Git.
 
 To test Heavy locally, run `uv run --locked scripts/package_models.py /path/to/exports /path/to/feed` with `d2dense8.onnx` in the same exports folder. This writes a compressed file with the licences beside it and updates the pinned details in `models/catalogue.json`. Set `PRINTGUARD_MODEL_FEED` to the feed directory when starting the hub. Nothing is published by either command.
 

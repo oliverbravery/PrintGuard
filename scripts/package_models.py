@@ -60,10 +60,10 @@ def package(exports: Path, feed: Path, models: Path) -> dict[str, Any]:
     if not matches(weights, pinned):
         sys.exit(f"{weights} doesn't match its pinned hash")
     feed.mkdir(parents=True, exist_ok=True)
-    asset = feed / f"{HEAVY}-{weights.name}.gz"
-    compress(weights, asset)
     for notice in NOTICES:
         shutil.copyfile(models / notice, feed / f"{HEAVY}-{notice}")
+    asset = feed / f"{HEAVY}-{weights.name}.gz"
+    compress(weights, asset)
     entry = {
         "download": {"asset": asset.name, "url": f"{RELEASE_URL}/{asset.name}", **pin(asset)},
         "estimated_fps": {"Raspberry Pi 5": PI_5_CHECKS_PER_S},

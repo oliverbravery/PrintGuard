@@ -507,6 +507,14 @@ def test_heavy_is_packaged_with_its_licences(hub: Hub, tmp_path: Path) -> None:
     assert not (tmp_path / "again").exists()
 
 
+def test_a_failed_notice_copy_leaves_no_heavy_download(hub: Hub, tmp_path: Path) -> None:
+    feed = tmp_path / "again"
+    (feed / f"{HEAVY}-Apache-2.0.txt").mkdir(parents=True)
+    with pytest.raises(OSError):
+        package_models.package(tmp_path / "exports", feed, hub.models)
+    assert not (feed / hub.asset.name).exists()
+
+
 def test_shipped_catalogue_only_adds_what_the_detector_does_not_pin() -> None:
     entry = json.loads((REPO / "models" / "catalogue.json").read_text())[HEAVY]
     assert set(entry) == {"download", "estimated_fps"}
@@ -555,9 +563,9 @@ def staged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             (models / file).parent.mkdir(exist_ok=True)
             (models / file).write_bytes(data)
     (models / "catalogue.json").write_text("{}")
-    for folder in ("legacy", "light", "standard"):
-        (models / folder).mkdir()
-        (models / folder / "model.onnx").write_bytes(folder.encode())
+    for file in stage_models.EARLIER_FILES:
+        (models / file).parent.mkdir(exist_ok=True)
+        (models / file).write_bytes(file.encode())
     return models
 
 
@@ -572,6 +580,13 @@ def test_weights_are_not_staged_or_bundled_without_their_licences(staged: Path, 
     assert not (staged / "light-3.3").exists() and not (tmp_path / "bundle").exists()
 
 
+def test_an_empty_licence_stops_packaging(staged: Path, tmp_path: Path) -> None:
+    (staged / "Apache-2.0.txt").write_text("  \n")
+    with pytest.raises(SystemExit, match="Apache-2.0.txt"):
+        stage_models.stage([], staged, tmp_path / "bundle")
+    assert not (tmp_path / "bundle").exists()
+
+
 def test_a_weight_file_with_no_terms_set_out_is_not_packaged(staged: Path, tmp_path: Path) -> None:
     unnamed = MODELS["light-3.3"]["stages"][1]["files"][-1]["file"]
     scope = staged / "LICENSE.md"
@@ -583,14 +598,14 @@ def test_a_weight_file_with_no_terms_set_out_is_not_packaged(staged: Path, tmp_p
 
 
 def test_a_bundle_holds_only_the_pinned_weights_and_what_ships_with_them(staged: Path, tmp_path: Path) -> None:
-    for stray in ("light-3.3/an-earlier-export.onnx", "heavy-3.3/d2dense8.onnx", "notes.txt", "backups/check.onnx"):
+    for stray in ("light-3.3/an-earlier-export.onnx", "heavy-3.3/d2dense8.onnx", "notes.txt", "backups/check.onnx", "standard/backup.onnx"):
         (staged / stray).parent.mkdir(exist_ok=True)
         (staged / stray).write_bytes(b"not for packaging")
     bundle = tmp_path / "build" / "models"
     stage_models.stage([], staged, bundle)
     bundled = {path.relative_to(bundle).as_posix() for path in bundle.rglob("*") if path.is_file()}
     pinned = {pinned["file"] for model in ("light-3.3", "standard-3.3") for stage in MODELS[model]["stages"] for pinned in stage["files"]}
-    assert bundled == {*stage_models.NOTICES, "catalogue.json", "legacy/model.onnx", "light/model.onnx", "standard/model.onnx", *pinned}
+    assert bundled == {*stage_models.NOTICES, "catalogue.json", *stage_models.EARLIER_FILES, *pinned}
     assert all((bundle / file).read_bytes() == (staged / file).read_bytes() for file in bundled)
     with pytest.raises(FileExistsError):
         stage_models.stage([], staged, bundle)

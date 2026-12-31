@@ -20,8 +20,15 @@ ROOT = Path(__file__).resolve().parent.parent / "models"
 NOTICES = ("LICENSE.md", "AGPL-3.0.txt", "Apache-2.0.txt", "DINOv3-LICENSE.md")
 """The licences that go wherever the weights go."""
 
-SHIPPED = (*NOTICES, "catalogue.json", "legacy", "light", "standard")
-"""What a build ships from ``models/`` besides the pinned weights."""
+EARLIER_FILES = (
+    *(f"{folder}/{file}" for folder in ("legacy", "light", "standard") for file in ("metadata.json", "model.onnx", "model.tflite")),
+    "legacy/prototypes.json",
+    "standard/screen.onnx",
+    "standard/screen.tflite",
+    "standard/verify.onnx",
+    "standard/verify.tflite",
+)
+"""The files needed to keep running each earlier model after an update."""
 
 
 def require_licences(root: Path) -> None:
@@ -31,11 +38,12 @@ def require_licences(root: Path) -> None:
         root: The folder of bundled models.
 
     Raises:
-        SystemExit: A licence is missing or a weight file isn't named in ``LICENSE.md``.
+        SystemExit: A licence is missing or empty, or a weight file isn't named in ``LICENSE.md``.
     """
-    if missing := [notice for notice in NOTICES if not (root / notice).is_file()]:
+    texts = {name: (root / name).read_text(encoding="utf-8").strip() for name in NOTICES if (root / name).is_file()}
+    if missing := [name for name in NOTICES if not texts.get(name)]:
         sys.exit(f"{root} needs {', '.join(missing)} before any weights are packaged")
-    scope = (root / "LICENSE.md").read_text()
+    scope = texts["LICENSE.md"]
     pinned = {pinned["file"] for spec in MODELS.values() for stage in spec["stages"] for pinned in stage["files"]}
     if unnamed := sorted(file for file in pinned if f"`{file}`" not in scope):
         sys.exit("\n  ".join([f"{root / 'LICENSE.md'} sets out no terms for these files, so they can't be packaged:", *unnamed]))
@@ -64,9 +72,7 @@ def stage(sources: list[Path], root: Path, bundle: Path | None = None) -> None:
             print(root / file)
     if bundle:
         bundle.mkdir(parents=True)
-        for name in SHIPPED:
-            (shutil.copytree if (root / name).is_dir() else shutil.copyfile)(root / name, bundle / name)
-        for file in pins:
+        for file in (*NOTICES, "catalogue.json", *EARLIER_FILES, *pins):
             (bundle / file).parent.mkdir(exist_ok=True)
             shutil.copyfile(root / file, bundle / file)
 

@@ -16,3 +16,5 @@ plugins/*.zip
 auto.key
 auto.crt
 /models/*-3.3/
+*.onnx
+*.onnx.gz

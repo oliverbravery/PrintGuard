@@ -76,6 +76,9 @@ essentials a change must respect:
   separate from the speed each hub measures. Use percentages in the UI and docs, and use
   the Pi 5 for published speed comparisons.
 
+- **Model releases.** Commit the licence terms and upstream notices before adding any new
+  weights or making downloads available. Keep the 3.3 exports and backups out of Git.
+
 - **Adapters are the extension points.** Printer integrations
   ([`engine/integrations/`](printguard/engine/integrations/)) and alert notifiers
   ([`engine/notifiers/`](printguard/engine/notifiers/)) subclass `IntegrationAdapter` and
