@@ -251,7 +251,7 @@ Monitors keep their `camera_id` if a declared or printer-owned camera temporaril
 
 New cameras start with a 15 fps placeholder until attached, updating native FPS on each 1 s tick and re-attach. Allocation is dynamic:
 
-1. Smoothed inference latency (including per-camera image adjustments) gives sustainable throughput `workers / latency`, where `workers` was measured once on model load.
+1. The scheduler divides the number of workers by the smoothed time per frame, including camera adjustments. With a benchmarked setup it keeps 20% of that capacity spare.
 2. Capacity is water-filled across active cameras using max-min fairness, capped by each camera's native FPS and user `detect_fps`.
 3. Free workers always pick the most overdue camera and grab its latest frame at dispatch time. Frame sequence numbers ensure no frame is scored twice and backlogs never build up. When nothing is due, the dispatcher sleeps until the next camera's interval or any worker finishes.
 
@@ -259,7 +259,7 @@ Changing `settings.model` or `settings.inference_runtime` waits up to `RUNTIME_D
 
 ```mermaid
 flowchart LR
-    lat["observed latency<br/>smoothed"] --> cap["sustainable total fps<br/>workers / latency"]
+    lat["observed latency<br/>smoothed"] --> cap["checks per second<br/>after the reserve"]
     cap --> fill["water-fill across cameras<br/>max-min fairness"]
     native["each camera's native fps<br/>held to its detection rate cap"] --> fill
     fill --> target["per-camera target fps"]
@@ -287,24 +287,31 @@ sequenceDiagram
     S->>V: transform (rotate, crop, adjust)
     S->>E: _infer_camera(camera, rgb)
     E->>P: Score the prepared view with the active detector
-    P-->>E: classification and the highest threshold the whole view supports, for the monitors watching at the start
+    P-->>E: model output
+    E-->>E: combine the readings for this camera
     E-->>S: result, supports
     S->>E: _on_result(camera, frame, result, supports)
     E-->>E: defect_score, record in history, emit result (up to 5 Hz)
     E->>W: on_score(monitor, frame, score, ts, confirmed), answering the streak and whether it fired
-    alt sustained defect under the selected rule, outside the cooldown
-        W-->>W: start the cooldown
-        opt the monitor pauses or cancels and verifies its alerts
-            W-->>W: wait for the verifier, and leave the printer alone if it dismisses the alert
+    alt the monitor's alert rule fires
+        opt automatic pause or cancel with a 3.3 model
+            W-->>W: wait for another frame to confirm the defect
         end
-        W->>I: pause / cancel the linked printer (retried on failure)
-        I-->>W: ok, or "failed" after retries
+        opt a plugin checks the alert before acting
+            W-->>W: wait for its verdict
+        end
+        opt the checks allow a printer action on the same print
+            W->>I: pause or cancel the linked printer
+            I-->>W: outcome
+        end
         W-->>W: emit alert event (action included)
         opt Push notifications enabled
             W->>N: send snapshot + outcome or schedule an alert-only check
         end
         W->>E: note_alert (alert into history, frame kept for the review)
-        W->>I: re-read a printer that took the action, so its monitor stands down
+        opt the printer accepted the action
+            W->>I: re-read its status
+        end
     else score below threshold
         W-->>W: streak and alert reset
     end
