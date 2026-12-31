@@ -21,7 +21,7 @@ COPY printguard/ printguard/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --compile-bytecode $INFERENCE_EXTRA
 RUN --mount=type=bind,source=models,target=models --mount=type=bind,source=scripts,target=scripts \
-    .venv/bin/python scripts/stage_models.py
+    .venv/bin/python scripts/stage_models.py --bundle /bundle
 RUN apt-get update && apt-get install -y --no-install-recommends binutils \
     && find .venv \( -name '*.cpython-*.so' -o -name '*.abi3.so' \) -exec strip --strip-debug {} +
 
@@ -46,7 +46,7 @@ RUN if [ -n "$GPU_RUNTIME_DEBS" ]; then \
 COPY --from=deps /app/.venv .venv
 COPY --from=mediamtx /mediamtx /usr/local/bin/mediamtx
 COPY printguard/ printguard/
-COPY models/ models/
+COPY --from=deps /bundle models/
 COPY mediamtx.yml mediamtx.yml
 COPY THIRD_PARTY_NOTICES.md THIRD_PARTY_NOTICES.md
 COPY LICENSE.md LICENSE.md

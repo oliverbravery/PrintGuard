@@ -1,21 +1,25 @@
-"""The Heavy model's download: a local feed, a simulated release asset, resuming, bad files, space and folder drops."""
+"""The Heavy model's download: a local feed, a simulated release asset, resuming, bad files, space and folder drops.
+
+The scripts that stage and package the weights are held to their licences here too.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import errno
 import gzip
-import importlib.util
 import json
 import os
 import shutil
 import threading
 from functools import partial
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 import httpx
+import package_models
 import pytest
+import stage_models
 from tiny_models import repin
 
 from printguard.engine.detector import HEAVY, MODELS
@@ -27,14 +31,14 @@ WEIGHTS = os.urandom(300_000)
 SCREEN = {pinned["file"]: pinned["file"].encode() for pinned in MODELS[HEAVY]["stages"][0]["files"]}
 
 
-def _script(name: str) -> ModuleType:
-    spec = importlib.util.spec_from_file_location(name, REPO / "scripts" / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-package_models, stage_models = _script("package_models"), _script("stage_models")
+def licensed(models: Path) -> Path:
+    """Gives a models folder the licences, with terms named for every pinned file."""
+    models.mkdir(parents=True, exist_ok=True)
+    for notice in stage_models.NOTICES:
+        (models / notice).write_text(notice)
+    pinned = [pinned["file"] for spec in MODELS.values() for stage in spec["stages"] for pinned in stage["files"]]
+    (models / "LICENSE.md").write_text(" ".join(f"`{file}`" for file in pinned))
+    return models
 
 
 class Release:
@@ -88,7 +92,7 @@ class Hub:
         (exports / "d2dense8.onnx").write_bytes(WEIGHTS)
         for file, data in SCREEN.items():
             (self.models / file).write_bytes(data)
-        self.catalogue = package_models.package(exports, self.feed, self.models / "catalogue.json")[HEAVY]
+        self.catalogue = package_models.package(exports, self.feed, licensed(self.models))[HEAVY]
         self.asset = self.feed / self.catalogue["download"]["asset"]
         self.folder = self.data / "models" / "heavy-3.3"
         self.weights = self.folder / "d2dense8.onnx"
@@ -482,7 +486,7 @@ def test_speed_is_only_estimated_on_a_pi_5(hub: Hub, cpuinfo: str, expected: flo
 
 
 def test_packaging_is_reproducible(hub: Hub, tmp_path: Path) -> None:
-    again = package_models.package(tmp_path / "exports", tmp_path / "again", tmp_path / "again.json")
+    again = package_models.package(tmp_path / "exports", tmp_path / "again", licensed(tmp_path / "again-models"))
     assert again[HEAVY] == hub.catalogue
     assert (tmp_path / "again" / hub.asset.name).read_bytes() == hub.asset.read_bytes()
 
@@ -490,7 +494,16 @@ def test_packaging_is_reproducible(hub: Hub, tmp_path: Path) -> None:
 def test_packaging_refuses_another_export(hub: Hub, tmp_path: Path) -> None:
     (tmp_path / "exports" / "d2dense8.onnx").write_bytes(b"another export")
     with pytest.raises(SystemExit, match="pinned hash"):
-        package_models.package(tmp_path / "exports", tmp_path / "again", tmp_path / "again.json")
+        package_models.package(tmp_path / "exports", tmp_path / "again", hub.models)
+    assert not (tmp_path / "again").exists()
+
+
+def test_heavy_is_packaged_with_its_licences(hub: Hub, tmp_path: Path) -> None:
+    assert {path.name for path in hub.feed.iterdir()} == {hub.asset.name, *(f"{HEAVY}-{notice}" for notice in stage_models.NOTICES)}
+    assert all((hub.feed / f"{HEAVY}-{notice}").read_bytes() == (hub.models / notice).read_bytes() for notice in stage_models.NOTICES)
+    (hub.models / "Apache-2.0.txt").unlink()
+    with pytest.raises(SystemExit, match="Apache-2.0.txt"):
+        package_models.package(tmp_path / "exports", tmp_path / "again", hub.models)
     assert not (tmp_path / "again").exists()
 
 
@@ -510,19 +523,70 @@ def test_packages_need_every_bundled_file(tmp_path: Path, monkeypatch: pytest.Mo
         for pinned in stage["files"]
     }
     repin(monkeypatch, files)
-    exports, models = tmp_path / "exports", tmp_path / "models"
+    exports, models = tmp_path / "exports", licensed(tmp_path / "models")
     exports.mkdir()
-    models.mkdir()
     with pytest.raises(SystemExit) as refused:
-        stage_models.stage(None, models)
+        stage_models.stage([], models)
     assert all(file in refused.value.code for file in files)
 
     for file, data in files.items():
         (exports / Path(file).name).write_bytes(data)
-    stage_models.stage(exports, models)
-    stage_models.stage(None, models)
+    stage_models.stage([exports], models)
+    stage_models.stage([], models)
     changed, *others = files
     (models / changed).write_bytes(b"another export")
     with pytest.raises(SystemExit) as refused:
-        stage_models.stage(None, models)
+        stage_models.stage([], models)
     assert changed in refused.value.code and not any(file in refused.value.code for file in others)
+
+
+@pytest.fixture
+def staged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A licensed models folder holding every bundled file and what the earlier models ship."""
+    models = licensed(tmp_path / "models")
+    files = {pinned["file"]: pinned["file"].encode() for spec in MODELS.values() for stage in spec["stages"] for pinned in stage["files"]}
+    repin(monkeypatch, files)
+    for file, data in files.items():
+        if not file.startswith(f"{HEAVY}/"):
+            (models / file).parent.mkdir(exist_ok=True)
+            (models / file).write_bytes(data)
+    (models / "catalogue.json").write_text("{}")
+    for folder in ("legacy", "light", "standard"):
+        (models / folder).mkdir()
+        (models / folder / "model.onnx").write_bytes(folder.encode())
+    return models
+
+
+@pytest.mark.parametrize("notice", stage_models.NOTICES)
+def test_weights_are_not_staged_or_bundled_without_their_licences(staged: Path, tmp_path: Path, notice: str) -> None:
+    exports = tmp_path / "exports"
+    shutil.copytree(staged / "light-3.3", exports)
+    shutil.rmtree(staged / "light-3.3")
+    (staged / notice).unlink()
+    with pytest.raises(SystemExit, match=notice.replace(".", r"\.")):
+        stage_models.stage([exports], staged, tmp_path / "bundle")
+    assert not (staged / "light-3.3").exists() and not (tmp_path / "bundle").exists()
+
+
+def test_a_weight_file_with_no_terms_set_out_is_not_packaged(staged: Path, tmp_path: Path) -> None:
+    unnamed = MODELS["light-3.3"]["stages"][1]["files"][-1]["file"]
+    scope = staged / "LICENSE.md"
+    scope.write_text(scope.read_text().replace(f"`{unnamed}`", ""))
+    with pytest.raises(SystemExit) as refused:
+        stage_models.stage([], staged, tmp_path / "bundle")
+    assert unnamed in refused.value.code and "fast-deep" not in refused.value.code
+    assert not (tmp_path / "bundle").exists()
+
+
+def test_a_bundle_holds_only_the_pinned_weights_and_what_ships_with_them(staged: Path, tmp_path: Path) -> None:
+    for stray in ("light-3.3/an-earlier-export.onnx", "heavy-3.3/d2dense8.onnx", "notes.txt", "backups/check.onnx"):
+        (staged / stray).parent.mkdir(exist_ok=True)
+        (staged / stray).write_bytes(b"not for packaging")
+    bundle = tmp_path / "build" / "models"
+    stage_models.stage([], staged, bundle)
+    bundled = {path.relative_to(bundle).as_posix() for path in bundle.rglob("*") if path.is_file()}
+    pinned = {pinned["file"] for model in ("light-3.3", "standard-3.3") for stage in MODELS[model]["stages"] for pinned in stage["files"]}
+    assert bundled == {*stage_models.NOTICES, "catalogue.json", "legacy/model.onnx", "light/model.onnx", "standard/model.onnx", *pinned}
+    assert all((bundle / file).read_bytes() == (staged / file).read_bytes() for file in bundled)
+    with pytest.raises(FileExistsError):
+        stage_models.stage([], staged, bundle)
