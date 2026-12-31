@@ -95,11 +95,11 @@ Start with the message on the dashboard. If you need to report a bug, you can [d
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Too many false alarms | Threshold is too low for your camera or the alert rule is too sensitive | Raise the threshold or switch off Two out of three and require more consecutive detections. See [Choosing values](monitoring.md#choosing-values) |
-| Failures caught too late | Threshold or alert rule is too strict | Try Two out of three on Standard or lower the threshold using your [risk history](monitoring.md#risk-history) as a guide |
+| Too many false alarms | The monitor is too sensitive | Try Quieter in Tune. On a previous model, raise the threshold. See [Choosing values](monitoring.md#choosing-values) |
+| Failures caught too late | The model misses early signs of a failure | Check the camera crop and [risk history](monitoring.md#risk-history). Try moving Sensitivity up a step |
 | Detection doesn't start while the printer heats and levels | The printer reports [preparing a print](printers.md#preparing-a-print), so Auto-detect waits for the first layer | Nothing to fix. Press **Start detection** to watch it anyway |
 | The empty bed is watched while the printer heats and levels | Prusa, OctoPrint and Elegoo Centauri can't say they're preparing, and a Klipper file with no first-layer line from its slicer counts from the first extrusion | Turn **Auto-detect** off and start detection by hand once the first layer begins |
-| Real failures barely move the risk score | Print is tiny in frame or outside the default centre square | Crop tightly around your build plate under **Cameras**. See [Tuning the camera](monitoring.md#tuning-the-camera) |
+| Real failures barely move the risk score | The print takes up very little of the picture | Crop tightly around your build plate under **Cameras**. See [Tuning the camera](monitoring.md#tuning-the-camera) |
 | Saving/testing an alert channel says it *needs* `<field>` *filled in* | Required field left blank | Fill in the named field. See [Channels](notifications.md#channels) |
 | I see an alert in History but my print kept going or I didn't get a notification | The monitor may be set to Alert only, notifications may be off or the verifier may have dismissed it | Check the action in Tune. Open Configure to check Push notifications and the last result under Alert checks |
 | An alert check failed | The model didn't reply in time, the plugin was unavailable or the service refused the request | Check the model name, full URL, key and [plugin permissions](plugins.md#checking-defect-alerts). If the model is slow to load, increase Wait up to. The print keeps running while you wait |
@@ -148,7 +148,7 @@ Start with the message on the dashboard. If you need to report a bug, you can [d
 | **Compute** shows CPU in the Windows desktop app | No GPU driver installed for DirectML or Windows ML | Install your GPU driver and restart PrintGuard |
 | **Compute** shows `microsoft gpu` on Windows 11 24H2+ | Falling back to DirectML because Windows App Runtime 2.x isn't installed | Install the x64 runtime from [Windows App SDK downloads](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads) and restart |
 | **Compute** shows CPU even though you have an accelerator | Provider didn't expose it, or compiling/running the model on it failed | Check startup logs for `execution providers offer:` and any `cannot run the model, so detection is not using it` warning (also shown on the dashboard). See [Execution providers by platform](hardware.md#execution-providers-by-platform) |
-| Speed isn't what you expected | Automatic mode benchmarks the main detector. Standard spends more time on frames that need checking | Check the startup log, or pin a runtime / switch to Light under Detection in Settings |
+| Speed isn't what you expected | Your cameras or the load on the hub have changed | Run [Benchmark](hardware.md#detection-models) with the cameras you use together. Try Faster checks |
 
 ## Getting logs and diagnostics
 

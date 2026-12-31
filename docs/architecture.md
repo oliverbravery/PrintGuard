@@ -85,10 +85,14 @@ All routes enforce [host and origin checking](deployment.md#host-and-origin-chec
 | `plugin_runtime` | `PluginRuntime` instance, or `None` when `PRINTGUARD_PLUGINS=off` |
 | `secrets` | Deployment-level secrets outside `state.json` (like `MEDIAMTX_API` credentials) to scrub from logs and reports |
 | `files` | `FileStore` implementation |
-| `configure(settings)` | Loads `settings.model` on LiteRT, ONNX Runtime or whichever benchmarks faster, measuring worker concurrency. Previous runtimes close cleanly once in-flight frames (including `/classify`) finish |
+| `configure(settings, *, can_swap)` | Loads the next runtime before replacing the current one. Checks whether the swap can still go ahead and waits for outstanding frames before closing the old runtime |
+| `run_stage(index, rgb)` | Runs one stage of a 3.3 detector and returns its score and patch map |
+| `detection_info()` | Returns the Heavy download status and the last benchmark |
+| `benchmark(camera_count, include_heavy, cameras, progress)` | Tests synthetic views with the camera settings on the hub and reports progress |
+| `rescan_models()` | Checks an offline Heavy installation |
 | `take_notices()` | Drains `Notice` events raised by background hub threads (e.g. skipped GPU accelerator, unavailable/recovered live view). Polled by the engine ticker as `warning` events and read at boot into `startup_warnings` |
-| `screen(rgb)` | Checks whether Standard should score this view with the main detector |
-| `confirm(rgb)` | Checks the whole prepared view for a possible Standard alert and returns the highest alert threshold it supports |
+| `screen(rgb)` | Checks whether Standard 3.2 should score this view with the main detector |
+| `confirm(rgb)` | Checks the whole prepared view for a possible Standard 3.2 alert and returns the highest alert threshold it supports |
 | `infer(rgb)` | Runs `vision.preprocess`, executes the active runtime, and returns `vision.classify` |
 | `discover_cameras()` | Enumerates V4L2/AVFoundation/DirectShow devices plus pushed MediaMTX paths |
 | `open_camera(id, source)` | Returns a `FrameSource` once a first frame arrives (up to `OPEN_WAIT_S` = 25 s). RTSP/RTMP/WHEP pull through MediaMTX; HTTP MJPEG and local devices open via PyAV; `path` reads MediaMTX directly; `bambu` reads A1/P1 port-6000 streams. Unplayable non-video returns `no decoder for this stream`, MediaMTX rejections return `PrintGuard can't use that address`, and errors scrub credentials |
@@ -209,8 +213,9 @@ Cameras and printers are independent registries; monitors bind one camera and an
 |---|---|---|
 | `enabled` | `true` | Auto-detect with a printer, or whether it watches without one |
 | `override` | `null` | `true` or `false` while started or stopped by hand, with a printer only |
-| `threshold` | `0.85` for Standard, otherwise `0.75` | `0.05` to `0.95` |
-| `standard_vote` | `true` for new monitors unless given a consecutive count | Boolean, only used by Standard |
+| `sensitivity_by_model` | Empty map, which uses each model's recommendation | Model ID to an integer from 0 to 4 |
+| `threshold` | `0.85` for Standard 3.2, otherwise `0.75` | `0.05` to `0.95` |
+| `standard_vote` | `true` for new monitors unless given a consecutive count | Boolean, only used by Standard 3.2 |
 | `consecutive` | `3` | `1` to `30` |
 | `cooldown_s` | `60` | `0` to `600` |
 | `on_defect` | `"none"` | `"none"`, `"pause"`, `"cancel"` |
@@ -281,7 +286,7 @@ sequenceDiagram
     S->>P: grab the camera's freshest frame
     S->>V: transform (rotate, crop, adjust)
     S->>E: _infer_camera(camera, rgb)
-    E->>P: Score the view, screening and confirming for Standard
+    E->>P: Score the prepared view with the active detector
     P-->>E: classification and the highest threshold the whole view supports, for the monitors watching at the start
     E-->>S: result, supports
     S->>E: _on_result(camera, frame, result, supports)
@@ -309,8 +314,8 @@ sequenceDiagram
 [`engine/vision.py`](../printguard/engine/vision.py) prepares the camera picture for the model.
 
 1. `transform` rotates the picture, crops it in the rotated coordinates and adjusts brightness, contrast and sharpness.
-2. `squares` divides wide crops into overlapping squares (`SQUARE_OVERLAP = 0.2`, `LONGEST_RATIO = 4`). An uncropped camera uses one centre square. `/classify` tiles the full image.
-3. `preprocess` matches the torchvision evaluation steps. It resizes the short edge with bilinear interpolation, converts Legacy pictures to luminance, takes a centre crop and normalises with `metadata.json`. Standard and Legacy resize to 256 pixels and crop to 224. Light resizes to 293 and crops to 256.
+2. For the previous models, `squares` divides wide crops into overlapping squares (`SQUARE_OVERLAP = 0.2`, `LONGEST_RATIO = 4`). An uncropped camera uses one centre square. `/classify` tiles the full image.
+3. For those models, `preprocess` matches the torchvision evaluation steps. It resizes the short edge with bilinear interpolation, converts Legacy pictures to luminance, takes a centre crop and normalises with `metadata.json`. Standard and Legacy resize to 256 pixels and crop to 224. Light resizes to 293 and crops to 256.
 4. `scheduler.infer_squares` uses the highest risk score. A non-finite output raises an inference error.
 
 `adjust` processes frames in cache-friendly blocks (`ADJUST_BLOCK_PIXELS = 32,768`, with a 1-row border for sharpening) so float32 temporaries (~400 KB) stay inside a Raspberry Pi 5 core's 512 KB L2 cache. Brightness and contrast fuse into one multiply-add and box blur separates into row/column passes (within 1 pixel level of unfused math). Median Pi 5 timings at brightness 1.1, contrast 1.05, sharpness 0.5:
@@ -322,11 +327,25 @@ sequenceDiagram
 | 2304×1296 | 225 | 45 |
 | 3840×2160 | 642 | 146 |
 
-Standard and Light end with a temperature-scaled sigmoid so their output is directly a calibrated `defect_score`; Legacy computes `0.5 * (1 + tanh((success² - failure²) / 2))` in float64 against its two class prototypes. All three use `0.5` as the decision boundary.
+Standard 3.2 and Light 3.2 end with a temperature-scaled sigmoid so their output is directly a calibrated `defect_score`; Legacy computes `0.5 * (1 + tanh((success² - failure²) / 2))` in float64 against its two class prototypes. All three use `0.5` as the decision boundary.
 
 `_on_result` fans out each inference to the monitors on that camera that have watched the same print since before the scheduler asked for the frame, so a frame from before a print started never counts against it. It records into in-memory [`engine/history.py`](../printguard/engine/history.py) (1,440 one-minute rollup buckets = 24 hours of watching, plus the latest 50 alerts). Alert snapshots persist on disk via [Print reviews](#print-reviews).
 
-### How Standard checks a frame
+### How the new detectors check a frame
+
+[`engine/detector.py`](../printguard/engine/detector.py) uses the whole transformed view. The first stage looks for changes across the picture. If its reading passes the model's cut-off, the second stage looks at the same frame. A skipped frame scores zero and never goes into the second stage's history.
+
+The detector keeps the two previous readings and the lowest values so far in each patch. It gives the latest reading 65% of the weight and the stronger of the previous two 35%. The result can't exceed the current reading. A single reading 1.2 above the selected cut-off can trigger an alert on its own. These calculations use the model's raw scores. The dashboard gets a score from 0 to 1, with 0.5 at the recommended setting.
+
+Each monitor applies its own sensitivity. An automatic pause or cancellation needs a second frame. [Second opinion](monitoring.md#how-a-defect-becomes-an-alert) can still dismiss the alert.
+
+### Running a benchmark
+
+`benchmark.start` takes `camera_count` and `include_heavy`. The test runs while the hub is idle and uses synthetic pictures. Each camera's adjustments and detection rate are part of the test. Starting detection cancels the benchmark. `benchmark.cancel` takes the current `run_id`.
+
+The dashboard reads `detection` from the state event. A completed run includes estimates per camera and recommendations for `speed`, `balanced` and `accuracy`. Changing priority reuses the timings. `benchmark.apply` takes `run_id`, `candidate_id` and `priority`. The camera count only applies to that test.
+
+### How Standard 3.2 checks a frame
 
 1. MobileNetV4 checks each view unless a monitor on that camera had a hit in the last two readings. Skipped views score zero.
 2. TinyViT scores the remaining views. The highest score counts. Monitors on the same camera share this work.
@@ -640,6 +659,8 @@ printguard/
     gcode.py         G-code / bgcode / 3mf metadata, thumbnails and temperature shifting
     layers.py        current layer text and top-down toolpath previews
     verification.py  private checks for alerts and suspected failure types
+    benchmark.py     camera workloads and model recommendations
+    detector.py      two-stage scoring and sensitivity
     scheduler.py     max-min fair inference scheduler
     vision.py        image transforms, preprocessing, square tiling and scoring
     history.py       in-memory risk buckets and alert log
@@ -663,6 +684,8 @@ printguard/
     app.py           FastAPI routes, WebSockets, HLS proxy, host/origin and plugin middleware
     platform.py      hub Platform implementation
     public_network.py DNS-pinning public-only client for plugins without net:local
+    benchmark.py     isolated hardware tests and saved results
+    model_store.py   optional model downloads and verification
     inference.py     model loading, runtime selection and worker benchmarking
     events.py        per-WebSocket event queue with state/result conflation
     publish.py       RTSP publisher for browser, MJPEG, USB and Bambu feeds
@@ -685,7 +708,7 @@ web/                 React + Tailwind dashboard (presentation only)
   scripts/           static plugin permission linter
 feedback-worker/     Cloudflare Worker + R2 training inbox and pull script
 plugins/             official plugins, catalogue.json, plugin.d.ts, schema.py and pin.py
-models/              legacy/, light/ and standard/ TFLite + ONNX models, metadata and the weights licence
+models/              bundled models, Heavy download details and the previous weights licence
 tests/               pytest suite (engine simulation, adapters, hub, plugin sandbox) and saved_states/ from earlier releases
 packaging/           PyInstaller spec, build.sh (PyInstaller, then Velopack's vpk), notarise.sh, macOS entitlements, Windows config and the SignPath artifact configuration
 templates/           Unraid Community Applications template

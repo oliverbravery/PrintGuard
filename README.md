@@ -18,16 +18,15 @@ I built **PrintGuard** because my prints kept coming loose from the bed and I wa
 
 All you need is a camera and a computer running PrintGuard. If you link your printer, PrintGuard can also pause or cancel a failing print. Detection runs locally without a subscription.
 
-I recommend Standard, the default model in 3.2.0. I tested all three models by replaying 4,691 saved frames from 268 prints on 52 hubs.
+I'd start with Standard. On the same saved prints it caught 39.6% more failures than Standard 3.2 and flagged 42.1% fewer good prints.
 
-| | Standard | Light | Legacy |
-|---|---|---|---|
-| Failed prints caught | 26 of 47 | 17 of 47 | 0 of 47 |
-| Good prints flagged | 7 of 221 | 13 of 221 | 4 of 221 |
-| ONNX weights | 49.1 MiB | 9.5 MiB | 4.8 MiB |
-| Mean per frame, one M1 Max CPU thread | 26.1 ms | 13.7 ms | 8.4 ms |
+| | Light | Standard | Heavy |
+|---|---:|---:|---:|
+| Failures caught | 50.5% | 72.0% | 79.6% |
+| Good prints flagged | 3.7% | 2.6% | 3.0% |
+| Checks per second on my Raspberry Pi 5 | 36.6 | 14.4 | 1.6 |
 
-Standard missed 21 of the 47 failures in that test. Results on a live feed will vary. Light uses less CPU time and Legacy is my original model. See [how I tested them](docs/hardware.md#detection-models).
+I measured [detection and speed separately](docs/hardware.md#detection-models). Heavy caught the most failures, but a single frame took up to 2.3 seconds on my Pi. You can [benchmark your hub](docs/hardware.md#benchmarking-your-hub) to see how often it can check each camera.
 
 ![PrintGuard dashboard: three cameras at a glance, one print mid-failure and auto-paused](docs/assets/dashboard.png)
 
@@ -36,7 +35,7 @@ Standard missed 21 of the 47 failures in that test. Results on a live feed will 
 - Watches as many cameras as your hardware can keep up with.
 - Sends a snapshot when it spots a failure such as spaghetti or a part coming loose.
 - Warns you if a camera freezes or a printer stops responding.
-- Lets you set a different alert threshold and action for each printer.
+- Lets you set the sensitivity and action for each printer.
 - Shows print progress and temperatures on your phone or computer.
 - Lets you preview sliced files and start prints from the dashboard.
 - Works with [Home Assistant](#home-assistant) and [JavaScript plugins](#plugins).
@@ -111,9 +110,9 @@ See how to [connect your printer](docs/printers.md), [add a camera](docs/cameras
 
 ## Tune every monitor
 
-Select a monitor and open Tune to choose when PrintGuard should act. On a new install, Standard checks the latest frame and the two before it. The latest frame and at least one of the others need to score 0.85 or more. Standard then checks the whole view.
+Select a monitor and open Tune to choose when PrintGuard should act. With the new models, one picture can trigger an alert. Before pausing or cancelling a print for a defect, PrintGuard waits for a second picture that shows the problem.
 
-If you get a false alarm, open History to see the snapshot and risk score. You can [adjust the threshold](docs/monitoring.md#choosing-values) for that camera or [ask a second model to check](plugins/second-opinion).
+If you get a false alarm, open History to see the snapshot and risk score. You can [adjust the sensitivity](docs/monitoring.md#choosing-values) for that camera or [ask a second model to check](plugins/second-opinion).
 
 ![The selected monitor: its feed, live risk, temperatures, pause and cancel, with the Tune and Preheat panes beside them](docs/assets/printer-detail.png)
 
@@ -174,7 +173,7 @@ Open the guide with the ? button in the top bar.
 
 ## Hardware acceleration
 
-You can run detection on a Raspberry Pi without a separate GPU. I haven't benchmarked the new Standard on a Pi yet. PrintGuard tests [LiteRT](https://github.com/google-ai-edge/LiteRT) and [ONNX Runtime](https://onnxruntime.ai/) at startup and uses the faster one. ONNX Runtime can use Core ML, Windows ML, OpenVINO or TensorRT depending on your hardware.
+You can run detection on a Raspberry Pi without a separate GPU. Light and Standard come with PrintGuard. Heavy needs a one-off download on the hub. All three run locally.
 
 For Docker with an Intel or NVIDIA GPU, use the matching image.
 
@@ -234,4 +233,4 @@ You can turn off update checks and automatic downloads under Updates in Settings
 
 PrintGuard and the Legacy model are licensed under [GPL-2.0-only](LICENSE.md).
 
-The **Standard** and **Light** detection model weights under `models/` are separately dual-licensed under `AGPL-3.0-only` and a commercial licence: see [models/LICENSE.md](models/LICENSE.md). Self-hosted PrintGuard is explicitly permitted to bundle and run them under `GPL-2.0-only`, and open-source `AGPL-3.0-only` projects may use them directly with attribution. Closed-source products, proprietary firmware and hosted third-party services require a commercial licence.
+The previous **Standard** and **Light** weights in `models/standard/` and `models/light/` are separately dual-licensed under `AGPL-3.0-only` and a commercial licence: see [models/LICENSE.md](models/LICENSE.md). Self-hosted PrintGuard is explicitly permitted to bundle and run them under `GPL-2.0-only`, and open-source `AGPL-3.0-only` projects may use them directly with attribution. Closed-source products, proprietary firmware and hosted third-party services require a commercial licence.

@@ -36,13 +36,15 @@ If your build plate keeps setting off false alarms, you can ask a second model t
 | Identify failures | Adds a suspected cause to the snapshot in History and publishes it over [MQTT](api.md#home-assistant). This can send pictures even with notifications off |
 | Both | One request checks the alert and asks what went wrong |
 
-A second model can miss a real failure. If you use Identify failures on its own, a pause or cancellation goes ahead straight away. An alert-only notification waits for the result so it can include the suspected cause, even if the model thinks the print looks fine.
+A second model can miss a real failure. If you use Identify failures on its own, PrintGuard doesn't wait for a diagnosis before acting. An alert-only notification waits for the result so it can include the suspected cause, even if the model thinks the print looks fine.
 
 Dismissed alerts still appear on the dashboard and in History. MQTT and other plugins also receive them, so a plugin can still send its own notification. On monitors set to pause or cancel, these updates come after the check. Fault warnings and [pauses for a lost camera](#faults-and-the-grace-period) never wait.
 
 ### How long a check takes
 
-Your print keeps running while PrintGuard waits. The default is 20 seconds. Adjust Wait up to between 10 and 60 seconds if your model needs more or less time. The change applies to the next check. The hub runs two checks at once and counts time spent waiting for a slot.
+If you use a 3.3 model and ask PrintGuard to pause or cancel, it first waits for [a second frame](monitoring.md#how-a-defect-becomes-an-alert). A plugin can't turn an unconfirmed alert into a pause or cancellation.
+
+Your print keeps running while the plugin checks the picture. The default wait for the plugin is 20 seconds. Adjust Wait up to between 10 and 60 seconds if your model needs more or less time. The change applies to the next check. The hub runs two checks at once and counts time spent waiting for a slot.
 
 If the model's unsure, the picture is missing or the check fails or times out, PrintGuard goes ahead as usual. Changing verifier during a check also lets the alert through. On shutdown the hub allows five seconds for a pending alert to go ahead unchecked.
 

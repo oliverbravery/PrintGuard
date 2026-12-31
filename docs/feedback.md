@@ -22,7 +22,7 @@ After a print you can flag failures, correct false alarms and send me examples t
 |---|---|
 | Optional build plate photo | One, kept separately from the failure labels |
 | Frames that triggered a defect alert | Up to the last 40 |
-| The flagged frames that built up to an alert, including a hit before a one-frame gap with Standard | All of them for the first alert of each streak, up to 60, dropping the oldest alert's first |
+| The flagged frames that built up to an alert, including a hit before a one-frame gap with Standard 3.2 | All of them for the first alert of each streak, up to 60, dropping the oldest alert's first |
 | Spikes, the highest-scoring frames at or over the alert threshold that didn't trigger an alert (at least a minute apart) | Up to 5 |
 | Near misses, the highest-scoring frames that stayed below the alert threshold (at least a minute apart) | Up to 5 |
 | Regular frames spread evenly across the print | Up to 19, starting at one per minute |
@@ -112,8 +112,8 @@ For a regular review, you can check what's included before you click Send.
 | Your selection | Pictures and labels, including any frames you add from the recording |
 | Earlier pictures | Up to two unlabelled pictures per frame, about 15 and 60 seconds earlier, with their time offsets. They're 320 pixels on the shorter side. Frames leading up to an alert don't get extra pictures |
 | Score history | Sent once with the first frame, together with the model, alert settings and IDs of the alerts you share. Longer prints use wider intervals to fit 32 KB |
-| Each frame | Time, score, frame type, model, runtime, consecutive count, crop status, printer status and progress |
-| Monitor settings | Threshold, consecutive count, cooldown, printer action and whether Standard used Two out of three when it scored the frame |
+| Each frame | Time, score, frame type, model (including which Heavy setting you used), runtime, consecutive count, whether the picture was split into squares, printer status and progress |
+| Monitor settings | The threshold in use when the frame was scored, consecutive count, cooldown, printer action and whether Standard 3.2 used Two out of three |
 | Alerts | What PrintGuard did, whether you resumed a paused print and the alert ID linking the frames that led up to it |
 | Print details | [How the print ended](printers.md#how-a-print-ended) if known, printer integration, optional printer model and PrintGuard version |
 | Identifiers | A random ID for each print and frame, plus a random hub ID created the first time you send |

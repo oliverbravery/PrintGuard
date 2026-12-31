@@ -2,6 +2,19 @@
 
 I use each version's entry here as its GitHub release notes. I follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - Unreleased
+
+### Added
+
+- You can benchmark the models on your hub during setup or under Detection in Settings. Pick Faster checks, Balanced or Catch more failures to see which model I'd use with your cameras.
+- I've added Heavy as an optional download. You can include it when you run the benchmark.
+- Each monitor remembers how sensitive you want each model to be. You can see how often I got false alarms at each setting and go back to the one I recommend.
+
+### Changed
+
+- I've updated Light and Standard for new installs. If you update, you keep your current model and settings until you change them.
+- The new models can alert you on a single frame. PrintGuard waits for a second frame before it pauses or cancels a print for a defect.
+
 ## [3.2.0] - 2026-12-27
 
 ### Added
