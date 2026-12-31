@@ -58,7 +58,7 @@
       "name": "Progress reports",
       "description": "Sends how far a print has got and how many defects it has seen, as often as you ask.",
       "author": "oliverbravery",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "icon": "icon.png",
       "media": [
         "shots/settings.png"
@@ -73,11 +73,11 @@
       "platforms": [],
       "repo": "oliverbravery/PrintGuard",
       "path": "plugins/progress-reports",
-      "ref": "399375cb4e669180de2fb8a2cffd636f9b7f5d4a",
+      "ref": "70cb6cf2b7b8f72c4c4a91a33cb322b1ed0f74c8",
       "digests": {
-        "plugin.json": "18efb817e7f465f18246e166b7d1224226c1b11215d29da6758ecb39abdd1b3c",
-        "plugin.js": "20b57c627bc6337c52ff0eef8cae642e2b2e38817fe1a9a402d089a9fa942a48",
-        "worker.js": "3f52ed6e12ee4346105482aa0a83b703d88b8cd0e940c062ee4c74e0ba468cad"
+        "plugin.json": "65c420b01a915409828a2bc6dbe9624114c56880f0802aee9d1585e1e3899204",
+        "plugin.js": "c0019f256e27af3d652f3f887f64863409c9b0f9c5b962bcc113973df8a26f0d",
+        "worker.js": "ff0c67cb8a46aee4b8ea890d03027be653b2ac480f6cbd6e4cbda42af2b7dc07"
       }
     },
     {
