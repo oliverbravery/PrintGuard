@@ -4,7 +4,7 @@ Copyright (C) 2026 Oliver Bravery
 
 ## Scope
 
-I haven't published the 3.3 weights. [These questions](#what-isnt-settled) are still open.
+I haven't published the 3.3 weights.
 
 | Files | What they are | Terms |
 |---|---|---|
@@ -58,12 +58,14 @@ To request a commercial licence, contact Oliver Bravery at `dev@oliverbravery.uk
 
 ### What the dual licence covers
 
-For 3.3 the dual licence covers PrintGuard's own contributions, and only as far as Oliver Bravery can license them independently:
+For 3.3 the dual licence only covers the parts of PrintGuard I can license independently.
 
 - The three `-standalone.onnx` classifiers.
 - PrintGuard's changes to `light-3.3/fast-deep.onnx` and `heavy-3.3/d2dense8.onnx`. Section 4 of [Apache-2.0](Apache-2.0.txt) allows separate terms for them while its conditions are met.
 
-It covers no DINOv3 encoder, including the encoder blocks I trained further for Light. A commercial licence from Oliver Bravery covers the same contributions and no more. It can't grant rights in Meta's encoders or in the upstream FasterNet and DINOv2 weights.
+I trained Standard's classifiers with the encoder frozen. Heavy reuses one of them. I trained Light's classifier alongside the last four encoder blocks. The smaller models, including Light's FasterNet stage, also learnt from DINOv3 predictions.
+
+Neither option grants rights to Meta's encoders, including the blocks I trained further for Light, or to the upstream FasterNet and DINOv2 weights. Meta's terms still apply to anything its licence covers.
 
 `AGPL-3.0-only` allows commercial use by anyone who meets its conditions, so the commercial licence is an alternative I offer, not something every business needs.
 
@@ -89,18 +91,6 @@ These two files hold upstream weights under `Apache-2.0`, whose text is in [Apac
 | `heavy-3.3/d2dense8.onnx` | [DINOv2 ViT-L/14 with registers](https://huggingface.co/timm/vit_large_patch14_reg4_dinov2.lvd142m), Copyright (c) Meta Platforms, Inc. and affiliates, [`Apache-2.0`](https://github.com/facebookresearch/dinov2/blob/main/LICENSE) | Meta's weights as trained, joined to PrintGuard's classifier. Converted to ONNX with PrintGuard's input scaling, with the weights of its linear layers stored as 8-bit integers |
 
 Both came through [timm](https://github.com/huggingface/pytorch-image-models), Copyright 2019 Ross Wightman, `Apache-2.0`.
-
-### What isn't settled
-
-I haven't had legal advice on the 3.3 models. The weights aren't in this repository or in any release.
-
-- I kept Meta's encoders fixed while training Standard's two classifiers. Heavy uses one of them. I trained Light's classifier alongside the last four blocks of its encoder. I couldn't find a statement from Meta on whether its licence covers classifiers trained either way. If it does, Meta's terms apply whatever this file says.
-- The compact models, including Light's FasterNet stage, learnt partly from DINOv3 predictions. As of 31 December 2026, [the question of whether Meta's licence covers them](https://github.com/facebookresearch/dinov3/issues/388) was unanswered.
-- FasterNet's timm model card says `Apache-2.0`. The authors' repository had no licence file when I checked on 31 December 2026.
-- I follow Meta's website, which asks for a prominent "Built with DINOv3". The copy in Meta's repository doesn't. It's unclear which text applies.
-- I still need to check whether the weights count as separate works when packaged in the same image or installer as PrintGuard (`GPL-2.0-only`).
-- I trained the 3.3 models on pictures sent from versions 3.1.0 to 3.2.0, among others. [I told those contributors](../docs/feedback.md#where-your-pictures-go) the models were open source under AGPL-3.0. I still need to check whether that allows an encoder under Meta's licence.
-- I haven't checked what source `AGPL-3.0-only` requires someone to publish for a classifier file.
 
 ## Upstream notices for the earlier Standard and Light
 

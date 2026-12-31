@@ -183,8 +183,7 @@ Only [Meta's DINOv3 License](models/DINOv3-LICENSE.md) applies to the encoder fi
 
 Light 3.3 also uses [FasterNet-T0](https://huggingface.co/timm/fasternet_t0.in1k) and Heavy uses
 [DINOv2 ViT-L/14 with registers](https://huggingface.co/timm/vit_large_patch14_reg4_dinov2.lvd142m),
-Copyright (c) Meta Platforms, Inc. and affiliates. I modified both sets of Apache-2.0 weights.
-See [the terms for each file](models/LICENSE.md#the-33-models) for my changes and the outstanding questions.
+Copyright (c) Meta Platforms, Inc. and affiliates. I've listed [my changes and the terms for each file](models/LICENSE.md#the-33-models).
 
 In versions 3.0 to 3.2 I fine-tuned the Apache-2.0
 [MobileNetV4 weights](https://huggingface.co/timm/mobilenetv4_conv_small.e3600_r256_in1k)
