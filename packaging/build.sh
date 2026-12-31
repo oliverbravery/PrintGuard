@@ -40,6 +40,7 @@ case "$(uname -s)" in
 esac
 
 build_app() {
+  uv run --locked --extra desktop scripts/stage_models.py
   rm -rf dist build/desktop build/pyinstaller
   mkdir -p build/desktop
 

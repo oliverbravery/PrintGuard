@@ -9,14 +9,16 @@ import importlib.util
 import json
 import os
 import shutil
+import threading
 from functools import partial
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import httpx
 import pytest
+from tiny_models import repin
 
-from printguard.engine.detector import MODELS
+from printguard.engine.detector import HEAVY, MODELS
 from printguard.server import model_store
 from printguard.server.model_store import ModelStore
 
@@ -24,9 +26,15 @@ REPO = Path(__file__).resolve().parent.parent
 WEIGHTS = os.urandom(300_000)
 SCREEN = b"standard's screen"
 
-_spec = importlib.util.spec_from_file_location("package_models", REPO / "scripts" / "package_models.py")
-package_models = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(package_models)
+
+def _script(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(name, REPO / "scripts" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+package_models, stage_models = _script("package_models"), _script("stage_models")
 
 
 class Release:
@@ -78,9 +86,8 @@ class Hub:
         for folder in (exports, self.models / "standard-3.3", self.data):
             folder.mkdir(parents=True)
         (exports / "d2dense8.onnx").write_bytes(WEIGHTS)
-        (exports / "check.onnx").write_bytes(SCREEN)
         (self.models / "standard-3.3" / "check.onnx").write_bytes(SCREEN)
-        self.catalogue = package_models.package(exports, self.feed, self.models / "catalogue.json")["heavy-3.3"]
+        self.catalogue = package_models.package(exports, self.feed, self.models / "catalogue.json")[HEAVY]
         self.asset = self.feed / self.catalogue["download"]["asset"]
         self.folder = self.data / "models" / "heavy-3.3"
         self.weights = self.folder / "d2dense8.onnx"
@@ -99,6 +106,7 @@ def hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Hub:
     monkeypatch.delenv("PRINTGUARD_MODEL_FEED", raising=False)
     monkeypatch.setattr(model_store, "CPU_INFO", tmp_path / "cpuinfo")
     monkeypatch.setattr(model_store, "CHUNK_BYTES", 10_000)
+    repin(monkeypatch, {"standard-3.3/check.onnx": SCREEN, "heavy-3.3/d2dense8.onnx": WEIGHTS})
     return Hub(tmp_path)
 
 
@@ -274,7 +282,7 @@ async def test_oversized_download_is_refused(hub: Hub, release: Release) -> None
 async def test_archive_holding_another_model_is_refused(hub: Hub, local_feed: Release) -> None:
     hub.asset.write_bytes(gzip.compress(b"another model"))
     entry = {**hub.catalogue, "download": {**hub.catalogue["download"], **package_models.pin(hub.asset)}}
-    (hub.models / "catalogue.json").write_text(json.dumps({"heavy-3.3": entry}))
+    (hub.models / "catalogue.json").write_text(json.dumps({HEAVY: entry}))
     store = hub.store()
     with pytest.raises(ValueError, match="doesn't hold the model"):
         await hub.install(store)
@@ -287,11 +295,13 @@ async def test_low_space_blocks_before_anything_is_requested(hub: Hub, release: 
     needed = store.status()["required_bytes"]
     assert needed == hub.asset.stat().st_size + len(WEIGHTS) + model_store.SPARE_BYTES
     _free(monkeypatch, needed - 1)
+    store.refresh()
     assert "free space" in store.status()["blocked"]
     with pytest.raises(RuntimeError, match="free space"):
         await hub.install(store)
     assert release.requests == []
     _free(monkeypatch, needed)
+    store.refresh()
     assert store.status()["blocked"] is None
 
 
@@ -372,9 +382,79 @@ async def test_model_changed_or_removed_after_checking_is_not_installed(hub: Hub
     store = hub.store()
     await hub.install(store)
     hub.weights.write_bytes(bytes(len(WEIGHTS)))
+    store.refresh()
     assert store.status()["installed"] is False
+    await hub.install(store)
+    assert hub.weights.read_bytes() == WEIGHTS
     hub.weights.unlink()
+    store.rescan()
     assert store.status()["installed"] is False
+    await hub.install(store)
+    assert store.status()["installed"] is True
+
+
+async def test_status_never_touches_the_disk(hub: Hub, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It is part of every state event, and raised once the folder had gone."""
+    store = hub.store()
+    before = store.status()
+    shutil.rmtree(hub.data)
+    with monkeypatch.context() as patched:
+        for name in ("stat", "is_file", "open", "mkdir"):
+            patched.setattr(Path, name, None)
+        patched.setattr(shutil, "disk_usage", None)
+        assert store.status() == before
+
+
+@pytest.mark.parametrize("again", ["install", "rescan"])
+async def test_a_models_folder_that_has_gone_is_made_again(hub: Hub, local_feed: Release, again: str) -> None:
+    store = hub.store()
+    await hub.install(store)
+    shutil.rmtree(hub.data)
+    if again == "install":
+        await hub.install(store)
+        assert hub.weights.read_bytes() == WEIGHTS
+    else:
+        store.rescan()
+        assert hub.folder.is_dir()
+    assert store.status()["installed"] is (again == "install")
+
+
+@pytest.mark.parametrize("packed", [False, True])
+async def test_a_file_put_in_the_folder_installs_offline(hub: Hub, release: Release, packed: bool) -> None:
+    store = hub.store()
+    dropped = hub.folder / hub.asset.name if packed else hub.weights
+    dropped.write_bytes(hub.asset.read_bytes() if packed else WEIGHTS)
+    await hub.install(store)
+    assert store.status()["installed"] is True and hub.weights.read_bytes() == WEIGHTS
+    assert release.requests == [] and hub.progress == []
+
+
+@pytest.mark.parametrize("step", ["_verify", "_unpack"])
+async def test_cancelling_again_keeps_the_lock_until_the_thread_stops(
+    hub: Hub, local_feed: Release, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """The user and a print starting can both cancel, and the second let another install in beside the first's thread."""
+    store = hub.store()
+    entered, release = threading.Event(), threading.Event()
+
+    def held(stop: threading.Event) -> None:
+        entered.set()
+        release.wait(10)
+
+    monkeypatch.setattr(store, step, held)
+    installing = asyncio.create_task(hub.install(store))
+    await asyncio.to_thread(entered.wait, 10)
+    for _ in range(3):
+        installing.cancel()
+        await asyncio.sleep(0.02)
+        assert not installing.done()
+        with pytest.raises(RuntimeError, match="already"):
+            store.rescan()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await installing
+    monkeypatch.undo()
+    store.rescan()
 
 
 async def test_missing_standard_screen_blocks_heavy(hub: Hub, release: Release) -> None:
@@ -401,13 +481,40 @@ def test_speed_is_only_estimated_on_a_pi_5(hub: Hub, cpuinfo: str, expected: flo
 
 def test_packaging_is_reproducible(hub: Hub, tmp_path: Path) -> None:
     again = package_models.package(tmp_path / "exports", tmp_path / "again", tmp_path / "again.json")
-    assert again["heavy-3.3"] == hub.catalogue
+    assert again[HEAVY] == hub.catalogue
     assert (tmp_path / "again" / hub.asset.name).read_bytes() == hub.asset.read_bytes()
 
 
-def test_shipped_catalogue_pins_the_files_the_detector_runs() -> None:
-    entry = json.loads((REPO / "models" / "catalogue.json").read_text())["heavy-3.3"]
-    pinned = {file["file"]: (file["bytes"], file["sha256"]) for file in (entry["screen"], entry)}
-    assert pinned == {stage["file"]: (stage["bytes"], stage["sha256"]) for stage in MODELS["heavy-3.3"]["stages"]}
-    assert package_models.pin(REPO / "models" / entry["screen"]["file"]) == {key: entry["screen"][key] for key in ("bytes", "sha256")}
-    assert entry["download"]["url"] == f"https://github.com/oliverbravery/PrintGuard/releases/download/v3.3.0/{entry['download']['asset']}"
+def test_packaging_refuses_another_export(hub: Hub, tmp_path: Path) -> None:
+    (tmp_path / "exports" / "d2dense8.onnx").write_bytes(b"another export")
+    with pytest.raises(SystemExit, match="pinned hash"):
+        package_models.package(tmp_path / "exports", tmp_path / "again", tmp_path / "again.json")
+    assert not (tmp_path / "again").exists()
+
+
+def test_shipped_catalogue_only_adds_what_the_detector_does_not_pin() -> None:
+    entry = json.loads((REPO / "models" / "catalogue.json").read_text())[HEAVY]
+    assert set(entry) == {"download", "estimated_fps"}
+    assert entry["estimated_fps"] == {"Raspberry Pi 5": package_models.PI_5_CHECKS_PER_S}
+    assert entry["download"]["asset"] == f"{HEAVY}-{Path(MODELS[HEAVY]['stages'][1]['file']).name}.gz"
+    assert entry["download"]["url"] == f"{package_models.RELEASE_URL}/{entry['download']['asset']}"
+
+
+def test_packages_need_all_four_bundled_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {stage["file"]: stage["file"].encode() for model in ("light-3.3", "standard-3.3") for stage in MODELS[model]["stages"]}
+    repin(monkeypatch, files)
+    exports, models = tmp_path / "exports", tmp_path / "models"
+    exports.mkdir()
+    models.mkdir()
+    with pytest.raises(SystemExit) as refused:
+        stage_models.stage(None, models)
+    assert len(files) == 4 and all(file in refused.value.code for file in files)
+
+    for file, data in files.items():
+        (exports / Path(file).name).write_bytes(data)
+    stage_models.stage(exports, models)
+    stage_models.stage(None, models)
+    (models / "light-3.3" / "mini.onnx").write_bytes(b"another export")
+    with pytest.raises(SystemExit) as refused:
+        stage_models.stage(None, models)
+    assert "mini.onnx" in refused.value.code and "check.onnx" not in refused.value.code

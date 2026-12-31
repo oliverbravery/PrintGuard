@@ -1,6 +1,6 @@
 """Packages the downloadable Heavy model and pins it in the model catalogue.
 
-Run it with the folder holding the exported models and the folder to write the
+Run it with the folder holding ``d2dense8.onnx`` and the folder to write the
 release assets to. Nothing is uploaded:
 
     uv run --locked scripts/package_models.py path/to/exports path/to/feed
@@ -13,16 +13,16 @@ import gzip
 import hashlib
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
-MODEL = "heavy-3.3"
-WEIGHTS = "d2dense8.onnx"
-SCREEN = "check.onnx"
-SCREEN_FOLDER = "standard-3.3"
+from printguard.engine.detector import HEAVY, MODELS
+from printguard.server.model_store import matches
+
 RELEASE_URL = "https://github.com/oliverbravery/PrintGuard/releases/download/v3.3.0"
-PI_5_CHECKS_PER_S = 1.3
-"""A cautious guess until a Pi 5 has been measured on the shipped files."""
+PI_5_CHECKS_PER_S = 1.1
+"""One camera in the running app on a Pi 5 got 1.14, on the normal profile."""
 
 CATALOGUE = Path(__file__).resolve().parent.parent / "models" / "catalogue.json"
 
@@ -44,24 +44,25 @@ def package(exports: Path, feed: Path, catalogue: Path) -> dict[str, Any]:
     """Writes the release asset and the catalogue that pins it.
 
     Args:
-        exports: The folder holding the exported models.
+        exports: The folder holding the exported model.
         feed: The folder the release asset is written to.
         catalogue: The catalogue file to write.
 
     Returns:
         The catalogue.
     """
+    stage = MODELS[HEAVY]["stages"][1]
+    weights = exports / Path(stage["file"]).name
+    if not matches(weights, stage):
+        sys.exit(f"{weights} doesn't match its pinned hash")
     feed.mkdir(parents=True, exist_ok=True)
-    asset = feed / f"{MODEL}-{WEIGHTS}.gz"
-    compress(exports / WEIGHTS, asset)
+    asset = feed / f"{HEAVY}-{weights.name}.gz"
+    compress(weights, asset)
     entry = {
-        "file": f"{MODEL}/{WEIGHTS}",
-        **pin(exports / WEIGHTS),
         "download": {"asset": asset.name, "url": f"{RELEASE_URL}/{asset.name}", **pin(asset)},
-        "screen": {"file": f"{SCREEN_FOLDER}/{SCREEN}", **pin(exports / SCREEN)},
         "estimated_fps": {"Raspberry Pi 5": PI_5_CHECKS_PER_S},
     }
-    contents = {MODEL: entry}
+    contents = {HEAVY: entry}
     catalogue.write_text(json.dumps(contents, indent=2) + "\n")
     return contents
 

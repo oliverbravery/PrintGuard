@@ -10,10 +10,10 @@ from pathlib import Path
 import numpy as np
 import onnxruntime as ort
 import pytest
+from tiny_models import REPO_MODELS, needs_weights
 
 from printguard.engine.detector import MODELS, Detector, preprocess, synthetic, threshold, validate
 
-MODELS_ROOT = Path(__file__).parent.parent / "models"
 REFERENCE = json.loads((Path(__file__).parent / "detector_reference.json").read_text())
 PROFILES = [(model, profile) for model, spec in MODELS.items() for profile in spec["profiles"]]
 
@@ -131,12 +131,10 @@ def test_validate_stays_short(model, most):
     assert calls.count(1) == (1 if model == "heavy-3.3" else 3)
 
 
-@pytest.mark.parametrize("model", ["light-3.3", "standard-3.3"])
+@pytest.mark.parametrize("model", [needs_weights("light-3.3"), needs_weights("standard-3.3")])
 def test_staged_weights_reach_the_reference_decisions(model):
     stages = MODELS[model]["stages"]
-    paths = [MODELS_ROOT / stage["file"] for stage in stages]
-    if not all(path.exists() for path in paths):
-        pytest.skip("run scripts/stage_models.py to test the weights")
+    paths = [REPO_MODELS / stage["file"] for stage in stages]
     for path, stage in zip(paths, stages, strict=True):
         assert (path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest()) == (stage["bytes"], stage["sha256"])
     sessions = [ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]) for path in paths]

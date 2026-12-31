@@ -17,7 +17,10 @@ from PIL import Image, ImageDraw
 
 from .detector_data import GOLDEN, MODELS
 
-__all__ = ["MODELS", "Detector", "preprocess", "synthetic", "threshold", "validate"]
+__all__ = ["HEAVY", "MODELS", "Detector", "preprocess", "synthetic", "threshold", "validate"]
+
+HEAVY = "heavy-3.3"
+"""The one model that is downloaded, so its files are kept in the data directory."""
 
 BORDER_PENALTY = 0.4
 POOL_SHARPNESS = 2.5

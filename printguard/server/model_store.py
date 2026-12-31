@@ -12,15 +12,15 @@ import os
 import shutil
 import threading
 import zlib
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
 from typing import Any, AsyncIterator, BinaryIO, Callable, Iterator
 
 import httpx
 
 from ..engine import logs
+from ..engine.detector import HEAVY, MODELS
 
-HEAVY = "heavy-3.3"
 CHUNK_BYTES = 1024 * 1024
 DOWNLOAD_TIMEOUT_S = 30.0
 SPARE_BYTES = 64 * 1024 * 1024
@@ -44,8 +44,29 @@ async def _read_chunks(handle: BinaryIO) -> AsyncIterator[bytes]:
         yield chunk
 
 
+def matches(path: Path, pinned: dict[str, Any], stop: threading.Event | None = None) -> bool:
+    """Says whether a file is the pinned one.
+
+    Args:
+        path: The file to read.
+        pinned: The ``bytes`` and ``sha256`` it should have.
+        stop: Set to give up early, which returns False.
+
+    Returns:
+        Whether the size and hash both match.
+    """
+    stop = stop or threading.Event()
+    if path.stat().st_size != pinned["bytes"]:
+        return False
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while not stop.is_set() and (chunk := handle.read(CHUNK_BYTES)):
+            digest.update(chunk)
+    return digest.hexdigest() == pinned["sha256"]
+
+
 async def _until_stopped(work: Callable[[threading.Event], Any]) -> Any:
-    """Runs work on a thread and, when cancelled, waits for the thread to stop.
+    """Runs work on a thread and, however often it's cancelled, waits for the thread to stop.
 
     Args:
         work: Called with the event that is set once it should give up.
@@ -54,20 +75,24 @@ async def _until_stopped(work: Callable[[threading.Event], Any]) -> Any:
         What the work returned.
     """
     stop = threading.Event()
-    task = asyncio.create_task(asyncio.to_thread(work, stop))
+    working = asyncio.get_running_loop().run_in_executor(None, work, stop)
     try:
-        return await asyncio.shield(task)
+        return await asyncio.shield(working)
     except asyncio.CancelledError:
         stop.set()
-        await asyncio.wait([task])
+        while not working.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.wait([working])
         raise
 
 
 class ModelStore:
     """Installs Heavy from its pinned release asset, a local feed or a file the user put there.
 
-    A file counts as installed only once its SHA-256 matches the catalogue,
-    and only while it stays the file that was checked. ``PRINTGUARD_MODEL_FEED``
+    A file counts as installed only once its SHA-256 matches the one in
+    ``detector.MODELS``, and only while it stays the file that was checked.
+    ``status`` answers from memory, so a file changed behind the hub's back is
+    noticed by ``refresh``, ``rescan`` or ``install``. ``PRINTGUARD_MODEL_FEED``
     points downloads at a folder holding the release asset instead of GitHub.
 
     Args:
@@ -76,35 +101,40 @@ class ModelStore:
     """
 
     def __init__(self, model_dir: Path, data_dir: Path) -> None:
-        self._entry: dict[str, Any] = json.loads((model_dir / "catalogue.json").read_text())[HEAVY]
-        self._download: dict[str, Any] = self._entry["download"]
-        self._weights = data_dir / "models" / self._entry["file"]
-        self._screen = model_dir / self._entry["screen"]["file"]
+        entry = json.loads((model_dir / "catalogue.json").read_text())[HEAVY]
+        self._download: dict[str, Any] = entry["download"]
+        self._screen_pin, self._weights_pin = MODELS[HEAVY]["stages"]
+        self._screen = model_dir / self._screen_pin["file"]
+        self._weights = data_dir / "models" / self._weights_pin["file"]
         self._archive = self._weights.with_name(self._download["asset"])
         self._partial = self._weights.with_name(f"{self._download['asset']}.part")
         self._feed = os.environ.get("PRINTGUARD_MODEL_FEED")
         self._verified: dict[Path, tuple[int, int, int]] = {}
         self._busy = threading.Lock()
         board = _board()
-        self._estimated_fps = next((fps for name, fps in self._entry["estimated_fps"].items() if board.startswith(name)), None)
-        self._weights.parent.mkdir(parents=True, exist_ok=True)
+        self._estimated_fps = next((fps for name, fps in entry["estimated_fps"].items() if board.startswith(name)), None)
         try:
             self._verify()
         except ValueError as exc:
             logger.warning("%s", exc)
+        self.refresh()
 
     def status(self) -> dict[str, Any]:
-        """Describes Heavy for the dashboard, without reading either model.
+        """Describes Heavy as it was when last looked at, without touching the disk.
 
         Returns:
             Whether it can run, the size of the download, the space an install
             still needs, the space free, why it can't be installed and the
             checks per second to expect, where hardware like this was measured.
         """
+        return dict(self._status)
+
+    def refresh(self) -> None:
+        """Looks at the files and the free space again, without reading either model."""
         installed = self._is_verified(self._weights) and self._is_verified(self._screen)
         required = 0 if installed else self._required_bytes()
-        free = shutil.disk_usage(self._weights.parent).free
-        return {
+        free = self._free_bytes()
+        self._status = {
             "installed": installed,
             "download_bytes": self._download["bytes"],
             "required_bytes": required,
@@ -117,7 +147,7 @@ class ModelStore:
         """Checks the models on disk again and unpacks a release asset the user put beside them.
 
         Raises:
-            ValueError: A file there isn't the one the catalogue pins.
+            ValueError: A file there isn't the one PrintGuard expects.
             RuntimeError: An install is running, or there's no space to unpack.
         """
         with self._exclusive():
@@ -136,7 +166,7 @@ class ModelStore:
             progress: Called with the status and the fraction downloaded so far.
 
         Raises:
-            ValueError: What was downloaded isn't the file the catalogue pins.
+            ValueError: What was downloaded isn't the file PrintGuard expects.
             RuntimeError: There isn't enough space, the download was cut off,
                 Standard's screen is missing or an install is already running.
         """
@@ -145,10 +175,11 @@ class ModelStore:
                 await _until_stopped(self._verify)
             except ValueError as exc:
                 logger.warning("%s, so it is being replaced", exc)
-            if self._is_verified(self._weights) and self._is_verified(self._screen):
+            self.refresh()
+            if self._status["installed"]:
                 return
             self._require_space()
-            if not self._archive.is_file() or not await _until_stopped(lambda stop: self._matches(self._archive, self._download, stop)):
+            if not self._archive.is_file() or not await _until_stopped(lambda stop: matches(self._archive, self._download, stop)):
                 await self._fetch(progress)
             await _until_stopped(self._unpack)
 
@@ -159,7 +190,10 @@ class ModelStore:
         try:
             yield
         finally:
-            self._busy.release()
+            try:
+                self.refresh()
+            finally:
+                self._busy.release()
 
     @staticmethod
     def _signature(path: Path) -> tuple[int, int, int]:
@@ -169,29 +203,18 @@ class ModelStore:
     def _is_verified(self, path: Path) -> bool:
         return path.is_file() and self._verified.get(path) == self._signature(path)
 
-    @staticmethod
-    def _matches(path: Path, pinned: dict[str, Any], stop: threading.Event) -> bool:
-        """Says whether a file is the pinned one, or False if told to stop first."""
-        if path.stat().st_size != pinned["bytes"]:
-            return False
-        digest = hashlib.sha256()
-        with path.open("rb") as handle:
-            while not stop.is_set() and (chunk := handle.read(CHUNK_BYTES)):
-                digest.update(chunk)
-        return digest.hexdigest() == pinned["sha256"]
-
     def _verify(self, stop: threading.Event | None = None) -> None:
         """Hashes each model that has changed since it was last checked.
 
         Raises:
-            ValueError: One of them isn't the file the catalogue pins.
+            ValueError: One of them isn't the file PrintGuard expects.
         """
         stop = stop or threading.Event()
-        for path, pinned in ((self._screen, self._entry["screen"]), (self._weights, self._entry)):
+        for path, pinned in ((self._screen, self._screen_pin), (self._weights, self._weights_pin)):
             if not path.is_file() or self._is_verified(path):
                 continue
             signature = self._signature(path)
-            if self._matches(path, pinned, stop):
+            if matches(path, pinned, stop):
                 self._verified[path] = signature
             elif not stop.is_set():
                 raise ValueError(f"{path} isn't the model PrintGuard expects")
@@ -202,7 +225,7 @@ class ModelStore:
         return size if size <= self._download["bytes"] else 0
 
     def _required_bytes(self) -> int:
-        return self._download["bytes"] - self._downloaded_bytes() + self._entry["bytes"] + SPARE_BYTES
+        return self._download["bytes"] - self._downloaded_bytes() + self._weights_pin["bytes"] + SPARE_BYTES
 
     def _blocked(self, required: int, free: int) -> str | None:
         if not self._is_verified(self._screen):
@@ -211,8 +234,12 @@ class ModelStore:
             return f"Heavy needs {required / 1e6:.0f} MB of free space and there is {free / 1e6:.0f} MB"
         return None
 
+    def _free_bytes(self) -> int:
+        self._weights.parent.mkdir(parents=True, exist_ok=True)
+        return shutil.disk_usage(self._weights.parent).free
+
     def _require_space(self) -> None:
-        if blocked := self._blocked(self._required_bytes(), shutil.disk_usage(self._weights.parent).free):
+        if blocked := self._blocked(self._required_bytes(), self._free_bytes()):
             raise RuntimeError(blocked)
 
     @asynccontextmanager
@@ -267,13 +294,13 @@ class ModelStore:
                 raise
             self._partial.unlink(missing_ok=True)
             raise RuntimeError("The disk filled up while Heavy was downloading") from exc
-        if not await _until_stopped(lambda stop: self._matches(self._partial, self._download, stop)):
+        if not await _until_stopped(lambda stop: matches(self._partial, self._download, stop)):
             self._partial.unlink()
             raise ValueError("Heavy's download was damaged, so it was deleted. Start it again")
         self._partial.replace(self._archive)
 
     def _unpack(self, stop: threading.Event) -> None:
-        """Unpacks the release asset and moves the model into place once it matches the catalogue.
+        """Unpacks the release asset and moves the model into place once its hash matches.
 
         It is synced before the rename, or a power cut can leave the model's
         name on a file with nothing in it.
@@ -282,7 +309,7 @@ class ModelStore:
             stop: Set to give up, which leaves the asset to unpack next time.
 
         Raises:
-            ValueError: It doesn't hold the model the catalogue pins.
+            ValueError: It doesn't hold the model PrintGuard expects.
             RuntimeError: The disk filled up.
         """
         unpacked = self._weights.with_name(f"{self._weights.name}.tmp")
@@ -290,7 +317,7 @@ class ModelStore:
         size = 0
         try:
             with gzip.open(self._archive, "rb") as packed, unpacked.open("wb") as handle:
-                while size <= self._entry["bytes"] and (chunk := packed.read(CHUNK_BYTES)):
+                while size <= self._weights_pin["bytes"] and (chunk := packed.read(CHUNK_BYTES)):
                     if stop.is_set():
                         return
                     handle.write(chunk)
@@ -298,7 +325,7 @@ class ModelStore:
                     size += len(chunk)
                 handle.flush()
                 os.fsync(handle.fileno())
-            if digest.hexdigest() != self._entry["sha256"]:
+            if digest.hexdigest() != self._weights_pin["sha256"]:
                 raise ValueError(f"{self._archive} doesn't hold the model PrintGuard expects")
             unpacked.replace(self._weights)
             self._verified[self._weights] = self._signature(self._weights)

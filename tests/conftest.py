@@ -3,9 +3,12 @@
 test order can never matter.
 """
 
-import pytest
+from pathlib import Path
 
-from printguard.engine import watchdog
+import pytest
+from tiny_models import REPO_MODELS, repin, tiny_model
+
+from printguard.engine import detector, watchdog
 
 _TIMING_DEFAULTS = {
     name: getattr(watchdog, name)
@@ -30,3 +33,23 @@ def restore_timing_constants():
     yield
     for name, value in _TIMING_DEFAULTS.items():
         setattr(watchdog, name, value)
+
+
+@pytest.fixture
+def tiny_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A models folder that loads without the detector weights, which aren't in git."""
+    models = tmp_path / "tiny-models"
+    contents = {stage["file"]: tiny_model(stage) for spec in detector.MODELS.values() for stage in spec["stages"]}
+    for file, data in contents.items():
+        (models / file).parent.mkdir(parents=True, exist_ok=True)
+        (models / file).write_bytes(data)
+    for shared in ("legacy", "light", "standard", "catalogue.json"):
+        (models / shared).symlink_to(REPO_MODELS / shared)
+    repin(monkeypatch, contents)
+    return models
+
+
+@pytest.fixture
+def unvalidated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skips the reference frames for tests about what happens around a load."""
+    monkeypatch.setattr(detector, "validate", lambda *_: None)

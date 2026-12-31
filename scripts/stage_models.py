@@ -1,34 +1,45 @@
-"""Copies the bundled detector weights, which aren't in git, from a local folder into ``models/``.
+"""Copies the bundled detector weights, which aren't in git, into ``models/``.
 
-    uv run --locked scripts/stage_models.py <folder holding the .onnx files>
+With no folder it only checks they're there, which every package build does first:
+
+    uv run --locked scripts/stage_models.py [folder holding the .onnx files]
 """
 
 from __future__ import annotations
 
-import hashlib
+import argparse
 import shutil
 import sys
 from pathlib import Path
 
-from printguard.engine.detector import MODELS
+from printguard.engine.detector import HEAVY, MODELS
+from printguard.server.model_store import matches
 
-BUNDLED = ("light-3.3", "standard-3.3")
+ROOT = Path(__file__).resolve().parent.parent / "models"
 
 
-def main() -> None:
-    """Checks every file against its pinned size and hash, then copies them all."""
-    source, root = Path(sys.argv[1]), Path(__file__).resolve().parent.parent / "models"
-    stages = [stage for model in BUNDLED for stage in MODELS[model]["stages"]]
-    for stage in stages:
-        data = (source / Path(stage["file"]).name).read_bytes()
-        if len(data) != stage["bytes"] or hashlib.sha256(data).hexdigest() != stage["sha256"]:
-            sys.exit(f"{stage['file']} doesn't match its pinned hash")
-    for stage in stages:
-        target = root / stage["file"]
-        target.parent.mkdir(exist_ok=True)
-        shutil.copyfile(source / target.name, target)
-        print(target)
+def stage(source: Path | None, root: Path) -> None:
+    """Checks every bundled file against its pinned size and hash, copying them all in if they're from elsewhere.
+
+    Args:
+        source: The folder to copy them from, or None to check the ones in ``root``.
+        root: The folder of bundled models.
+
+    Raises:
+        SystemExit: Any of them is missing or isn't the pinned file.
+    """
+    pinned = [stage for model, spec in MODELS.items() if model != HEAVY for stage in spec["stages"]]
+    files = {root / stage["file"]: (source / Path(stage["file"]).name if source else root / stage["file"], stage) for stage in pinned}
+    if wrong := [str(path) for path, stage in files.values() if not path.is_file() or not matches(path, stage)]:
+        sys.exit("\n  ".join(["These model files are missing or don't match their pinned hashes:", *wrong]))
+    if source:
+        for target, (path, _) in files.items():
+            target.parent.mkdir(exist_ok=True)
+            shutil.copyfile(path, target)
+            print(target)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("source", type=Path, nargs="?")
+    stage(parser.parse_args().source, ROOT)

@@ -20,6 +20,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY printguard/ printguard/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-dev --compile-bytecode $INFERENCE_EXTRA
+RUN --mount=type=bind,source=models,target=models --mount=type=bind,source=scripts,target=scripts \
+    .venv/bin/python scripts/stage_models.py
 RUN apt-get update && apt-get install -y --no-install-recommends binutils \
     && find .venv \( -name '*.cpython-*.so' -o -name '*.abi3.so' \) -exec strip --strip-debug {} +
 
