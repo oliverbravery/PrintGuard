@@ -55,9 +55,24 @@ jobs:
             exit 1
           fi
 
+  models:
+    name: models
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.32"
+      - name: Check the published model files and licences
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run --locked --no-dev scripts/stage_models.py --published
+
   docker:
     name: image (${{ matrix.name }})
-    needs: version
+    needs: [version, models]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:

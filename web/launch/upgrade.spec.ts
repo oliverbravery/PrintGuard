@@ -1,8 +1,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { WebSocket } from "node:http";
-import { expect } from "@playwright/test";
+import { expect, type APIRequestContext } from "@playwright/test";
 import { strToU8, zipSync } from "fflate";
-import { hubAnswers, launch as test, VERSION } from "./hub.ts";
+import { downloadAndUse, hubAnswers, launch as test, MODEL, VERSION } from "./hub.ts";
 
 type HubEvent = { event: string; req_id?: string; message?: string; [key: string]: any };
 type Record = { id: string; name: string; [key: string]: any };
@@ -110,6 +110,12 @@ test("seeds a hub with a user's data", async ({ request, baseURL, cameraUrl }) =
   const known = Object.keys(hub.state().settings);
   await hub.send({ cmd: "settings.update", patch: Object.fromEntries(Object.entries(settings).filter(([key]) => known.includes(key))) });
 
+  if (hub.state().detection?.loaded === null) {
+    await hub.send({ cmd: "models.install", model: MODEL.id });
+    await expect.poll(() => hub.state().detection.install.status, { timeout: 180_000 }).toBe("done");
+    await hub.send({ cmd: "settings.update", patch: { model: MODEL.id } });
+  }
+
   await hub.send({ cmd: "camera.add", name: "Nozzle", source: { kind: "url", url: `${cameraUrl}/healthy.mjpg` } });
   let state = await hub.send({ cmd: "camera.add", name: "Bed", source: { kind: "url", url: `${cameraUrl}/defect.mjpg` } });
   const nozzle = named(state.cameras, "Nozzle");
@@ -211,6 +217,25 @@ test("keeps every record it was seeded with", async ({ request }) => {
   expect(state.secrets_set.notifiers.ntfy).toEqual(expect.arrayContaining(["url", "token"]));
   expect(state.secrets_set.mqtt).toContain("password");
   expect(state.startup_warnings).toEqual([]);
+});
+
+async function detection(request: APIRequestContext) {
+  const { token }: Seeded = JSON.parse(readFileSync(SEEDED, "utf8"));
+  return (await (await request.get("/api/v1/state", { headers: { Authorization: `Bearer ${token}` } })).json()).detection;
+}
+
+test("downloads a model in the picker and puts it to use", async ({ page, request, baseURL }) => {
+  test.skip((await detection(request)).loaded !== null, "the last release already had a model");
+  await page.addInitScript(() => localStorage.setItem("pg.intro.seen", "1"));
+  await page.goto(baseURL!);
+  await page.getByRole("dialog", { name: "What's new" }).getByRole("button", { name: /^(Skip|Close)$/ }).click();
+  await downloadAndUse(page);
+  expect(await detection(request)).toMatchObject({ loaded: MODEL.id });
+});
+
+test("still runs the model it was given", async ({ request }) => {
+  await hubAnswers(request, VERSION);
+  expect((await detection(request)).loaded).toBe(MODEL.id);
 });
 
 test("installs the next version from its update feed", async ({ request, baseURL }) => {

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { chromium, expect, type Page } from "@playwright/test";
-import { hubAnswers, launch, VERSION } from "./hub.ts";
+import { downloadAndUse, hubAnswers, launch, VERSION } from "./hub.ts";
 
 const APP_WINDOW = process.env.PRINTGUARD_CDP;
 const APP_LOG = process.env.PRINTGUARD_LOG;
@@ -45,6 +45,7 @@ test("a failing print is caught end to end", async ({ page, baseURL, cameraUrl }
   page.on("pageerror", (error) => crashes.push(error));
   await page.goto(baseURL!);
   await page.getByRole("dialog", { name: "How PrintGuard works" }).getByRole("button", { name: "Skip" }).click();
+  await downloadAndUse(page);
 
   await page.getByRole("link", { name: "Cameras", exact: true }).click();
   for (const feed of FEEDS) {
