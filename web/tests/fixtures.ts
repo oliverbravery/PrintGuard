@@ -30,7 +30,7 @@ export const untested = (over: Partial<Benchmark> = {}): Required<Benchmark> => 
 
 export const detection = (over: Partial<Detection> = {}): Detection => ({
   models: detectors,
-  heavy: { installed: false, download_bytes: 271_003_885, required_bytes: 647_944_021, free_bytes: 24_642_838_528, blocked: null, estimated_fps: 1.3 },
+  heavy: { installed: false, download_bytes: 271_003_885, required_bytes: 647_944_021, free_bytes: 24_642_838_528, blocked: null, estimated_fps: 1.1 },
   benchmark: untested(), ...over,
 });
 

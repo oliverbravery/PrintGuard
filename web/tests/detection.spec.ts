@@ -45,7 +45,7 @@ test("Heavy is only downloaded when it's ticked, and is included without asking 
 });
 
 test("Heavy can't be downloaded when the hub says it's blocked", async ({ page }) => {
-  const blocked = "Heavy needs 587 MB of free space and there is 200 MB";
+  const blocked = "Heavy needs 648 MB of free space and there is 200 MB";
   const state = withModel("standard-3.3", { detection: detection({ heavy: { ...detection().heavy, blocked } }) });
   await dashboard(page, { engine: state }, "/settings/detection");
   await expect(card(page, "Heavy")).toContainText("Unavailable");
@@ -59,7 +59,7 @@ test("Heavy can't be downloaded when the hub says it's blocked", async ({ page }
 
 test("the Heavy card opens the setup with Heavy ticked and downloads nothing until it runs", async ({ page }) => {
   await dashboard(page, { engine: withModel("standard-3.3", { cameras: [camera(), camera({ id: "c2" })] }) }, "/settings/detection");
-  await expect(card(page, "Heavy")).toContainText("~0.7");
+  await expect(card(page, "Heavy")).toContainText("~0.6");
   await card(page, "Heavy").click();
   await expect(page.getByRole("checkbox", { name: /Download and test Heavy/ })).toBeChecked();
   expect(await sent(page, "benchmark.start")).toBeUndefined();
@@ -73,7 +73,7 @@ test("the Heavy card opens the setup with Heavy ticked and downloads nothing unt
 
 test("a hub that hasn't run a benchmark or added a camera estimates Heavy for one", async ({ page }) => {
   await dashboard(page, { engine: withModel("standard-3.3", { cameras: [], monitors: [] }) }, "/settings/detection");
-  await expect(card(page, "Heavy")).toContainText("~1.3");
+  await expect(card(page, "Heavy")).toContainText("~1.1");
   await expect(page.getByText(/^Tested with/)).toHaveCount(0);
 });
 

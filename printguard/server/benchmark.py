@@ -438,6 +438,7 @@ class Benchmark:
     async def _models(self, include_heavy: bool, report: Callable[..., None]) -> tuple[list[str], list[dict[str, str]]]:
         """Installs Heavy if it was asked for, and lists the models to test and any left out."""
         skipped = []
+        await asyncio.to_thread(self._store.refresh)
         if include_heavy and not self._store.status()["installed"]:
             report(status="downloading")
             try:

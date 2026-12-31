@@ -25,15 +25,20 @@ PI = {LIGHT: (20.0, 180.0), STANDARD: (60.0, 200.0), HEAVY: (155.0, 2115.0)}
 
 
 class FakeStore:
-    """A model store that installs Heavy on request."""
+    """A model store that installs Heavy on request and only sees its disk change when refreshed."""
 
     def __init__(self, installed: bool = False, error: Exception | None = None) -> None:
         self.installed = installed
+        self.blocked: str | None = None
         self.error = error
         self.installs = 0
+        self.refresh()
+
+    def refresh(self) -> None:
+        self._status = {"installed": self.installed, "blocked": self.blocked}
 
     def status(self) -> dict[str, Any]:
-        return {"installed": self.installed}
+        return dict(self._status)
 
     async def install(self, progress: Any) -> None:
         self.installs += 1
@@ -41,6 +46,7 @@ class FakeStore:
         if self.error:
             raise self.error
         self.installed = True
+        self.refresh()
 
 
 class FakeProbe:
@@ -234,6 +240,17 @@ async def test_heavy_is_downloaded_only_when_asked_and_both_profiles_share_one_t
     assert [model for model, _ in probe.named("open")].count(HEAVY) == 1
     await Benchmark(tmp_path, tmp_path, store).run(1, True, [CAMERA], lambda _: None)
     assert store.installs == 1
+
+
+async def test_a_deleted_model_or_freed_space_is_noticed_before_testing(tmp_path, probe):
+    store = FakeStore(installed=True)
+    store.installed, store.blocked = False, "no space"
+    result = await Benchmark(tmp_path, tmp_path, store).run(1, False, [CAMERA], lambda _: None)
+    assert {item["model"] for item in result["candidates"]} == {LIGHT, STANDARD}
+    assert store.status() == {"installed": False, "blocked": "no space"}
+    store.blocked = None
+    await Benchmark(tmp_path, tmp_path, store).run(1, False, [CAMERA], lambda _: None)
+    assert store.status()["blocked"] is None
 
 
 async def test_a_failed_download_still_tests_the_bundled_models(tmp_path, probe):

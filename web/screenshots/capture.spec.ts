@@ -72,6 +72,7 @@ const DETECTION = detection({
       candidate("standard-4x1", "standard-3.3", onEach(4.12), 186.33, 184.5, 17.4),
     ],
     recommendations: { speed: "light", balanced: "light", accuracy: "standard" },
+    slowed: true,
   }),
 });
 
