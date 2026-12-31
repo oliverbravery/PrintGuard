@@ -180,11 +180,9 @@ def test_each_worker_gets_the_threads_it_was_given(
     detecting = DetectorSession(tiny_models, tmp_path, "light-3.3", {**CPU_CONFIG, "threads": threads, "workers": workers})
     detecting.close()
 
-    classifiers = sum(len(stage["files"]) - 1 for stage in detector.MODELS["light-3.3"]["stages"])
-    assert len(opened) == 2 * copies + classifiers
-    assert sorted(options.intra_op_num_threads for options, _, _ in opened) == sorted([threads] * 2 * copies + [1] * classifiers)
+    assert len(opened) == copies * sum(len(stage["files"]) for stage in detector.MODELS["light-3.3"]["stages"])
     for options, chosen, fallback in opened:
-        assert options.inter_op_num_threads == 1
+        assert (options.intra_op_num_threads, options.inter_op_num_threads) == (threads, 1)
         assert options.get_session_config_entry("session.intra_op.allow_spinning") == "0"
         assert options.get_session_config_entry("session.x64quantprecision") == "1"
         assert (chosen, fallback) == (["CPUExecutionProvider"], 0)
@@ -234,11 +232,13 @@ async def test_a_closed_detector_finishes_the_frame_in_flight_and_takes_no_more(
         detecting.run_stage(0, detector.synthetic(0))
 
 
+@pytest.mark.parametrize("part", [0, -1])
 @pytest.mark.parametrize("fault", ["changed", "truncated", "folder", "missing"])
 async def test_a_model_file_that_is_not_the_expected_one_never_loads_and_the_running_model_stays(
-    tmp_path: Path, tiny_models: Path, monkeypatch: pytest.MonkeyPatch, unvalidated: None, fault: str
+    tmp_path: Path, tiny_models: Path, monkeypatch: pytest.MonkeyPatch, unvalidated: None, fault: str, part: int
 ) -> None:
-    target = tiny_models / detector.MODELS["light-3.3"]["stages"][1]["files"][0]["file"]
+    """A stage's encoder and its classifier are each checked before either is opened."""
+    target = tiny_models / detector.MODELS["light-3.3"]["stages"][1]["files"][part]["file"]
     content = bytearray(target.read_bytes())
     target.unlink()
     if fault == "changed":
@@ -409,12 +409,30 @@ def test_the_hardware_a_setup_can_name_is_listed_once_with_the_processor_first(m
     assert providers() == ["cpu", "NvTensorRtRtxExecutionProvider:GPU:10de:2684", "OpenVINOExecutionProvider:NPU:8086:7d1d"]
 
 
-def test_an_accelerator_that_leaves_every_operation_to_the_processor_is_refused(tmp_path: Path, tiny_models: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("model", "first"), [("light-3.3", "light-3.3/fast-deep.onnx"), ("standard-3.3", "standard-3.3/first-middle-features.onnx")])
+def test_an_accelerator_that_leaves_every_operation_to_the_processor_is_refused(
+    tmp_path: Path, tiny_models: Path, monkeypatch: pytest.MonkeyPatch, model: str, first: str
+) -> None:
     """It would otherwise be named as the hardware in use while the CPU did the work."""
     idle = server_inference.Accelerator("idle", "Idle GPU", providers=["CPUExecutionProvider"])
     monkeypatch.setattr(server_inference, "_accelerators", lambda resources: [idle])
-    with pytest.raises(ValueError, match="Idle GPU runs none of light-3.3/fast-deep.onnx"):
-        DetectorSession(tiny_models, tmp_path, "light-3.3", {**CPU_CONFIG, "provider": "idle"})
+    with pytest.raises(ValueError, match=f"Idle GPU runs none of {first}"):
+        DetectorSession(tiny_models, tmp_path, model, {**CPU_CONFIG, "provider": "idle"})
+
+
+def test_a_classifier_stays_on_the_processor_when_its_encoder_runs_on_other_hardware(tmp_path: Path, tiny_models: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hardware is judged on the encoder, as it was when the classifier was part of the same file."""
+    card = server_inference.Accelerator("card", "Card", providers=["CPUExecutionProvider"])
+    opened = []
+
+    def session(model: bytes, accelerator: server_inference.Accelerator, threads: int) -> SimpleNamespace:
+        opened.append((len(model), accelerator, threads))
+        return SimpleNamespace(get_provider_graph_assignment_info=lambda: [SimpleNamespace(ep_name="Card")], get_inputs=list)
+
+    monkeypatch.setattr(server_inference, "_session", session)
+    encoder, classifier = detector.MODELS["light-3.3"]["stages"][1]["files"]
+    server_inference._open_stage(tiny_models, tmp_path, detector.MODELS["light-3.3"]["stages"][1], card, 3, 2)
+    assert opened == [(encoder["bytes"], card, 3), (classifier["bytes"], server_inference.CPU, 3)] * 2
 
 
 @pytest.mark.parametrize(("quota", "allowed"), [("max 100000", 8), ("250000 100000", 2), ("50000 100000", 1)])

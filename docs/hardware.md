@@ -119,7 +119,7 @@ The 3.3 models use ONNX Runtime. The previous models come in both formats.
 | [LiteRT](https://github.com/google-ai-edge/LiteRT) | Google's on-device runtime (formerly TensorFlow Lite) | Optimised CPU |
 | [ONNX Runtime](https://onnxruntime.ai) | Cross-platform runtime with pluggable accelerators | Best available execution provider on the host |
 
-Light, Standard and Heavy start on the CPU. The [benchmark](#benchmarking-your-hub) tries different numbers of CPU threads and simultaneous checks. It also tests supported accelerators it finds on your hub. Choose a result to use those settings.
+Light, Standard and Heavy start on the CPU. The [benchmark](#benchmarking-your-hub) tries different numbers of CPU threads and simultaneous checks. It also tests supported accelerators it finds on your hub. Choose a result to use those settings. An accelerator runs the image encoders and their small classifiers stay on the CPU.
 
 If the saved settings stop working, PrintGuard warns you and tries the CPU. Heavy keeps Fewer checks if you were using it. If Heavy itself won't load, PrintGuard uses Standard. Run the benchmark again to use a GPU you've reconnected.
 

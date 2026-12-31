@@ -515,6 +515,10 @@ def test_shipped_catalogue_only_adds_what_the_detector_does_not_pin() -> None:
     assert entry["download"]["url"] == f"{package_models.RELEASE_URL}/{entry['download']['asset']}"
 
 
+def test_the_shipped_licences_set_out_terms_for_every_pinned_file() -> None:
+    stage_models.require_licences(REPO / "models")
+
+
 def test_packages_need_every_bundled_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     files = {
         pinned["file"]: pinned["file"].encode()

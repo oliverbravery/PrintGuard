@@ -1,8 +1,9 @@
 """Writes the detectors' runtime data and test reference from the frozen research files.
 
-Needs the research folder and its own libraries, which PrintGuard doesn't use:
+Needs the research folder and its own libraries, which PrintGuard doesn't use. Name any
+other folders that hold a stage's files after it:
 
-    uv run --locked --with scipy --with scikit-learn scripts/build_detector_data.py <research>/bench
+    uv run --locked --with scipy --with scikit-learn scripts/build_detector_data.py <research>/bench [exports ...]
 """
 
 from __future__ import annotations
@@ -35,9 +36,9 @@ STAGES = {
 }
 FILES = {
     "fast-deep": ["light-3.3/fast-deep.onnx"],
-    "mini": ["light-3.3/mini.onnx"],
-    "first-middle": ["standard-3.3/first-middle.onnx"],
-    "check": ["standard-3.3/check.onnx"],
+    "mini": ["light-3.3/mini-features.onnx", "light-3.3/mini-standalone.onnx"],
+    "first-middle": ["standard-3.3/first-middle-features.onnx", "standard-3.3/first-middle-standalone.onnx"],
+    "check": ["standard-3.3/check-features.onnx", "standard-3.3/check-standalone.onnx"],
     "d2dense8": ["heavy-3.3/d2dense8.onnx"],
 }
 PROFILES = {
@@ -54,8 +55,8 @@ GOLDEN_FRAMES = {
 }
 
 
-def _stage(bench: Path, name: str) -> dict[str, Any]:
-    paths = [bench / Path(file).name for file in FILES[name]]
+def _stage(exports: list[Path], name: str) -> dict[str, Any]:
+    paths = [next(folder / Path(file).name for folder in exports if (folder / Path(file).name).is_file()) for file in FILES[name]]
     first, last = (ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]) for path in (paths[0], paths[-1]))
     shape = first.get_inputs()[0].shape
     return {
@@ -87,7 +88,8 @@ def _replay(route: dict[str, Any], first: list, second: list, steps: list[tuple[
 
 def main() -> None:
     """Writes ``engine/detector_data.py`` and ``tests/detector_reference.json``."""
-    bench = Path(sys.argv[1]).resolve()
+    exports = [Path(folder).resolve() for folder in sys.argv[1:]]
+    bench = exports[0]
     sys.path.insert(0, str(bench))
     routes = json.loads((bench / "routes.json").read_text())
     accuracy = json.loads((bench / "../results/accuracy.json").read_text())
@@ -123,7 +125,7 @@ def main() -> None:
                 replayed = _replay(route, *(vectors[name] for name in names), steps)
                 reference.append({"model": model, "profile": profile, "kind": kind, "force": forced, "readings": replayed})
         (level,) = recommended
-        models[model] = {"stages": [_stage(bench, name) for name in names], "recommended": level, "profiles": profiles}
+        models[model] = {"stages": [_stage(exports, name) for name in names], "recommended": level, "profiles": profiles}
         golden[model] = {"tolerance": TOLERANCE[model], "frames": GOLDEN_FRAMES[model], "profiles": readings}
 
     body = "\n\n".join(

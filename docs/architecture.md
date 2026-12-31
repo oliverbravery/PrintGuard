@@ -345,6 +345,8 @@ Standard 3.2 and Light 3.2 end with a temperature-scaled sigmoid so their output
 
 [`engine/detector.py`](../printguard/engine/detector.py) uses the whole transformed view. The first stage looks for changes across the picture. If its reading passes the model's cut-off, the second stage looks at the same frame. A skipped frame scores zero and never goes into the second stage's history.
 
+Light's second stage and both of Standard's stages are two files. An image encoder turns the frame into features and a classifier reads them. [`server/inference.py`](../printguard/server/inference.py) checks every file's size and SHA-256 before it opens any of them. The encoder runs on the hardware you choose and the classifier stays on the CPU.
+
 The detector keeps the two previous readings and the lowest values so far in each patch. It gives the latest reading 65% of the weight and the stronger of the previous two 35%. The result can't exceed the current reading. A single reading 1.2 above the selected cut-off can trigger an alert on its own. These calculations use the model's raw scores. The dashboard gets a score from 0 to 1, with 0.5 at the recommended setting.
 
 Each monitor applies its own sensitivity. An automatic pause or cancellation needs a second frame. [Second opinion](monitoring.md#how-a-defect-becomes-an-alert) can still dismiss the alert.
@@ -725,7 +727,7 @@ web/                 React + Tailwind dashboard (presentation only)
   scripts/           static plugin permission linter
 feedback-worker/     Cloudflare Worker + R2 training inbox and pull script
 plugins/             official plugins, catalogue.json, plugin.d.ts, schema.py and pin.py
-models/              bundled models, Heavy download details and the previous weights licence
+models/              bundled models, Heavy download details and the model licences
 scripts/             prepare and check detector files and package the Heavy download
 tests/               pytest suite (engine simulation, adapters, hub, plugin sandbox) and saved_states/ from earlier releases
 packaging/           PyInstaller spec, build.sh (PyInstaller, then Velopack's vpk), notarise.sh, macOS entitlements, Windows config and the SignPath artifact configuration

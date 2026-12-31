@@ -549,14 +549,13 @@ def _open_stage(
     """Opens the sessions one stage runs, once for each copy its workers need.
 
     The first file holds the network that does the work, so it alone goes to
-    the chosen hardware. A classifier that reads its features is a few
-    kilobytes, so it runs on the calling thread on the CPU. Every copy shares
-    that one session, and the hardware is accepted or refused on the first
-    file, as it was when a stage was a single file.
+    the chosen hardware, which is accepted or refused on it as it was when a
+    stage was a single file. A classifier that reads its features is a few
+    kilobytes and stays on the CPU. It takes the same threads as the first
+    file, because the last bit of Light's scores changes with the thread count.
     """
     verified = [(pinned, _verified_bytes(_stage_path(model_dir, data_dir, pinned), pinned)) for pinned in stage["files"]]
     (first, network), *classifiers = verified
-    shared = [_session(model, CPU, 1) for _, model in classifiers]
     chains = []
     for _ in range(copies):
         session = _session(network, accelerator, threads)
@@ -564,7 +563,8 @@ def _open_stage(
             subgraph.ep_name == DEFAULT_CPU_PROVIDER for subgraph in session.get_provider_graph_assignment_info()
         ):
             raise ValueError(f"{accelerator.label} runs none of {first['file']}")
-        chains.append([(opened, [given.name for given in opened.get_inputs()]) for opened in (session, *shared)])
+        sessions = [session, *(_session(model, CPU, threads) for _, model in classifiers)]
+        chains.append([(opened, [given.name for given in opened.get_inputs()]) for opened in sessions])
     return chains
 
 

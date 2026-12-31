@@ -6,6 +6,9 @@ build
 data
 dist
 tests
+models/light-3.3/mini.onnx
+models/standard-3.3/first-middle.onnx
+models/standard-3.3/check.onnx
 web/node_modules
 web/dist
 web/test-results
