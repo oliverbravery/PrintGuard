@@ -16,6 +16,7 @@ I use each version's entry here as its GitHub release notes. I follow [Keep a Ch
 - The new models can alert you on a single frame. PrintGuard waits for a second frame before it pauses or cancels a print for a defect.
 - After waiting for a second frame or a plugin, PrintGuard checks the printer again. If it can't read the status after retrying, it reports the failed action and leaves the printer alone.
 - Light, Standard and Heavy are built with DINOv3. Meta's encoders stay under [Meta's licence](models/DINOv3-LICENSE.md) and my classifiers are under AGPL-3.0-only or a commercial licence. [models/LICENSE.md](models/LICENSE.md#the-33-models) lists each file's terms and what isn't settled yet.
+- Review says my classifiers are open source under AGPL-3.0 and Meta's DINOv3 encoder stays under Meta's licence. [Training frames](docs/feedback.md#where-your-pictures-go) lists what earlier versions said.
 
 ## [3.2.0] - 2026-12-27
 
