@@ -235,6 +235,10 @@ test("the review's frame controls and the printer model are named", async ({ pag
   await expect(main.getByRole("button", { name: /^Something went wrong in frame 1 of 1 at/ })).toHaveAttribute("aria-pressed", "false");
   await expect(main.getByRole("button", { name: /^Enlarge frame 1 of 1 at/ })).toBeVisible();
   await expect(main.getByRole("button", { name: /^Don't send frame 1 of 1 at/ })).toBeVisible();
+  await main.getByText("What's sent", { exact: true }).click();
+  const disclosure = main.locator("details").filter({ hasText: "What's sent" });
+  await expect(disclosure).toContainText("DINOv3 encoder under Meta's licence");
+  await expect(disclosure).toContainText("AGPL-3.0");
 
   await page.evaluate(() => (location.hash = "#/printers/p1"));
   await expect(main.getByRole("textbox", { name: "Printer model" })).toBeVisible();

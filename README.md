@@ -235,6 +235,6 @@ You can turn off update checks and automatic downloads under Updates in Settings
 
 PrintGuard and the Legacy model are licensed under [GPL-2.0-only](LICENSE.md).
 
-The previous **Standard** and **Light** weights in `models/standard/` and `models/light/` are separately dual-licensed under `AGPL-3.0-only` and a commercial licence: see [models/LICENSE.md](models/LICENSE.md). Self-hosted PrintGuard is explicitly permitted to bundle and run them under `GPL-2.0-only`, and open-source `AGPL-3.0-only` projects may use them directly with attribution. Closed-source products, proprietary firmware and hosted third-party services require a commercial licence.
+I offer the previous **Standard** and **Light** weights under [AGPL-3.0-only with a self-hosting exception](models/LICENSE.md#dual-licence). You can run PrintGuard on your own printers, including in a print farm. If you can't meet the AGPL terms, [contact me about a commercial licence](models/LICENSE.md#commercial-licensing).
 
-Light, Standard and Heavy 3.3 are **built with DINOv3**. Their image encoders stay under [Meta's DINOv3 License](models/DINOv3-LICENSE.md). My classifiers are under the same `AGPL-3.0-only` and commercial dual licence, with the same permission for self-hosted PrintGuard. [models/LICENSE.md](models/LICENSE.md#the-33-models) lists each file's terms and what isn't settled yet. The 3.3 weights aren't in this repository.
+Light, Standard and Heavy 3.3 are built with DINOv3. [Meta's licence](models/DINOv3-LICENSE.md) covers the DINOv3 encoders. I plan to offer the same choice of licences for the parts I can license myself. I haven't published the 3.3 weights while I [check the terms for each file](models/LICENSE.md#the-33-models).

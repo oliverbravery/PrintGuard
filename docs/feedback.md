@@ -126,7 +126,7 @@ PrintGuard leaves out unknown values, monitor names, camera URLs and credentials
 
 The [Cloudflare Worker](../feedback-worker) stores uploads in a private R2 bucket in the EU. I download the pictures, re-encode them to remove metadata and delete them from the bucket. I discard images over 4096 × 4096 pixels and keep the labels and upload times. Anything I haven't downloaded after 30 days expires.
 
-I use these pictures to train PrintGuard's detection models. My classifiers are available under [AGPL-3.0-only](../models/LICENSE.md). Commercial licences for closed source use help pay for hosting and development. Light, Standard and Heavy 3.3 are built with DINOv3, so they also use Meta's encoder, which stays under [Meta's licence](../models/DINOv3-LICENSE.md).
+I use these pictures to train PrintGuard's detection models. Light, Standard and Heavy 3.3 use a DINOv3 encoder under [Meta's licence](../models/DINOv3-LICENSE.md). It turns a picture into features that my classifier checks for signs of a failed print. I plan to offer my classifiers under [AGPL-3.0-only or a commercial licence](../models/LICENSE.md#the-33-models).
 
 The review screen has described this differently over time.
 
@@ -135,9 +135,9 @@ The review screen has described this differently over time.
 | 2.6.0 to 3.0.1 | Pictures are only used to train PrintGuard's detection models |
 | 3.1.0 and 3.1.1 | The same, and the models stay free and open source under AGPL-3.0, with paid commercial licences for closed source use |
 | 3.2.0 | The models are open source under AGPL-3.0 and commercial licences help pay for hosting and development |
-| 3.3.0 | My classifiers are open source under AGPL-3.0 and Meta's DINOv3 encoder stays under Meta's licence |
+| 3.3.0 (local build) | Meta's licence covers the DINOv3 encoder. I plan to offer my classifiers under AGPL-3.0 and a separate commercial licence |
 
-I used pictures sent from 2.6.0 to 3.2.0 to train the 3.3 models. I haven't had it reviewed whether what 3.1.0 to 3.2.0 said allows a model with an encoder under Meta's licence, so I haven't published the 3.3 weights.
+I used pictures sent from 2.6.0 to 3.2.0 to train the 3.3 models. Before I publish the weights I need to check whether using an encoder under Meta's licence fits what I told people who sent pictures from 3.1.0 to 3.2.0.
 
 The Worker sees your public IP address when it receives an upload. It uses a keyed hash of the address to limit requests from the same network, then discards the address. The Worker keeps no logs or traces.
 
