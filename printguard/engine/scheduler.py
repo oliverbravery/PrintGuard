@@ -19,12 +19,13 @@ import functools
 import logging
 import math
 import time
-from typing import Any, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Any, AsyncIterator, Awaitable, Callable
 
 import numpy as np
 
 from . import logs, vision
-from .platform import Frame, Platform
+from .platform import Frame, Platform, Scorer
 from .registry import Camera, CameraRegistry
 from .watchdog import Supports, Watch
 
@@ -41,14 +42,14 @@ ResultSink = Callable[[Camera, Frame, dict[str, Any], Supports], Awaitable[None]
 ErrorSink = Callable[[str], None]
 
 
-async def infer_squares(platform: Platform, frames: list[np.ndarray], *, screen: bool = False) -> dict[str, Any]:
+async def infer_squares(model: Scorer, frames: list[np.ndarray], *, screen: bool = False) -> dict[str, Any]:
     """Scores each square of a frame and answers with the riskiest.
 
     A defect anywhere in the frame is a defect, so the frame is as risky as
     its worst square.
 
     Args:
-        platform: Runs the model.
+        model: The platform, or the one model it pinned.
         frames: The squares, as ``vision.squares`` gives them, or the whole
             frame when only its middle square is watched.
         screen: Let Standard skip quiet squares when there is no recent detection.
@@ -56,7 +57,7 @@ async def infer_squares(platform: Platform, frames: list[np.ndarray], *, screen:
     Returns:
         The classify() result of the square with the highest defect score.
     """
-    results = [await platform.infer(frame) for frame in frames if not screen or await platform.screen(frame)]
+    results = [await model.infer(frame) for frame in frames if not screen or await model.screen(frame)]
     return max(results, key=lambda result: result["defect_score"], default={"prediction": "success", "defect_score": 0.0})
 
 
@@ -89,15 +90,24 @@ class Scheduler:
         self._slots = asyncio.Semaphore(self._platform.workers)
         self.infer_ms = 0.0
 
-    async def reconfigure(self, configure: Callable[[], Awaitable[None]]) -> None:
-        """Drains active work and applies a new inference configuration.
+    @asynccontextmanager
+    async def drained(self, timeout_s: float) -> AsyncIterator[None]:
+        """Holds every camera still with no inference in flight, for the inference runtime to be swapped.
 
-        An inference cancelled while it drains, as a camera restart does, has
-        finished as far as the switch is concerned.
+        Nothing is dispatched until the block ends, so it must be short. An
+        inference cancelled while it drains, as a camera restart does, has
+        finished as far as the swap is concerned.
+
+        Args:
+            timeout_s: How long the inferences in flight have to come back.
+
+        Raises:
+            TimeoutError: If one did not, in which case they are cancelled.
         """
-        async with self._dispatch_lock:
+        async with asyncio.timeout(timeout_s) as limit, self._dispatch_lock:
             await asyncio.gather(*self._jobs, return_exceptions=True)
-            await configure()
+            limit.reschedule(None)
+            yield
             self.reset()
 
     def capacity_fps(self) -> float:
@@ -199,12 +209,11 @@ class Scheduler:
     async def _job(self, camera: Camera) -> None:
         try:
             watching = self._watching(camera)
-            frame = await camera.frame_source.grab() if camera.frame_source else None
+            frame = await camera.grab()
             if frame is None or frame.seq == camera.last_seq:
                 camera.next_due = time.monotonic() + STALE_RETRY_S
                 return
             camera.last_seq = frame.seq
-            camera.frame_size = frame.rgb.shape[1], frame.rgb.shape[0]
             started = time.monotonic()
             view = camera.view()
             rgb = await asyncio.to_thread(vision.transform, frame.rgb, **view)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, asynccontextmanager, nullcontext
 from typing import Any, AsyncIterable, AsyncIterator, Callable
 from urllib.parse import urlparse
 
@@ -17,6 +17,8 @@ from printguard.engine.platform import Frame, Notice, Redirects
 
 class FakeSource:
     """Synthetic camera producing frames at a fixed rate."""
+
+    size: tuple[int, int] | None = (64, 48)
 
     def __init__(self, fps: float) -> None:
         self.fps = fps
@@ -238,13 +240,15 @@ class FakePlatform:
         self.files = FakeFileStore()
         self.notices: list[Notice] = []
 
-    async def configure(self, settings: dict[str, Any], *, can_swap: Callable[[], bool] | None = None) -> None:
+    async def configure(self, settings: dict[str, Any], *, swapping: AbstractAsyncContextManager[None] = nullcontext()) -> None:
         """Records the selected model, its configuration and the runtime it runs on, ONNX for ``auto``."""
-        if can_swap is not None and not can_swap():
-            raise RuntimeError("a print started while the model was loading, so it was not switched")
-        self.inference = settings["inference"]
-        self.model = settings["model"]
-        self.inference_runtime = "onnx" if settings["inference_runtime"] == "auto" else settings["inference_runtime"]
+        async with swapping:
+            self.inference = settings["inference"]
+            self.model = settings["model"]
+            self.inference_runtime = "onnx" if settings["inference_runtime"] == "auto" else settings["inference_runtime"]
+
+    def pinned(self) -> AbstractContextManager[FakePlatform]:
+        return nullcontext(self)
 
     def take_notices(self) -> list[Notice]:
         notices, self.notices = self.notices, []

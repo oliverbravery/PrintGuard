@@ -20,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, Self
 
 import numpy as np
 import onnxruntime as ort
@@ -55,7 +55,6 @@ CPU_QUOTA_FILE = Path("/sys/fs/cgroup/cpu.max")
 DEFAULT_THREADS = 4
 DEFAULT_WORKERS = 2
 MAX_DEVICE_WORKERS = 64
-DOWNLOADED_MODELS = "heavy-3.3"
 logger = logging.getLogger(__name__)
 
 
@@ -512,7 +511,7 @@ def _count(config: dict[str, Any], name: str, most: int) -> int:
 
 
 def _stage_path(model_dir: Path, data_dir: Path, stage: dict[str, Any]) -> Path:
-    root = data_dir / "models" if stage["file"].startswith(f"{DOWNLOADED_MODELS}/") else model_dir
+    root = data_dir / "models" if stage["file"].startswith(f"{detector.HEAVY}/") else model_dir
     return root / stage["file"]
 
 
@@ -575,12 +574,12 @@ class _Runtime:
         self._idle.set()
 
     @contextmanager
-    def _in_flight(self) -> Iterator[None]:
-        """Counts a frame as in flight, so a switch to another model waits for it rather than closing this one under it."""
+    def in_flight(self) -> Iterator[Self]:
+        """Counts a frame as in flight, or a request of several, so a switch to another model waits for it rather than closing this one under it."""
         self._running += 1
         self._idle.clear()
         try:
-            yield
+            yield self
         finally:
             self._running -= 1
             if not self._running:
@@ -628,7 +627,7 @@ class DetectorInference(_Runtime):
 
     async def run_stage(self, index: int, rgb: np.ndarray) -> np.ndarray:
         """Runs one stage on a worker thread, as ``DetectorSession.run_stage`` does."""
-        with self._in_flight():
+        with self.in_flight():
             return await asyncio.get_running_loop().run_in_executor(self._pool, self._session.run_stage, index, rgb)
 
     async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
@@ -637,7 +636,7 @@ class DetectorInference(_Runtime):
         Returns:
             The detector's verdict, its score and whether the full check ran.
         """
-        with self._in_flight():
+        with self.in_flight():
             check = detector.Detector(self.name, self._profile)
             full = check.check(await self.run_stage(0, rgb))
             return check.finish(await self.run_stage(1, rgb) if full else None)
@@ -721,7 +720,7 @@ class Inference(_Runtime):
         return 1.0 if score >= self._verify_threshold else score
 
     async def _run(self, rgb: np.ndarray, assets: vision.Assets, stage: str = "model") -> np.ndarray:
-        with self._in_flight():
+        with self.in_flight():
             tensor = await asyncio.to_thread(vision.preprocess, rgb, assets, whole=stage == "verify")
             return await asyncio.get_running_loop().run_in_executor(self._pool, self._selected.run, tensor, stage)
 

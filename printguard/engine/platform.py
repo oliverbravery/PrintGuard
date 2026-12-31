@@ -7,6 +7,7 @@ disk. Those services live behind these protocols, implemented by the hub in
 
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterable, AsyncIterator, Awaitable, Callable, Literal, Protocol
 
@@ -84,6 +85,11 @@ class FrameSource(Protocol):
     fps: float
     online: bool
     standby: bool
+
+    @property
+    def size(self) -> tuple[int, int] | None:
+        """Width and height of its last frame, or None before the first."""
+        ...
 
     async def grab(self) -> Frame | None:
         """Returns the freshest available frame, or None if not ready."""
@@ -227,7 +233,23 @@ class Updater(Protocol):
         ...
 
 
-class Platform(Protocol):
+class Scorer(Protocol):
+    """Scores frames, on whichever model is loaded or on one held for a whole request."""
+
+    async def screen(self, rgb: np.ndarray) -> bool:
+        """Checks whether the frame needs Standard’s main detector."""
+        ...
+
+    async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
+        """Runs the model on an RGB frame and returns a classify() result.
+
+        A detector scores it as the first frame of a print, both stages on the
+        model that was loaded when this was called.
+        """
+        ...
+
+
+class Platform(Scorer, Protocol):
     """Runtime services the engine needs but cannot implement portably."""
 
     host: str
@@ -264,17 +286,22 @@ class Platform(Protocol):
     login in the address of an external video server. The engine scrubs them
     from every message and report."""
 
-    async def configure(self, settings: dict[str, Any], *, can_swap: Callable[[], bool] | None = None) -> None:
+    async def configure(self, settings: dict[str, Any], *, swapping: AbstractAsyncContextManager[None] = ...) -> None:
         """Loads the detection model and runtime the settings name, keeping the working one if that fails.
+
+        The working one keeps scoring frames while the new one loads.
 
         Args:
             settings: The engine's settings. ``inference`` is the configuration
                 a detector runs on, or None for the platform's own choice.
-            can_swap: Asked once the model has loaded, right before it takes over.
-
-        Raises:
-            RuntimeError: If ``can_swap`` refused.
+            swapping: Entered once the new model has loaded and left once it has
+                taken over, with nothing awaited in between. It refuses the swap
+                by raising, which is raised here too.
         """
+        ...
+
+    def pinned(self) -> AbstractContextManager[Scorer]:
+        """Holds the loaded model for a request of several frames, whatever is swapped in meanwhile."""
         ...
 
     async def run_stage(self, index: int, rgb: np.ndarray) -> np.ndarray:
@@ -323,20 +350,8 @@ class Platform(Protocol):
         """
         ...
 
-    async def screen(self, rgb: np.ndarray) -> bool:
-        """Checks whether the frame needs Standard’s main detector."""
-        ...
-
     async def confirm(self, rgb: np.ndarray) -> float:
         """Finds the highest alert threshold the whole view supports for a possible Standard alert."""
-        ...
-
-    async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
-        """Runs the model on an RGB frame and returns a classify() result.
-
-        A detector scores it as the first frame of a print, both stages on the
-        model that was loaded when this was called.
-        """
         ...
 
     async def discover_cameras(self) -> list[dict[str, Any]]:

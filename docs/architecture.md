@@ -85,7 +85,8 @@ All routes enforce [host and origin checking](deployment.md#host-and-origin-chec
 | `plugin_runtime` | `PluginRuntime` instance, or `None` when `PRINTGUARD_PLUGINS=off` |
 | `secrets` | Deployment-level secrets outside `state.json` (like `MEDIAMTX_API` credentials) to scrub from logs and reports |
 | `files` | `FileStore` implementation |
-| `configure(settings, *, can_swap)` | Loads the next runtime before replacing the current one. Checks whether the swap can still go ahead and waits for outstanding frames before closing the old runtime |
+| `configure(settings, *, swapping)` | Loads the next runtime while monitoring continues. The engine checks whether it can still switch before handing over |
+| `pinned()` | Keeps the same runtime for every part of a picture sent to `/classify` |
 | `run_stage(index, rgb)` | Runs one stage of a 3.3 detector and returns its score and patch map |
 | `detection_info()` | Returns the Heavy download status and the last benchmark |
 | `benchmark(camera_count, include_heavy, cameras, progress)` | Tests synthetic views with the camera settings on the hub and reports progress |
@@ -255,7 +256,7 @@ New cameras start with a 15 fps placeholder until attached, updating native FPS 
 2. Capacity is water-filled across active cameras using max-min fairness, capped by each camera's native FPS and user `detect_fps`.
 3. Free workers always pick the most overdue camera and grab its latest frame at dispatch time. Frame sequence numbers ensure no frame is scored twice and backlogs never build up. When nothing is due, the dispatcher sleeps until the next camera's interval or any worker finishes.
 
-Changing `settings.model` or `settings.inference_runtime` waits up to `RUNTIME_DRAIN_TIMEOUT_S` (10 s) for in-flight inferences before swapping runtimes; if draining times out, the switch aborts unchanged.
+The current model keeps checking frames while the new one loads. Before switching, the scheduler waits up to `RUNTIME_DRAIN_TIMEOUT_S` (10 s) for outstanding checks to finish. If they time out or a monitored print starts, the current model stays in use.
 
 ```mermaid
 flowchart LR
@@ -351,6 +352,10 @@ Each monitor applies its own sensitivity. An automatic pause or cancellation nee
 `benchmark.start` takes `camera_count` and `include_heavy`. The test runs while the hub is idle and uses synthetic pictures. Each camera's adjustments and detection rate are part of the test. Starting detection cancels the benchmark. `benchmark.cancel` takes the current `run_id`.
 
 The dashboard reads `detection` from the state event. A completed run includes estimates per camera and recommendations for `speed`, `balanced` and `accuracy`. Changing priority reuses the timings. `benchmark.apply` takes `run_id`, `candidate_id` and `priority`. The camera count only applies to that test.
+
+If the test stops, the last completed results keep their original `run_id`. The dashboard hides results marked `stale` and warns when the hub reports `slowed`. The hub checks the cameras again before it applies a result.
+
+`models.rescan` checks for a copy of Heavy installed by hand. It verifies the file against the expected size and SHA-256 before making it available.
 
 ### How Standard 3.2 checks a frame
 

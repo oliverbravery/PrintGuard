@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import zlib
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from fractions import Fraction
 from functools import partial
 from importlib import metadata
@@ -400,6 +401,12 @@ class AVSource:
     def standby(self) -> bool:
         """Whether capture is sleeping until inference or a viewer needs it."""
         return not self._demanded()
+
+    @property
+    def size(self) -> tuple[int, int] | None:
+        """Width and height of the last frame it decoded, or None before the first."""
+        latest = self._latest
+        return (latest[0].width, latest[0].height) if latest else None
 
     def _demanded(self) -> bool:
         return self._monitoring or time.monotonic() < self._demand_until
@@ -797,7 +804,7 @@ class ServerPlatform:
         if self.plugin_runtime is None:
             logger.warning("plugins are disabled by PRINTGUARD_PLUGINS=off")
 
-    async def configure(self, settings: dict[str, Any], *, can_swap: Callable[[], bool] | None = None) -> None:
+    async def configure(self, settings: dict[str, Any], *, swapping: AbstractAsyncContextManager[None] = nullcontext()) -> None:
         """Loads the detection model the settings name, then swaps it in.
 
         Whatever is running stays in use until the new model has loaded, and
@@ -809,20 +816,24 @@ class ServerPlatform:
             settings: The engine's settings. ``inference`` is the configuration
                 a detector runs on, or None for the default one, and
                 ``inference_runtime`` chooses the runtime of the other models.
-            can_swap: Asked once the model has loaded, right before the swap.
-
-        Raises:
-            RuntimeError: If ``can_swap`` refused, so nothing was switched.
+            swapping: Held around the swap alone, once the model has loaded. If
+                it refuses by raising, nothing is switched.
         """
-        inference = await asyncio.to_thread(self._load, settings)
-        if can_swap is not None and not can_swap():
+        try:
+            inference = await asyncio.to_thread(self._load, settings)
+        except Exception:
+            if settings["model"] == detector.HEAVY:
+                await asyncio.to_thread(self._model_store.refresh)
+            raise
+        try:
+            async with swapping:
+                previous, self._inference = self._inference, inference
+                self.workers = inference.workers
+                self.inference_device = inference.device
+                self.inference_runtime = inference.runtime
+        except BaseException:
             await asyncio.to_thread(inference.close)
-            raise RuntimeError("a print started while the model was loading, so it was not switched")
-        previous = self._inference
-        self._inference = inference
-        self.workers = inference.workers
-        self.inference_device = inference.device
-        self.inference_runtime = inference.runtime
+            raise
         self._notices += [Notice(message) for message in inference.skipped]
         if previous is not None:
             await previous.drained()
@@ -837,26 +848,11 @@ class ServerPlatform:
         )
 
     def _load(self, settings: dict[str, Any]) -> Inference | DetectorInference:
-        """Loads the model the settings name.
-
-        A saved configuration the host can no longer run, such as a GPU that
-        has gone, must not stop the hub starting, so with nothing loaded yet the
-        default one takes over and says so.
-        """
+        """Loads the model the settings name, on exactly the configuration they give if there is one."""
         model = settings["model"]
         if model not in detector.MODELS:
             return Inference(self._model_dir / model, settings["inference_runtime"])
-        config = settings.get("inference")
-        if config is None:
-            return DetectorInference(self._model_dir, self._data_dir, model, default_config())
-        try:
-            return DetectorInference(self._model_dir, self._data_dir, model, config)
-        except Exception as exc:
-            if self._inference is not None:
-                raise
-            inference = DetectorInference(self._model_dir, self._data_dir, model, {**default_config(), "profile": config["profile"]})
-            inference.skipped = [f"The saved detection setup could not run, so detection is using the processor: {exc}"]
-            return inference
+        return DetectorInference(self._model_dir, self._data_dir, model, settings.get("inference") or default_config())
 
     async def close(self) -> None:
         """Writes any state still queued, then releases the HTTP clients and the inference workers once a runtime is up."""
@@ -887,6 +883,10 @@ class ServerPlatform:
         made, whatever is switched in between them.
         """
         return await self._inference.infer(rgb)
+
+    def pinned(self) -> AbstractContextManager[Inference | DetectorInference]:
+        """Holds the loaded model for a request of several frames, open until the last is scored."""
+        return self._inference.in_flight()
 
     async def run_stage(self, index: int, rgb: np.ndarray) -> np.ndarray:
         """Runs one stage of the loaded detector and returns its raw output as a flat vector."""
