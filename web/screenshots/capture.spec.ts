@@ -257,7 +257,7 @@ const SCENES: Scene[] = [
   { name: "history", width: 1360, height: 860, theme: "dark", route: "/monitors/m2/history", mutate: (e) => void (e.reviews = PRINTS_KEPT), prepare: openHistory },
   { name: "camera-editor", width: 1360, height: 760, theme: "dark", route: "/cameras/c1" },
   { name: "settings-storage", width: 1360, height: 860, theme: "dark", route: "/settings/storage", mutate: (e) => void (e.reviews = PRINTS_KEPT) },
-  { name: "settings-detection", width: 1360, height: 1210, theme: "dark", route: "/settings/detection" },
+  { name: "settings-detection", width: 1360, height: 1234, theme: "dark", route: "/settings/detection" },
 
   { name: "dashboard", width: 1360, height: 900, theme: "dark", route: "/monitors/m2" },
   { name: "dashboard-light", width: 1360, height: 900, theme: "light", route: "/monitors/m2" },

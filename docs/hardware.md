@@ -82,6 +82,8 @@ The macOS and Windows apps include the runtimes for your computer.
 
 Light and Standard use 38.1 MiB and 67.7 MiB of weights. Heavy reuses part of Standard and adds 295.5 MiB. Its two settings use the same files. Fewer checks saves time by sending fewer pictures to the second model. It still takes just as long when a picture needs both.
 
+Built with DINOv3. [models/LICENSE.md](../models/LICENSE.md#the-33-models) says which licence covers each file.
+
 | Model | Failures caught | Good prints flagged | Checks/s on Pi 5 | Average | Slowest frame |
 |---|---:|---:|---:|---:|---:|
 | Light 3.3 | 50.5% | 3.7% | 36.6 | 27.3 ms | 75.3 ms |

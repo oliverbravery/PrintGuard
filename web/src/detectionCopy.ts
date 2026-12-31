@@ -54,6 +54,7 @@ export const COPY = {
   flagged: "Good prints flagged",
   perCamera: "Checks/s is an estimate for the slowest camera. The percentages come from my saved prints.",
   cardsUntested: "I measured these percentages on saved prints. Run the benchmark to see how fast each model is on your hub.",
+  builtWith: "Built with DINOv3.",
   eachCamera: "Each camera",
   slowestCamera: "Slowest camera",
   slowest: "Slowest frame",

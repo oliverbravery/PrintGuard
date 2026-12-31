@@ -248,6 +248,7 @@ function Picker({
           })}
         </div>
         <p className="text-xs text-text-2">{tested.length ? COPY.perCamera : COPY.cardsUntested}</p>
+        <p className="text-xs text-text-2">{COPY.builtWith}</p>
       </div>
 
       {candidate && <HubResults engine={engine} candidate={candidate} />}

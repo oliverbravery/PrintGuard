@@ -243,6 +243,11 @@ test("a priority nothing fits says so", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Use recommendation" })).toHaveCount(0);
 });
 
+test("the model picker says the new models are built with DINOv3", async ({ page }) => {
+  await dashboard(page, { engine: withModel("standard-3.3") }, "/settings/detection");
+  await expect(page.getByText("Built with DINOv3.")).toBeVisible();
+});
+
 test("previous models stay available without a benchmark", async ({ page }) => {
   await dashboard(page, { engine: withModel("standard-3.3") }, "/settings/detection");
   await page.locator("summary", { hasText: "Previous models" }).click();
