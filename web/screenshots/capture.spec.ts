@@ -66,10 +66,10 @@ const DETECTION = detection({
   benchmark: benchmark({
     camera_count: 3,
     candidates: [
-      candidate("light", "light-3.3", onEach(13.54), 100.99, 96.93, 19.1, TWO_CHECKS_AT_ONCE),
-      candidate("light-4x1", "light-3.3", onEach(11.59), 64.73, 56.15, 19.1),
-      candidate("standard", "standard-3.3", onEach(4.4), 374.01, 362.67, 17.4, TWO_CHECKS_AT_ONCE),
-      candidate("standard-4x1", "standard-3.3", onEach(4.12), 186.33, 184.5, 17.4),
+      candidate("light", "light-3.3", onEach(13.01), 104.96, 102.67, 19.1, TWO_CHECKS_AT_ONCE),
+      candidate("light-4x1", "light-3.3", onEach(11.26), 67.94, 58.76, 19.1),
+      candidate("standard", "standard-3.3", onEach(3.80), 424.29, 418.58, 17.4, TWO_CHECKS_AT_ONCE),
+      candidate("standard-4x1", "standard-3.3", onEach(3.58), 224.57, 218.05, 17.4),
     ],
     recommendations: { speed: "light", balanced: "light", accuracy: "standard" },
     slowed: true,
