@@ -30,7 +30,7 @@ PrintGuard shares processing time across active cameras. Adding a camera can low
 Open Detection in Settings and choose Benchmark while your printers are idle. You can also run it during setup or from What's new after an update.
 
 1. Choose how many cameras you want to check at once. PrintGuard starts with the cameras you've added, or one if you haven't added any. Changing this number only affects the test.
-2. Light and Standard are included. To try Heavy, tick Download and test Heavy. It's a 258.4 MiB download and needs about 618 MiB free to install. Once it's installed, the next test includes it automatically.
+2. Light and Standard are included. To try Heavy, tick Download and test Heavy. It's a 271 MB download and needs 648 MB free to install. Once it's installed, the next test includes it automatically.
 3. Pick a priority. You can change your mind without repeating the test. Choose Use recommendation to switch, or keep your current model.
 
 | Priority | How I pick a model |
@@ -115,13 +115,15 @@ The 3.3 models use ONNX Runtime. The previous models come in both formats.
 | [LiteRT](https://github.com/google-ai-edge/LiteRT) | Google's on-device runtime (formerly TensorFlow Lite) | Optimised CPU |
 | [ONNX Runtime](https://onnxruntime.ai) | Cross-platform runtime with pluggable accelerators | Best available execution provider on the host |
 
-For previous models, Automatic tests both runtimes when the model loads and keeps the faster one. For the new models the [benchmark](#benchmarking-your-hub) tests different numbers of CPU threads and simultaneous checks on your hardware.
+Light, Standard and Heavy start on the CPU. The [benchmark](#benchmarking-your-hub) tries different numbers of CPU threads and simultaneous checks. It also tests supported accelerators it finds on your hub. Choose a result to use those settings.
+
+For previous models, Automatic tests both runtimes when the model loads and keeps the faster one.
 
 The scheduler divides the measured worker count by latency to estimate [capacity](architecture.md#scheduling-inference).
 
 ## Execution providers by platform
 
-ONNX Runtime tries a GPU first, then an NPU and finally the CPU. To use an NPU, install the driver for your device.
+These are the options available to ONNX Runtime. To use an NPU, install the driver for your device.
 
 | Platform | Provider | Notes |
 |---|---|---|
@@ -132,9 +134,9 @@ ONNX Runtime tries a GPU first, then an NPU and finally the CPU. To use an NPU, 
 | Linux `amd64` (`latest-nvidia`) | TensorRT RTX | Requires the NVIDIA Container Toolkit on the host |
 | Linux `arm64` (standard image) | ONNX Runtime CPU | CPU only (Raspberry Pi 4/5 and similar ARM boards) |
 
-Check Compute to see which device is running the model. If an accelerator can't load or run it, the dashboard shows a warning until restart and the logs give the reason.
+Check Active compute in Detection to see which device is running the model. A GPU can be slower than the CPU, especially with small models.
 
-ONNX Runtime can still use the CPU, even if you selected it manually. On `amd64` Docker images it uses OpenVINO for this, including on `latest-nvidia`. Elsewhere it uses its built-in CPU provider. On Automatic you may see `litert cpu` if LiteRT was faster.
+For previous models, ONNX Runtime tries a GPU first, then an NPU and finally the CPU. On `amd64` Docker images it can use OpenVINO on the CPU, including on `latest-nvidia`. On Automatic you may see `litert cpu` if LiteRT was faster.
 
 ## Intel GPU
 
@@ -203,7 +205,7 @@ Look under Detection in Settings for the Compute readout. It also appears in the
 | `intel cpu` | OpenVINO running on the CPU (even on AMD chips) |
 | `litert cpu` | LiteRT running on the CPU |
 | `apple core ml` | Core ML on macOS (manages CPU, GPU and Neural Engine automatically) |
-| `onnx cpu` | ONNX Runtime's generic CPU provider, when no other provider was available or able to run the model |
+| `onnx cpu` | ONNX Runtime's CPU provider, the default for the new models |
 
 Windows ML and TensorRT devices follow the same `<vendor> <device>` naming style.
 

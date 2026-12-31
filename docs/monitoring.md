@@ -28,7 +28,7 @@ A reading usually needs some support from one of the previous two frames. A high
 
 ### After an upgrade
 
-You keep your model and monitor settings. If you use Standard 3.2, you'll still be using it after the update. Open Detection in Settings and [run the benchmark](hardware.md#detection-models) when your printers are idle.
+You keep your model and monitor settings. If you use Standard 3.2, you'll still be using it after the update. Open Detection in Settings and [run the benchmark](hardware.md#benchmarking-your-hub) when your printers are idle.
 
 Each monitor remembers your sensitivity for each new model. Switching back to a previous model brings back its threshold and alert rule. Changing models starts the frame history for detection again.
 
