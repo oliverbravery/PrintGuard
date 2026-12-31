@@ -18,7 +18,7 @@ I built **PrintGuard** because my prints kept coming loose from the bed and I wa
 
 All you need is a camera and a computer running PrintGuard. If you link your printer, PrintGuard can also pause or cancel a failing print. Detection runs locally without a subscription.
 
-I'd start with Standard. On the same saved prints it caught 39.6% more failures than Standard 3.2 and flagged 42.1% fewer good prints.
+On the same [saved prints](docs/hardware.md#how-i-tested-them), Standard 3.3 caught 39.6% more failures than Standard 3.2 and flagged 42.1% fewer good prints.
 
 | | Light | Standard | Heavy |
 |---|---:|---:|---:|
@@ -26,9 +26,9 @@ I'd start with Standard. On the same saved prints it caught 39.6% more failures 
 | Good prints flagged | 3.7% | 2.6% | 3.0% |
 | Checks per second on my Raspberry Pi 5 | 36.6 | 14.4 | 1.6 |
 
-I measured [detection and speed separately](docs/hardware.md#detection-models). Heavy caught the most failures, but a single frame took up to 2.3 seconds on my Pi. You can [benchmark your hub](docs/hardware.md#benchmarking-your-hub) to see how often it can check each camera.
+I'd start with Standard. Heavy caught more failures, but one frame took 2.3 seconds on my Pi. I measured speed separately with test images. [Benchmark your hub](docs/hardware.md#benchmarking-your-hub) to see how often it can check each camera.
 
-Built with DINOv3. The three models read image features from [Meta's encoder](#licence).
+Built with DINOv3. I haven't published the [3.3 weights](#licence) yet.
 
 ![PrintGuard dashboard: three cameras at a glance, one print mid-failure and auto-paused](docs/assets/dashboard.png)
 
@@ -37,7 +37,7 @@ Built with DINOv3. The three models read image features from [Meta's encoder](#l
 - Watches as many cameras as your hardware can keep up with.
 - Sends a snapshot when it spots a failure such as spaghetti or a part coming loose.
 - Warns you if a camera freezes or a printer stops responding.
-- Lets you set the sensitivity and action for each printer.
+- Lets you choose how sensitive each monitor is and what to do if a print fails.
 - Shows print progress and temperatures on your phone or computer.
 - Lets you preview sliced files and start prints from the dashboard.
 - Works with [Home Assistant](#home-assistant) and [JavaScript plugins](#plugins).
@@ -112,9 +112,9 @@ See how to [connect your printer](docs/printers.md), [add a camera](docs/cameras
 
 ## Tune every monitor
 
-Select a monitor and open Tune to choose when PrintGuard should act. With the new models, one picture can trigger an alert. Before pausing or cancelling a print for a defect, PrintGuard waits for a second picture that shows the problem.
+Open Tune on your monitor to choose what happens if a print fails. With the 3.3 models, one frame can trigger an alert. PrintGuard needs a second frame to confirm the failure before it pauses or cancels the print.
 
-If you get a false alarm, open History to see the snapshot and risk score. You can [adjust the sensitivity](docs/monitoring.md#choosing-values) for that camera or [ask a second model to check](plugins/second-opinion).
+If you get a false alarm, check the snapshot and risk score in History. You can [lower the sensitivity](docs/monitoring.md#choosing-values) or [ask a second model to check](plugins/second-opinion).
 
 ![The selected monitor: its feed, live risk, temperatures, pause and cancel, with the Tune and Preheat panes beside them](docs/assets/printer-detail.png)
 
@@ -175,7 +175,7 @@ Open the guide with the ? button in the top bar.
 
 ## Hardware acceleration
 
-You can run detection on a Raspberry Pi without a separate GPU. Light and Standard come with PrintGuard. Heavy needs a one-off download on the hub. All three run locally.
+You can run PrintGuard on a Raspberry Pi without a separate GPU. The [local 3.3 build](CONTRIBUTING.md#development-setup) includes Light and Standard. Heavy needs a separate download.
 
 For Docker with an Intel or NVIDIA GPU, use the matching image.
 
@@ -191,6 +191,8 @@ See [Hardware](docs/hardware.md) for driver requirements and how to choose a run
 Anyone who can reach the dashboard can see your cameras and control your printers. I use Tailscale for remote access. The [deployment guide](docs/deployment.md) also covers Cloudflare Tunnel with Access and `oauth2-proxy`.
 
 ## Updates and support
+
+New installs start on Standard 3.3. [Updating](docs/monitoring.md#after-an-upgrade) keeps your model unless you chose Legacy. I removed Legacy in 3.3, so those hubs switch to Light 3.2 with the same threshold, consecutive count and runtime.
 
 PrintGuard checks GitHub for updates once a day. Click the version in the top bar to read the release notes. On a phone, open Updates in Settings.
 
@@ -233,8 +235,8 @@ You can turn off update checks and automatic downloads under Updates in Settings
 
 ## Licence
 
-PrintGuard and the Legacy model are licensed under [GPL-2.0-only](LICENSE.md).
+PrintGuard is [GPL-2.0-only](LICENSE.md). The same licence still applies to the Legacy weights in earlier releases.
 
-I offer the previous **Standard** and **Light** weights under [AGPL-3.0-only with a self-hosting exception](models/LICENSE.md#dual-licence). You can run PrintGuard on your own printers, including in a print farm. If you can't meet the AGPL terms, [contact me about a commercial licence](models/LICENSE.md#commercial-licensing).
+Light and Standard from 3.0 to 3.2 keep their [AGPL-3.0-only licence and self-hosting exception](models/LICENSE.md#dual-licence). You can run them with PrintGuard on your own printers, including in a print farm. You can also [contact me about a commercial licence](models/LICENSE.md#commercial-licensing).
 
-Light, Standard and Heavy 3.3 are built with DINOv3. [Meta's licence](models/DINOv3-LICENSE.md) covers the DINOv3 encoders. I plan to offer the same choice of licences for the parts I can license myself. I haven't published the 3.3 weights while I [check the terms for each file](models/LICENSE.md#the-33-models).
+[Meta's licence](models/DINOv3-LICENSE.md) covers the DINOv3 encoders in all three 3.3 models. I plan to offer the same choice of licences for [the parts I can license myself](models/LICENSE.md#the-33-models).

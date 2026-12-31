@@ -21,33 +21,36 @@ Start with the desktop app or the default Docker image. Try a different model or
 
 ## How much hardware you need
 
-I use Standard as a starting point. Light checks more frames a second. Heavy caught more failures in my tests, but it can spend a couple of seconds on one frame on a Raspberry Pi 5.
+I'd start with Standard. If you're watching several printers on a Raspberry Pi, try Light. On my Pi 5 it checked 36.6 frames a second against Standard's 14.4.
 
-PrintGuard shares processing time across active cameras. Adding a camera can lower the detection rate on the others. The [scheduler](architecture.md#scheduling-inference) takes the latest available frame each time.
+PrintGuard [shares processing time](architecture.md#scheduling-inference) across active cameras, so adding a camera can slow down checks on the others. The live feed can run faster than detection.
 
 ### Benchmarking your hub
 
-Open Detection in Settings and choose Benchmark while your printers are idle. You can also run it during setup or from What's new after an update.
+Open Detection in Settings and choose Benchmark while your monitors are idle. You can also run it during setup or from What's new. Starting detection stops the test.
 
-1. Choose how many cameras you want to check at once. PrintGuard starts with the cameras you've added, or one if you haven't added any. Changing this number only affects the test.
-2. Light and Standard are included. To try Heavy, tick Download and test Heavy. It's a 271 MB download and needs 648 MB free to install. Once it's installed, the next test includes it automatically.
-3. Pick a priority. You can change your mind without repeating the test. Choose Use recommendation to switch, or keep your current model.
+1. Choose how many cameras to simulate. The test starts with the number you've added, or one if you haven't added any.
+2. Pick a priority. You can change it afterwards without running the test again.
+3. Light and Standard are included. To include Heavy, tick Download and test Heavy. It needs a 271 MB download and 648 MB free to install. Subsequent tests include it automatically.
+4. Click Run benchmark. To switch models, click Use recommendation.
 
-| Priority | How I pick a model |
+The 3.3 weights aren't public yet. To try Heavy in a local build, [set up a local download](../CONTRIBUTING.md#development-setup).
+
+| Priority | What PrintGuard looks for |
 |---|---|
-| Faster checks | Check each camera as often as possible. If two models can keep up, pick the one that caught more failures |
-| Balanced | Aim for five checks a second per camera. A frame that needs a second look should take less than half a second on average |
-| Catch more failures | Allow one check a second per camera and up to two and a half seconds for a frame that needs a second look |
+| Faster checks | The highest rate on your slowest camera, then the next slowest. If the rates tie, the model that caught more failures wins |
+| Balanced | At least five checks a second per camera, with frames checked twice taking under 0.5 seconds on average |
+| Catch more failures | At least one check a second per camera, with frames checked twice taking under 2.5 seconds on average |
 
-For the last two I pick the model that caught the most failures within those limits. I use each model's recommended sensitivity and leave out settings that flagged 5% or more of good prints. If the camera or your detection cap limits the rate, I use the speed the camera can manage at that cap.
+Balanced and Catch more failures pick the model that caught the most failures within those limits. If your camera or [detection cap](monitoring.md#tuning-the-camera) limits the rate, PrintGuard uses the rate it can manage at that cap.
 
-PrintGuard times synthetic pictures on your hub. It includes rotation, crop, brightness, contrast and sharpness. The estimate leaves 20% spare capacity and uses how often each model needed a second look on my saved prints.
+I measured failures and false alarms on [saved prints](#how-i-tested-them). Recommendations use each model's default sensitivity and exclude any that flagged 5% or more of good prints.
 
-The slowest frame is the longest check during your test. If you limit a camera to one check a second and a frame takes two seconds, you miss a check. PrintGuard allows for that in the estimate. A run of suspicious frames can slow detection down further.
+Your hub times synthetic images with your camera's rotation, crop, brightness, contrast and sharpness. The speed estimate accounts for how often each model checked a frame twice on my saved prints. It leaves 20% of the hub's capacity spare.
 
-If the hub ran hot, let it cool and repeat the test. Cancelling a test keeps your last completed results. If you change the cameras or their settings, PrintGuard may ask you to run it again.
+Check Slowest frame too. If you cap a camera at one check a second and a frame takes two seconds, you miss a check. The estimate allows for this, but several suspicious frames in a row can slow detection further.
 
-Your live video can run faster than detection. Changing [Sensitivity](monitoring.md#how-a-defect-becomes-an-alert) changes when you get an alert. It leaves the camera rate alone.
+Cancelling keeps your last completed results. Run the test again if you change your cameras or their settings. If the hub ran hot, let it cool first.
 
 ## Image variants
 
@@ -80,9 +83,13 @@ The macOS and Windows apps include the runtimes for your computer.
 
 ## Detection models
 
-Light and Standard use 38.1 MiB and 67.7 MiB of weights. Heavy reuses part of Standard and adds 295.5 MiB. Its two settings use the same files. Fewer checks saves time by sending fewer pictures to the second model. It still takes just as long when a picture needs both.
+New installs use Standard 3.3. Light and Standard 3.2 are under Previous models. I [removed Legacy in 3.3](monitoring.md#after-an-upgrade) and kept its results here for comparison.
 
-Built with DINOv3. [models/LICENSE.md](../models/LICENSE.md#the-33-models) says which licence covers each file.
+Light 3.3 uses 38.1 MiB of weights and Standard 67.7 MiB. Heavy reuses Standard's second stage and adds 295.5 MiB. Its Fewer checks setting sends fewer frames to the second model. A frame that needs both takes just as long.
+
+Built with DINOv3. See [the licence for each file](../models/LICENSE.md#the-33-models).
+
+On the same saved prints, Standard 3.3 caught 39.6% more failures than Standard 3.2 and flagged 42.1% fewer good prints. I measured speed separately on my Raspberry Pi 5.
 
 | Model | Failures caught | Good prints flagged | Checks/s on Pi 5 | Average | Slowest frame |
 |---|---:|---:|---:|---:|---:|
@@ -94,38 +101,40 @@ Built with DINOv3. [models/LICENSE.md](../models/LICENSE.md#the-33-models) says 
 | Standard 3.2 | 51.6% | 4.4% | 22.7 | 44.0 ms | 170.9 ms |
 | Light 3.0 | 30.1% | 7.9% | 48.5 | 20.6 ms | 25.2 ms |
 | Standard 3.0 and 3.1 | 41.9% | 11.2% | 25.5 | 39.1 ms | 48.5 ms |
-| Legacy | 2.2% | 1.6% | 68.2 | 14.7 ms | 18.5 ms |
+| Legacy (removed) | 2.2% | 1.6% | 68.2 | 14.7 ms | 18.5 ms |
 | Obico 2023 | 23.7% | 0.5% | 2.86 | 350.1 ms | 419.6 ms |
 | Obico 2025 | 12.9% | 0.0% | 2.74 | 364.6 ms | 384.6 ms |
 
 ### How I tested them
 
-I replayed the same saved prints on my Mac. A failure counts as caught if the model alerted on a frame where the fault was visible. A good print counts once if it got any alerts. I used these prints to compare different models during development. The gaps between pictures vary, so I can't tell you from this test how soon a live camera would spot a failure or how often PrintGuard would pause a good print.
+I replayed the same saved prints on my Mac for each model. I also used these prints during development. I counted a failure if the model raised an alert while the fault was visible. I counted a good print once if it got any alerts.
 
-- For Light and Standard I used Balanced. For Heavy I used More sensitive.
-- For Standard 3.2 I used [Two out of three](monitoring.md#previous-models) at 0.85. For the other previous models I used three consecutive detections at 0.75.
-- I ran Obico's 2023 ONNX and 2025 Darknet detectors locally. I replayed their saved scores with a three-frame rule and separate cut-offs picked on validation prints. I didn't test the hosted service.
+The gaps between saved frames vary. This test can't tell you how soon a live camera would spot a failure or how often PrintGuard would pause a good print.
 
-I timed the detectors on an 8 GB Raspberry Pi 5 with four CPU threads and ONNX Runtime 1.32.0. I used the same synthetic 848 × 480 pictures, varied the order and let the Pi cool between checks. Timing starts with a decoded picture and includes preparing it for the model. I timed each path separately and weighted the average by how often it ran on the saved frames.
+- I used Balanced for Light and Standard 3.3 and More sensitive for Heavy.
+- I used [Two out of three](monitoring.md#previous-models) at 0.85 for Standard 3.2 and three consecutive detections at 0.75 for the other earlier models.
+- I ran Obico's 2023 ONNX and 2025 Darknet detectors locally. I replayed their scores with a three-frame rule and chose separate cut-offs on validation prints. I didn't test the hosted service.
 
-The table shows the detector running on its own. The benchmark in PrintGuard includes your camera adjustments, allows time for the rest of the hub and shares the work between your cameras. A hot Pi can slow down.
+I timed each detector on its own on an 8 GB Raspberry Pi 5 with four CPU threads and ONNX Runtime 1.32.0. I used the same synthetic 848 × 480 images, varied the order and let the Pi cool between checks.
+
+Timing starts with a decoded image and includes preparing it for the model. I timed each path separately and weighted the average by how often it ran on the saved frames. The [hub benchmark](#benchmarking-your-hub) also accounts for your camera settings and other work on the hub.
 
 ![Detection settings and hardware test](assets/settings-detection.png)
 
 ## Model runtimes
 
-The 3.3 models use ONNX Runtime. The previous models come in both formats.
+The 3.3 models use ONNX Runtime. Light and Standard 3.2 also support LiteRT.
 
 | Runtime | What it is | Hardware path |
 |---|---|---|
 | [LiteRT](https://github.com/google-ai-edge/LiteRT) | Google's on-device runtime (formerly TensorFlow Lite) | Optimised CPU |
 | [ONNX Runtime](https://onnxruntime.ai) | Cross-platform runtime with pluggable accelerators | Best available execution provider on the host |
 
-Light, Standard and Heavy start on the CPU. The [benchmark](#benchmarking-your-hub) tries different numbers of CPU threads and simultaneous checks. It also tests supported accelerators it finds on your hub. Choose a result to use those settings. An accelerator runs the image encoders and their small classifiers stay on the CPU.
+The 3.3 models start on the CPU. The [benchmark](#benchmarking-your-hub) tries different thread counts, simultaneous checks and any supported accelerators. Select a result to use those settings. With an accelerator, the DINOv3 encoders run on it and their classifiers stay on the CPU.
 
-If the saved settings stop working, PrintGuard warns you and tries the CPU. Heavy keeps Fewer checks if you were using it. If Heavy itself won't load, PrintGuard uses Standard. Run the benchmark again to use a GPU you've reconnected.
+If your saved settings stop working, PrintGuard warns you and tries the CPU. Heavy keeps Fewer checks if selected. If Heavy won't load, PrintGuard uses Standard 3.3. Run the benchmark again after reconnecting a GPU.
 
-For previous models, Automatic tests both runtimes when the model loads and keeps the faster one.
+On the 3.2 models, Automatic tests both runtimes when the model loads and keeps the faster one.
 
 The scheduler divides the measured worker count by latency to estimate [capacity](architecture.md#scheduling-inference).
 
@@ -144,7 +153,7 @@ These are the options available to ONNX Runtime. To use an NPU, install the driv
 
 Check Active compute in Detection to see which device is running the model. A GPU can be slower than the CPU, especially with small models.
 
-For previous models, ONNX Runtime tries a GPU first, then an NPU and finally the CPU. On `amd64` Docker images it can use OpenVINO on the CPU, including on `latest-nvidia`. On Automatic you may see `litert cpu` if LiteRT was faster.
+On the 3.2 models, ONNX Runtime tries the GPU, then the NPU and finally the CPU. Every `amd64` Docker image has OpenVINO for the CPU, even `latest-nvidia`. On Automatic you'll see `litert cpu` if LiteRT was faster.
 
 ## Intel GPU
 
@@ -213,11 +222,11 @@ Look under Detection in Settings for the Compute readout. It also appears in the
 | `intel cpu` | OpenVINO running on the CPU (even on AMD chips) |
 | `litert cpu` | LiteRT running on the CPU |
 | `apple core ml` | Core ML on macOS (manages CPU, GPU and Neural Engine automatically) |
-| `onnx cpu` | ONNX Runtime's CPU provider, the default for the new models |
+| `onnx cpu` | ONNX Runtime's CPU provider, the default for the 3.3 models |
 
 Windows ML and TensorRT devices follow the same `<vendor> <device>` naming style.
 
-For previous models you can choose a Runtime under Detection in Settings.
+For Light and Standard 3.2, choose a Runtime under Detection in Settings.
 
 | Option | Behaviour |
 |---|---|

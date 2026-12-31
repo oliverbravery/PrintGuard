@@ -406,9 +406,9 @@ Register listeners with `plugin.on(name, handler)` (or `pg.on(name, handler)` in
 
 Registering a second handler for the same event name replaces the first. `plugin.js` and `worker.js` receive `(event, ctx)`; `panel.html` receives `(event)`.
 
-Use `alert` to follow the monitor's alert rule. A `result` is a score, so a high reading alone doesn't tell you whether the printer paused. With `state:read`, each monitor's `effective_threshold` gives you the cut-off for the model in use. The `threshold` field keeps the setting for previous models.
+Read `action` on `alert` to see whether PrintGuard paused the printer. A high `result` score alone can't tell you that.
 
-If you want your own rule, you can count consecutive hits in `ctx.store`.
+For your own rule, compare `result` scores with the monitor's `effective_threshold` and count consecutive hits in `ctx.store`. Reading the monitor needs `state:read`. The `threshold` field holds the saved setting for 3.2 models.
 
 ```js
 plugin.on("result", (event, ctx) => {

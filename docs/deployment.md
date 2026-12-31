@@ -209,7 +209,7 @@ Which services the hub contacts depends on your settings.
 | Host | When |
 |---|---|
 | `api.github.com` | Startup and once daily for update checks (retrying after 15 minutes on failure, or on demand via **Check now**), plus resolving commits when installing/updating GitHub plugins |
-| `github.com` and GitHub's release download servers | Downloading a desktop update or the optional Heavy model |
+| `github.com` and GitHub's release download servers | Desktop updates. Heavy also uses GitHub unless you set a local model feed |
 | `raw.githubusercontent.com` | Fetching the plugin catalogue and plugin source files when browsing or installing plugins |
 | `*.ingest.de.sentry.io` | Only when you manually submit a bug report |
 | `printguard-feedback.oliverbravery.uk` | Only when you manually [send training frames](feedback.md) |
@@ -229,7 +229,7 @@ Most configuration lives in the dashboard. These are the deployment-level enviro
 | `MEDIAMTX_API` | `http://localhost:9997` | MediaMTX control API URL. Note: if you run your own external MediaMTX and restart it, restart PrintGuard too so it re-registers camera paths. Using the shipped `mediamtx.yml` requires credentials in `MEDIAMTX_API`, `MEDIAMTX_RTSP` and `MEDIAMTX_HLS` (see [Architecture](architecture.md#configuration)) |
 | `PORT` | `8000` | Port the hub listens on |
 | `DATA_DIR` | `/data` (in Docker) | Settings, prints, benchmark results and downloaded models |
-| `PRINTGUARD_MODEL_FEED` | Unset | Local directory to read the compressed Heavy model from instead of GitHub |
+| `PRINTGUARD_MODEL_FEED` | Unset | [Local folder for the Heavy download](../CONTRIBUTING.md#development-setup). The 3.3 weights aren't public yet |
 | `LOG_LEVEL` | `INFO` | Set to `DEBUG` for command traces, printer state changes and full tracebacks |
 | `LOG_FILE` | Unset (in Docker) | Optional log file path (rotates at 2 MB, keeping `.1` and `.2`). Set automatically by the desktop app |
 | `NVIDIA_VISIBLE_DEVICES` | All GPUs | Restrict [`latest-nvidia`](hardware.md#nvidia-gpu) to a specific GPU UUID or index |
@@ -246,8 +246,8 @@ Almost everything PrintGuard stores lives in a single data directory (the only e
 | `state.json` | Cameras, printers, monitors, settings, themes, layout, installed plugins, print library metadata, review metadata, saved credentials (printer passwords, notifier keys, MQTT password, camera URL logins, Bambu access codes, plugin secrets), API token hashes and your training-inbox token. Written with owner-only permissions |
 | `state.tmp` | Temporary file used for atomic writes to `state.json` |
 | `state.json.corrupt` | Created if `state.json` is damaged on startup so you can [recover it](troubleshooting.md#starting-up). Subsequent corrupt files are saved as `.1` through `.4` without overwriting the first |
-| `models/` | Downloaded model files. Include these in a backup if you use Heavy offline |
-| `benchmarks.json` | The last benchmark. Run it again if you move the hub to another machine |
+| `models/` | Back up this folder to keep Heavy available offline |
+| `benchmarks.json` | Last completed benchmark. Run it again if you move to another machine |
 | `prints/` | Uploaded [print library files](printers.md#sending-prints) plus [kept print frames and recordings](feedback.md#whats-kept-on-your-hub). Incomplete uploads and unreferenced files are pruned on startup (skipped if `state.json.corrupt` exists or `state.json` is missing so restores stay intact; folders like NAS `@eaDir` are untouched). Files are written owner-only (pre-2.6.0 files keep their existing permissions) |
 
 How PrintGuard handles `state.json` on startup:

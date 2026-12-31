@@ -18,31 +18,29 @@ A monitor tells PrintGuard which camera to watch and when to raise an alert. If 
 
 ## How a defect becomes an alert
 
-I'd start with Standard and leave Sensitivity on Balanced. If you get an alert every time the toolhead passes a particular part of the print, try Quieter on that monitor. Your other cameras keep their settings.
+I'd start with Standard on Balanced. If the toolhead sets off an alert every time it passes the same spot, try Quieter in Tune.
 
-Light, Standard and Heavy look at the whole picture after your [camera adjustments](#tuning-the-camera). If something looks wrong, a second model checks the same picture. Most frames only need the first check.
+The 3.3 models check the whole picture after your [camera adjustments](#tuning-the-camera). If something looks wrong, a second model checks the same frame. PrintGuard also takes the previous two scores into account. One high score can trigger an alert.
 
-A reading usually needs some support from one of the previous two frames. A high enough reading can trigger an alert on its own.
+To pause or cancel a print, PrintGuard needs to see the fault in another frame 2 to 20 seconds later. If the camera drops out, it needs two fresh frames. If checks are more than 20 seconds apart, you can still get an alert but PrintGuard can't confirm the fault.
 
-If you've told PrintGuard to pause or cancel a print, a second frame has to confirm the failure between 2 and 20 seconds later. If the camera drops out before then, PrintGuard needs two new frames. If nothing confirms the fault, you still get the alert. A camera that takes longer than 20 seconds between checks can't confirm a pause.
+Unconfirmed alerts appear in History. Their cooldown only silences other unconfirmed alerts.
 
-After waiting, PrintGuard checks that the same print is still running. If it can't read the printer's status after retrying, it leaves the printer alone and tells you the action failed.
-
-[Second opinion](../plugins/second-opinion) can [check an alert](notifications.md#checking-an-alert) before PrintGuard sends a notification or acts on the printer. A pause on camera loss works separately.
+[Second opinion](../plugins/second-opinion) can [check an alert](notifications.md#checking-an-alert) before PrintGuard sends a notification or acts on the printer. A [pause on camera loss](notifications.md#faults-and-the-grace-period) works separately.
 
 ### After an upgrade
 
-You keep your model and monitor settings. If you use Standard 3.2, you'll still be using it after the update. Open Detection in Settings and [run the benchmark](hardware.md#benchmarking-your-hub) when your printers are idle.
+I removed the Legacy detector in 3.3. If you had Legacy selected, your hub switches to Light 3.2 with the same threshold, consecutive count and runtime. Other hubs keep their model. New installs use Standard 3.3.
 
-Each monitor remembers your sensitivity for each new model. Switching back to a previous model brings back its threshold and alert rule. Changing models starts the frame history for detection again.
+Open Detection in Settings to [benchmark your hub](hardware.md#benchmarking-your-hub) or choose Light or Standard 3.2 under Previous models. Each monitor saves its sensitivity for each 3.3 model and its threshold and alert rule for 3.2. Switching models clears the recent scores used for detection.
 
 ### Previous models
 
-Standard 3.2 uses Two out of three by default. It needs three readings. The latest score and at least one of the previous two must reach your threshold. At 0.85, a sequence of 0.90, 0.20 and 0.88 passes. The same scores in the order 0.90, 0.88 and 0.20 don't.
+Standard 3.2 uses Two out of three by default. Once it has three scores, the latest and at least one other must reach your threshold. At 0.85, scores of 0.90, 0.20 and 0.88 pass. The same scores in the order 0.90, 0.88 and 0.20 don't.
 
-Standard 3.2 then checks the whole view. That score has to reach 0.75, or your threshold if it's lower. If it falls short, you'll still see the original score in History. The cooldown only starts when an alert fires.
+Light 3.2 counts flagged frames in a row. To use this rule on Standard 3.2, switch off Two out of three in Tune.
 
-Light 3.2 and Legacy count consecutive detections. To use this rule with Standard 3.2, switch off Two out of three in Tune.
+With either rule, Standard 3.2 checks the whole view before raising an alert. That score must reach 0.75 or your threshold if it's lower. If it falls short, the original score stays in History and the cooldown doesn't start.
 
 ## Monitor settings
 
@@ -54,10 +52,10 @@ Select any monitor on the dashboard and open its **Tune** or **Configure** tab. 
 |---|---|---|---|
 | **Camera** | Chosen at creation | Any registered camera, or none | The camera feed this monitor scores. With no camera linked, it won't watch |
 | **Printer** | Chosen at creation | Any registered printer, or none | The printer to track and pause/cancel. Without one, the monitor only alerts |
-| Sensitivity | Balanced on Light and Standard, More sensitive on Heavy | Quietest to Most sensitive | Move towards Quietest for fewer false alarms. Select the recommended setting to go back |
-| Alert threshold | 0.85 on Standard 3.2, 0.75 on Light 3.2 and Legacy | 0.05 to 0.95 | How high a frame's risk score needs to get to count as a defect |
-| Two out of three | On for Standard 3.2 | On or off | Allow one gap. The latest frame has to reach the threshold. Turn it off to set a consecutive count |
-| Consecutive detections to alert | 3 on previous models | 1 to 30 | How many flagged frames in a row it takes to trigger. A camera disconnect or frozen feed resets the streak. Only used when Two out of three is off |
+| Sensitivity | Balanced on Light and Standard 3.3, More sensitive on Heavy | Quietest to Most sensitive | Lower it for fewer false alarms. Select Recommended to go back |
+| Alert threshold | 0.85 on Standard 3.2, 0.75 on Light 3.2 | 0.05 to 0.95 | The lowest score that flags a frame |
+| Two out of three | On for Standard 3.2 | On or off | Allow one gap. Turn it off to set a consecutive count |
+| Consecutive detections to alert | 3 on the 3.2 models | 1 to 30 | Flagged frames in a row when Two out of three is off. A disconnect or frozen feed resets the count |
 | **On sustained defect** | Alert only | | Choose between alerting only, pausing the print or cancelling the print. Without a linked printer, pause and cancel fall back to alert only |
 | **Cooldown (seconds)** | 60 | 0 to 600 | Quiet period after an alert before the monitor can trigger again. At 0, the next flagged frame acts as soon as the previous action finishes. Cooldown resets when the print ends. If the printer refuses a pause or cancel, PrintGuard can try again after 30 seconds whatever the cooldown. It's at least 30 seconds if a [verifier](notifications.md#checking-an-alert) is asked before a pause or cancel, or the printer took one but kept printing |
 | **Pause if the camera drops out** | Off | | Pauses the linked printer once the camera has been offline, frozen or unlinked for longer than the [fault grace period](notifications.md#faults-and-the-grace-period). The print stays paused until you resume it |
@@ -94,15 +92,15 @@ Camera adjustments live on the **Cameras** page, so every monitor sharing that c
 | Setting | Default | Range | What it does |
 |---|---|---|---|
 | **Rotation** | 0° | 0°, 90°, 180°, 270° | Flips or rotates a sideways or upside-down camera upright |
-| **Crop region** | Whole picture on the new models, centre square on previous ones | Square, or freeform up to 4:1 aspect ratio | The area of the frame the model looks at |
+| **Crop region** | Whole picture on 3.3, centre square on 3.2 | Freeform on 3.3, square or freeform on 3.2 | The area of the frame the model checks |
 | **Brightness** | 1 | 0.25 to 2 | Brightens a dark enclosure or tones down harsh lighting |
 | **Contrast** | 1 | 0.25 to 2 | Helps separate the print from a similarly coloured bed or background |
 | **Sharpness** | 0 | 0 to 2 | Brings out fine strands on soft cameras. Note that the preview sharpens at display size, so it looks slightly stronger in the UI than in the frame sent to the model |
 | **Detection rate** | 60 fps | 0.5 fps up to the camera's own rate (max 60; down to 0.1 via API) | Caps how many frames per second the model scores from this camera |
 
-I crop the picture around the bed with a little room on each side. Light, Standard and Heavy check the whole crop in one go. Leave the crop unset to use the whole picture.
+I crop around the bed with a little room on each side. The 3.3 models check the whole crop in one go.
 
-The previous models check the centre square unless you set a crop. They split a wide crop into overlapping squares and keep the highest score. Each extra square takes more time.
+The 3.2 models split wide crops into overlapping squares and keep the highest score. Each square takes extra time. Beyond 4:1 they only check the middle 4:1 strip.
 
 PrintGuard rotates the picture before cropping. Rotating it 90° keeps your crop and clips any part outside the frame.
 
@@ -139,8 +137,8 @@ Start with the defaults. Check History after a normal print and use the scores t
 
 | What you're seeing | What to tweak |
 |---|---|
-| False alarms on a clean print | Move Sensitivity down one step. On a previous model, raise the threshold |
-| A real failure caught too late | Move Sensitivity up one step. On a previous model, lower the threshold or consecutive count |
+| False alarms on a clean print | Lower Sensitivity one step. On a 3.2 model, raise the threshold |
+| A real failure caught too late | Raise Sensitivity one step. On a 3.2 model, lower the threshold or consecutive count |
 | A failure that barely raises the score | Crop the camera much tighter around the print bed, then check lighting with brightness and contrast |
 | Score sitting high on an empty bed | Crop out distracting background clutter, cables or shiny hardware |
 | Repeat alerts for the same failure | Raise the cooldown |

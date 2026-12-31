@@ -15,7 +15,7 @@
 | [Monitoring](monitoring.md) | Decide when a score should trigger an alert and check what caused a false alarm |
 | [Notifications](notifications.md) | Get a snapshot on your phone, check alerts with a second model or adjust the delay for camera warnings |
 | [Training frames](feedback.md) | Share labelled frames after a print to help train future models, and see exactly what's sent |
-| [Hardware](hardware.md) | Pick between the Standard, Light and Legacy models, choose an image tag or enable GPU/NPU acceleration |
+| [Hardware](hardware.md) | Compare detection models, benchmark your hub or set up GPU/NPU acceleration |
 | [Deployment](deployment.md) | Access your hub safely from outside your home network, harden it or back up its data |
 | [API & MCP](api.md) | Connect Home Assistant over MQTT, or control PrintGuard from a script or AI agent with scoped tokens |
 | [Plugins](plugins.md) | Install a plugin and check what it can access |

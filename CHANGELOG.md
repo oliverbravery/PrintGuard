@@ -6,16 +6,21 @@ I use each version's entry here as its GitHub release notes. I follow [Keep a Ch
 
 ### Added
 
-- You can benchmark the models on your hub during setup or under Detection in Settings. Pick Faster checks, Balanced or Catch more failures to see which model I'd use with your cameras.
-- I've added Heavy as an optional download. You can include it when you run the benchmark.
-- Each monitor remembers how sensitive you want each model to be. You can see how often I got false alarms at each setting and go back to the one I recommend.
+- [Benchmark your hub](docs/hardware.md#benchmarking-your-hub) during setup or under Detection in Settings to see how often each model can check your cameras.
+- Heavy caught 79.6% of failures on my saved prints. It needs a separate download.
+- Set the sensitivity for each 3.3 model in your monitor's Tune tab. You can see what percentage of good prints each setting flagged.
 
 ### Changed
 
-- I've updated Light and Standard for new installs. If you update, you keep your current model and settings until you change them.
-- The new models can alert you on a single frame. PrintGuard waits for a second frame before it pauses or cancels a print for a defect.
-- After waiting for a second frame or a plugin, PrintGuard checks the printer again. If it can't read the status after retrying, it reports the failed action and leaves the printer alone.
-- Light, Standard and Heavy are built with DINOv3. I've separated [Meta's encoders from my classifiers](models/LICENSE.md#the-33-models). Before you send training pictures, you can see [which licences I plan to use](docs/feedback.md#where-your-pictures-go) in Review.
+- New installs start on Standard 3.3. On my saved prints it caught 39.6% more failures than Standard 3.2 and flagged 42.1% fewer good prints.
+- Light 3.3 caught 50.5% of failures on the same prints. Light and Standard 3.2 are still under Previous models.
+- One frame can trigger an alert on the 3.3 models. PrintGuard needs [a second frame](docs/monitoring.md#how-a-defect-becomes-an-alert) to confirm a failure before pausing or cancelling.
+- After waiting for a frame or plugin, PrintGuard checks the same print is still running. If it can't tell after retrying, it reports the failed action without sending the command.
+- The 3.3 models are built with DINOv3. Before you send pictures, Review explains [which licences I plan to use](docs/feedback.md#where-your-pictures-go). I haven't published the [weights](models/LICENSE.md#the-33-models) yet.
+
+### Removed
+
+- I removed the Legacy detector. Hubs set to Legacy switch to Light 3.2 with the same threshold, consecutive count and runtime. Other hubs keep their model.
 
 ## [3.2.0] - 2026-12-27
 

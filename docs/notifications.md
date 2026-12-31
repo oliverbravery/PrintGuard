@@ -36,15 +36,15 @@ If your build plate keeps setting off false alarms, you can ask a second model t
 | Identify failures | Adds a suspected cause to the snapshot in History and publishes it over [MQTT](api.md#home-assistant). This can send pictures even with notifications off |
 | Both | One request checks the alert and asks what went wrong |
 
-A second model can miss a real failure. If you use Identify failures on its own, PrintGuard doesn't wait for a diagnosis before acting. An alert-only notification waits for the result so it can include the suspected cause, even if the model thinks the print looks fine.
+A second model can miss a real failure. With Identify failures on its own, PrintGuard doesn't wait for a diagnosis before pausing or cancelling. An alert-only notification waits for the diagnosis and goes out even if the model thinks the print looks fine.
 
 Dismissed alerts still appear on the dashboard and in History. MQTT and other plugins also receive them, so a plugin can still send its own notification. On monitors set to pause or cancel, these updates come after the check. Fault warnings and [pauses for a lost camera](#faults-and-the-grace-period) never wait.
 
 ### How long a check takes
 
-If you use a 3.3 model and ask PrintGuard to pause or cancel, it first waits for [a second frame](monitoring.md#how-a-defect-becomes-an-alert). A plugin can't turn an unconfirmed alert into a pause or cancellation.
+With a 3.3 model, PrintGuard waits for [a second frame](monitoring.md#how-a-defect-becomes-an-alert) before asking a plugin to check a pause or cancellation. If no frame confirms the fault, the plugin can still check the notification.
 
-Your print keeps running while the plugin checks the picture. The default wait for the plugin is 20 seconds. Adjust Wait up to between 10 and 60 seconds if your model needs more or less time. The change applies to the next check. The hub runs two checks at once and counts time spent waiting for a slot.
+Your print carries on while the plugin verifies an alert. PrintGuard waits up to 20 seconds by default. Set Wait up to between 10 and 60 seconds for the next check. The hub runs two checks at once, so time in the queue counts towards the limit.
 
 If the model's unsure, the picture is missing or the check fails or times out, PrintGuard goes ahead as usual. Changing verifier during a check also lets the alert through. On shutdown the hub allows five seconds for a pending alert to go ahead unchecked.
 
@@ -52,7 +52,7 @@ If the model's unsure, the picture is missing or the check fails or times out, P
 
 PrintGuard drops a pending pause or cancellation if the print stops, another one starts or you switch off detection. The notification tells you the printer was left alone.
 
-After waiting for another frame or a plugin, PrintGuard reads the printer's status again. If it still can't reach the printer after retrying, you get a failed action alert. PrintGuard won't send the command.
+After waiting for a frame or plugin, PrintGuard checks the same print is still running. If it can't read the status after retrying, it reports the failed action without sending the command.
 
 Some slicers start counting layers from one for each object on the plate. If the layer number goes backwards, PrintGuard treats it as a new print only if progress also drops or reads zero. This works even if you're printing the same file again.
 
