@@ -52,6 +52,8 @@ If the model's unsure, the picture is missing or the check fails or times out, P
 
 PrintGuard drops a pending pause or cancellation if the print stops, another one starts or you switch off detection. The notification tells you the printer was left alone.
 
+After waiting for another frame or a plugin, PrintGuard reads the printer's status again. If it still can't reach the printer after retrying, you get a failed action alert. PrintGuard won't send the command.
+
 Some slicers start counting layers from one for each object on the plate. If the layer number goes backwards, PrintGuard treats it as a new print only if progress also drops or reads zero. This works even if you're printing the same file again.
 
 - Changing the monitor's camera or printer also stops a pending pause or cancellation.

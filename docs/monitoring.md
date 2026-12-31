@@ -22,7 +22,11 @@ I'd start with Standard and leave Sensitivity on Balanced. If you get an alert e
 
 Light, Standard and Heavy look at the whole picture after your [camera adjustments](#tuning-the-camera). If something looks wrong, a second model checks the same picture. Most frames only need the first check.
 
-A reading usually needs some support from one of the previous two frames. A high enough reading can trigger an alert on its own. If you've told PrintGuard to pause or cancel a print, a second frame has to confirm the failure between 2 and 20 seconds later. If nothing confirms it, PrintGuard sends the alert and leaves the printer alone. If your camera takes longer than 20 seconds between checks, it can't confirm a pause.
+A reading usually needs some support from one of the previous two frames. A high enough reading can trigger an alert on its own.
+
+If you've told PrintGuard to pause or cancel a print, a second frame has to confirm the failure between 2 and 20 seconds later. If the camera drops out before then, PrintGuard needs two new frames. If nothing confirms the fault, you still get the alert. A camera that takes longer than 20 seconds between checks can't confirm a pause.
+
+After waiting, PrintGuard checks that the same print is still running. If it can't read the printer's status after retrying, it leaves the printer alone and tells you the action failed.
 
 [Second opinion](../plugins/second-opinion) can [check an alert](notifications.md#checking-an-alert) before PrintGuard sends a notification or acts on the printer. A pause on camera loss works separately.
 

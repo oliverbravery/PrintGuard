@@ -189,3 +189,174 @@ async def test_an_older_model_keeps_its_cooldown_and_acts_without_another_read()
         await until(lambda: actions(platform))
         assert platform.http_calls[:platform.http_calls.index(("POST", "http://op/api/job"))].count(("GET", "http://op/api/job")) == reads
         assert not await score(engine, mid, 0.9, 101.0)
+
+
+async def lose_camera(engine: Engine, mid: str, gap: str) -> None:
+    """Takes a monitor's camera away for one health check, then gives it back."""
+    camera = engine.cameras.get(engine.monitors[mid]["camera_id"])
+    if gap == "missing":
+        del engine.cameras.items[camera.id]
+        await engine.watchdog.watch_health()
+        engine.cameras.add(camera)
+    else:
+        camera.frame_source.online = False
+        await engine.watchdog.watch_health()
+        camera.frame_source.online = True
+
+
+@pytest.mark.parametrize("gap", ["offline", "missing"])
+async def test_frames_either_side_of_a_camera_gap_do_not_confirm_each_other(gap: str) -> None:
+    platform = on_model()
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await pausing(engine, platform, on_defect="cancel")
+        await score(engine, mid, 0.9, 100.0)
+        await lose_camera(engine, mid, gap)
+        await until(lambda: _of(events, "alert") and not engine.watchdog.responding)
+        assert await score(engine, mid, 0.9, 103.0), "the first frame after the gap only starts a new wait"
+        await asyncio.sleep(0.05)
+        assert not actions(platform)
+        await score(engine, mid, 0.9, 105.1)
+        await until(lambda: actions(platform))
+
+
+@pytest.mark.parametrize("gap", ["offline", "missing"])
+async def test_a_camera_gap_during_the_check_leaves_a_confirmed_pause_alone(gap: str) -> None:
+    asked, answer = asyncio.Event(), asyncio.Event()
+
+    async def check(*_: Any) -> str:
+        asked.set()
+        await answer.wait()
+        return "confirmed"
+
+    platform = with_verifier(AsyncMock(side_effect=check))
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await verified(engine, platform)
+        await score(engine, mid, 0.9, 100.0)
+        await score(engine, mid, 0.9, 102.1)
+        await asked.wait()
+        await lose_camera(engine, mid, gap)
+        answer.set()
+        await until(lambda: _of(events, "alert"))
+        assert len(actions(platform)) == 1
+    assert _of(events, "alert")[0]["action"] == "pause"
+
+
+UNCHECKED = "I couldn't check which print is running"
+
+
+def break_reads(platform: FakePlatform, how: str, times: int = 1000, then_job: str | None = None) -> None:
+    """Makes the printer's next status reads hang, fail or say nothing of the job, while it still takes commands."""
+    http, left = platform.http, [times]
+
+    async def broken(method: str, url: str, **asked: Any) -> tuple[int, Any]:
+        if method == "GET" and url == "http://op/api/job" and left[0]:
+            left[0] -= 1
+            if not left[0] and then_job:
+                platform.device_job = then_job
+            if how == "hung":
+                await asyncio.Event().wait()
+            if how == "failed":
+                raise OSError("unreachable")
+            return 200, {"state": "Offline" if how == "disconnected" else "Something new", "job": {"file": {"name": "old.gcode" if how == "disconnected" else None}}}
+        return await http(method, url, **asked)
+
+    platform.http = broken
+
+
+@pytest.fixture
+def unpolled(monkeypatch) -> None:
+    """Leaves the printer to be read only by a response, whose reads and retries are quick."""
+    monkeypatch.setattr(watchdog.Watchdog, "poll_devices", AsyncMock(return_value=3600.0))
+    monkeypatch.setattr(watchdog, "DEVICE_POLL_S", 0.05)
+    monkeypatch.setattr(watchdog, "ACT_RETRY_S", 0.02)
+
+
+@pytest.mark.parametrize("action", ["pause", "cancel"])
+@pytest.mark.parametrize("how", ["hung", "failed", "disconnected", "unplaced"])
+async def test_nothing_is_sent_to_a_printer_that_cannot_say_which_print_it_is_on(unpolled, how: str, action: str) -> None:
+    platform = on_model()
+    platform.device_job = "old.gcode"
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await pausing(engine, platform, on_defect=action)
+        await engine.watchdog.refresh(engine.printers.values()[0])
+        await score(engine, mid, 0.9, 100.0)
+        platform.device_job = "new.gcode"
+        break_reads(platform, how)
+        await score(engine, mid, 0.9, 102.1)
+        await until(lambda: _pushes(platform))
+        assert not actions(platform)
+    assert [alert["action"] for alert in _of(events, "alert")] == ["failed"]
+    assert any(error["message"].endswith(f"automatic {action} failed: {UNCHECKED}") for error in _of(events, "error"))
+    [push] = [request for request in platform.http_requests if request["url"] == "http://ntfy/topic"]
+    assert push["headers"]["Message"] == f"AUTOMATIC {action.upper()} FAILED, check the printer"
+
+
+@pytest.mark.parametrize("action", ["pause", "cancel"])
+@pytest.mark.parametrize("how", ["hung", "failed"])
+@pytest.mark.parametrize(("job", "sent"), [("old.gcode", 1), ("new.gcode", 0)])
+async def test_an_action_waits_for_a_read_that_works(unpolled, action: str, how: str, job: str, sent: int) -> None:
+    platform = on_model()
+    platform.device_job = "old.gcode"
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await pausing(engine, platform, on_defect=action)
+        await engine.watchdog.refresh(engine.printers.values()[0])
+        await score(engine, mid, 0.9, 100.0)
+        break_reads(platform, how, times=1, then_job=job)
+        await score(engine, mid, 0.9, 102.1)
+        await until(lambda: _pushes(platform))
+        assert len(actions(platform)) == sent
+    assert [alert["action"] for alert in _of(events, "alert")] == [action if sent else "none"]
+    assert not _of(events, "error")
+
+
+@pytest.mark.parametrize("action", ["pause", "cancel"])
+async def test_a_refused_action_is_not_tried_again_once_the_print_cannot_be_checked(unpolled, action: str) -> None:
+    platform = on_model()
+    platform.reject_actions = True
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await pausing(engine, platform, on_defect=action)
+        await engine.watchdog.refresh(engine.printers.values()[0])
+        await score(engine, mid, 0.9, 100.0)
+        http = platform.http
+
+        async def refuse(method: str, url: str, **asked: Any) -> tuple[int, Any]:
+            if (method, url) == ("POST", "http://op/api/job"):
+                platform.http = http
+                break_reads(platform, "failed")
+                platform.reject_actions = False
+                platform.http_calls.append((method, url))
+                raise RuntimeError("printer refused")
+            return await http(method, url, **asked)
+
+        platform.http = refuse
+        await score(engine, mid, 0.9, 102.1)
+        await until(lambda: _pushes(platform))
+        assert len(actions(platform)) == 1
+    assert [alert["action"] for alert in _of(events, "alert")] == ["failed"]
+    assert any(UNCHECKED in error["message"] for error in _of(events, "error"))
+
+
+@pytest.mark.parametrize("action", ["pause", "cancel"])
+@pytest.mark.parametrize("asks", [False, True])
+async def test_an_older_model_only_needs_the_print_checked_after_a_verifier(unpolled, asks: bool, action: str) -> None:
+    platform = with_verifier(AsyncMock(return_value="confirmed"))
+    platform.state["settings"]["model"] = "light"
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await (verified if asks else pausing)(engine, platform, on_defect=action, consecutive=1)
+        await engine.watchdog.refresh(engine.printers.values()[0])
+        break_reads(platform, "failed")
+        assert await score(engine, mid, 0.9, 100.0)
+        await until(lambda: _of(events, "alert"))
+        assert len(actions(platform)) == int(not asks)
+    assert _of(events, "alert")[0]["action"] == ("failed" if asks else action)
+
+
+@pytest.mark.parametrize("how", ["hung", "failed"])
+async def test_a_camera_loss_pause_is_sent_even_if_the_print_cannot_be_checked(unpolled, how: str) -> None:
+    platform = on_model()
+    async with running_engine(platform, [15.0]) as (engine, _):
+        mid = await pausing(engine, platform, pause_on_camera_loss=True)
+        await engine.watchdog.refresh(engine.printers.values()[0])
+        break_reads(platform, how)
+        engine.watchdog._pause_for_lost_camera(engine.monitors[mid], offline=True, stalled=False)
+        await until(lambda: actions(platform))

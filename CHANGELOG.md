@@ -14,6 +14,7 @@ I use each version's entry here as its GitHub release notes. I follow [Keep a Ch
 
 - I've updated Light and Standard for new installs. If you update, you keep your current model and settings until you change them.
 - The new models can alert you on a single frame. PrintGuard waits for a second frame before it pauses or cancels a print for a defect.
+- After waiting for a second frame or a plugin, PrintGuard checks the printer again. If it can't read the status after retrying, it reports the failed action and leaves the printer alone.
 
 ## [3.2.0] - 2026-12-27
 

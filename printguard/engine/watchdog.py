@@ -427,16 +427,23 @@ class Watchdog:
         self._recent.pop(monitor_id, None)
         self._streaks.pop(monitor_id, None)
 
-    def discard_evidence(self, monitor_id: str) -> None:
-        """Forgets what a monitor saw before its view or alert rule changed, along with a pause or cancellation that rests on it.
+    def discard_evidence(self, monitor_id: str, *, keep_confirmed: bool = False) -> None:
+        """Forgets what a monitor saw before a gap in its feed or a change to its view or alert rule.
+
+        A pause or cancellation that rests on it is not sent.
 
         Args:
             monitor_id: The monitor, which needs two new frames before it acts.
+            keep_confirmed: Whether an action two frames already confirmed
+                still goes ahead, as when the camera drops out after them.
         """
         self.drop_streak(monitor_id)
         watch = self._watches.get(monitor_id)
         if watch and watch.confirmation:
-            watch.confirmation.withdraw()
+            if keep_confirmed:
+                watch.confirmation.settle("unconfirmed")
+            else:
+                watch.confirmation.withdraw()
 
     async def watch_health(self) -> float:
         """Warns when a watched camera drops out or a printer stops reporting.
@@ -467,8 +474,8 @@ class Watchdog:
         one whose camera is offline, and is warned about the same way. A
         monitor that stands down forgets its camera faults, so the next print
         starts with a full grace period. A camera that drops out or stalls
-        also ends the defect streak, so the frames either side of the gap are
-        not counted as consecutive.
+        also ends the defect streak and the wait for a second frame, so the
+        frames either side of the gap are not counted together.
 
         A monitor set to pause on camera loss pauses its printer when its
         camera's outage or stall, or its missing camera, is first announced,
@@ -513,7 +520,7 @@ class Watchdog:
                 self._forget(stall_key)
                 self._forget(f"unstable:{mid}")
                 if watching:
-                    self.drop_streak(mid)
+                    self.discard_evidence(mid, keep_confirmed=True)
                     lost = await self._edge(
                         offline_key,
                         False,
@@ -562,7 +569,7 @@ class Watchdog:
             self._pause_for_lost_camera(monitor, offline=offline, stalled=stalled)
             restart = restart or (camera.online and not progressing and self._due_restart(stall_key, camera, now))
             if not (camera.online and progressing):
-                self.drop_streak(mid)
+                self.discard_evidence(mid, keep_confirmed=True)
             await self._cover(monitor, camera, offline_key in self._warned or stall_key in self._warned, camera.online and progressing, now)
             if restart:
                 await self._engine.restart_camera(camera)
@@ -844,8 +851,8 @@ class Watchdog:
         recorded without being announced, so a defect that is confirmed
         meanwhile still stops the print. A change of view or alert rule rules
         the action out until two new frames show the defect. The printer is
-        read again after the wait, since its last answer may be about the print
-        before.
+        read again after the wait or a verifier's check, since its last answer
+        may be about the print before, and nothing is sent until it answers.
 
         A monitor that verifies its alerts asks before it pauses or cancels.
         An unconfirmed alert has nothing to hold up, so it is checked like one
@@ -910,7 +917,8 @@ class Watchdog:
                 current = self._still_acting(mid, watch, called_off) if evident and verdict != "dismissed" else None
                 return min(action, defect_action(current), key=ON_DEFECT.index) if current else "none"
 
-            taken, failed_action = await self._act(monitor, wanted, read_first=asks_first or waiting is not None)
+            delayed = asks_first or waiting is not None
+            taken, failed_action = await self._act(monitor, wanted, read_first=delayed, read_required=delayed)
             monitor = self._engine.monitors.get(mid)
             if monitor is None:
                 return
@@ -1034,7 +1042,22 @@ class Watchdog:
             self._engine.sync_cameras()
             self._announce(monitor, f"Camera '{camera.name}' is back, so you can resume '{printer.name}' when you're ready", recovered=True)
 
-    async def _act(self, monitor: dict[str, Any], wanted: Callable[[], str], read_first: bool) -> tuple[str, str | None]:
+    async def _reread(self, printer: "Printer") -> bool:
+        """Reads a printer again, waiting no longer than DEVICE_POLL_S.
+
+        Returns:
+            Whether its answer tells which print it is on. A status the adapter
+            cannot place does only when it comes with a job, as a Prusa showing
+            a warning over a running print gives.
+        """
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(DEVICE_POLL_S):
+                await self.refresh(printer)
+                state = printer.device_state or {}
+                return printer.online or (state.get("status") == DeviceStatus.UNKNOWN.value and bool(state.get("job")))
+        return False
+
+    async def _act(self, monitor: dict[str, Any], wanted: Callable[[], str], read_first: bool, read_required: bool = False) -> tuple[str, str | None]:
         """Sends an action to a monitor's printer, trying again when it is not taken.
 
         What to send is asked again before every try, so an edit, a removal or
@@ -1052,6 +1075,8 @@ class Watchdog:
             wanted: Gives ``pause``, ``cancel`` or ``none`` as things stand now.
             read_first: Whether to read the printer before the first try, as
                 when its last answer may predate a wait.
+            read_required: Whether to read it before every try and send nothing
+                until it says which print it is on.
 
         Returns:
             The outcome (pause, cancel, none or failed) and, on failure,
@@ -1073,14 +1098,18 @@ class Watchdog:
         read_first |= printer.commanding.locked()
         try:
             async with printer.commanding, asyncio.timeout(deadline):
-                if read_first:
-                    with contextlib.suppress(TimeoutError):
-                        async with asyncio.timeout(DEVICE_POLL_S):
-                            await self.refresh(printer)
-                for _ in range(ACT_ATTEMPTS):
+                checked = True
+                for attempt in range(ACT_ATTEMPTS):
+                    if read_required or (read_first and attempt == 0):
+                        checked = await self._reread(printer) or not read_required
+                        if last_error and stopped():
+                            return action, None
                     if (still := wanted()) == "none":
                         break
                     action = still
+                    if not checked:
+                        await asyncio.sleep(ACT_RETRY_S)
+                        continue
                     try:
                         await adapter.send(self._engine.service_http, connection[1], DeviceAction(action))
                     except Exception as exc:
@@ -1095,6 +1124,9 @@ class Watchdog:
                         await asyncio.sleep(ACT_RETRY_S)
                     if stopped():
                         return action, None
+                else:
+                    if not checked:
+                        last_error = RuntimeError("I couldn't check which print is running")
         except TimeoutError:
             last_error = last_error or TimeoutError(f"the printer did not answer within {deadline:.0f} s")
         if last_error is None:
