@@ -146,7 +146,7 @@ export const INTRO: GuideSection[] = [
     shot: "checklist",
     body: (
       <>
-        Add a camera and create a monitor to start watching. If your printer has a webcam, add the printer first.
+        If your printer has a webcam, add the printer first. Once you have a camera and a model, add a monitor.
         Open the guide with the ? button in the top bar.
       </>
     ),

@@ -28,7 +28,7 @@ On the same [saved prints](docs/hardware.md#how-i-tested-them), Standard 3.3 cau
 
 I'd start with Standard. Heavy caught more failures, but one frame took 2.3 seconds on my Pi. I measured speed separately with test images. [Benchmark your hub](docs/hardware.md#benchmarking-your-hub) to see how often it can check each camera.
 
-Built with DINOv3. I haven't published the [3.3 weights](#licence) yet.
+Built with DINOv3. The hub downloads [the models you choose](docs/hardware.md#detection-models) from GitHub Releases. Once installed, they work offline.
 
 ![PrintGuard dashboard: three cameras at a glance, one print mid-failure and auto-paused](docs/assets/dashboard.png)
 
@@ -92,11 +92,12 @@ For GPU image tags, extra ports for push streams or passing through a USB webcam
 
 ### First five minutes
 
-1. Open Cameras and add a camera. If your printer provides a webcam, add the printer first and check Printer cams.
-2. Crop the feed around the build plate. Leave a little space around the edges.
-3. Add a monitor and choose the camera. You can start watching with just the camera.
-4. To pause or cancel a failed print, link the printer in Configure and choose the action in Tune.
-5. To get notifications, set up a channel under Alerts in Settings. Turn on Push notifications in the monitor's Configure tab.
+1. Download and select a model during setup. If you skipped setup, open Detection in Settings.
+2. Open Cameras and add a camera. If your printer provides a webcam, add the printer first and check Printer cams.
+3. Crop the feed around the build plate. Leave a little space around the edges.
+4. Add a monitor and choose the camera. You can start watching with just the camera.
+5. To pause or cancel a failed print, link the printer in Configure and choose the action in Tune.
+6. To get notifications, set up a channel under Alerts in Settings. Turn on Push notifications in the monitor's Configure tab.
 
 ## Printers and cameras
 
@@ -175,7 +176,7 @@ Open the guide with the ? button in the top bar.
 
 ## Hardware acceleration
 
-You can run PrintGuard on a Raspberry Pi without a separate GPU. The [local 3.3 build](CONTRIBUTING.md#development-setup) includes Light and Standard. Heavy needs a separate download.
+You can run PrintGuard on a Raspberry Pi without a separate GPU.
 
 For Docker with an Intel or NVIDIA GPU, use the matching image.
 
@@ -192,7 +193,7 @@ Anyone who can reach the dashboard can see your cameras and control your printer
 
 ## Updates and support
 
-New installs start on Standard 3.3. [Updating](docs/monitoring.md#after-an-upgrade) keeps your model unless you chose Legacy. I removed Legacy in 3.3, so those hubs switch to Light 3.2 with the same threshold, consecutive count and runtime.
+If you're [updating from 3.2 or earlier](docs/monitoring.md#after-an-upgrade), install a model before your next print. You can still see your cameras without one, but PrintGuard won't spot failures.
 
 PrintGuard checks GitHub for updates once a day. Click the version in the top bar to read the release notes. On a phone, open Updates in Settings.
 
@@ -239,4 +240,4 @@ PrintGuard is [GPL-2.0-only](LICENSE.md). The same licence still applies to the 
 
 Light and Standard from 3.0 to 3.2 keep their [AGPL-3.0-only licence and self-hosting exception](models/LICENSE.md#dual-licence). You can run them with PrintGuard on your own printers, including in a print farm. You can also [contact me about a commercial licence](models/LICENSE.md#commercial-licensing).
 
-[Meta's licence](models/DINOv3-LICENSE.md) covers the DINOv3 encoders in all three 3.3 models. I plan to offer the same choice of licences for [the parts I can license myself](models/LICENSE.md#the-33-models).
+[Meta's licence](models/DINOv3-LICENSE.md) covers the DINOv3 encoders in all three 3.3 models. I offer the same choice of licences for [my own contributions](models/LICENSE.md#what-the-dual-licence-covers).

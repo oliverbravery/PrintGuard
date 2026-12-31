@@ -1,3 +1,4 @@
+import { COPY } from "../detectionCopy";
 import { savedChannels, useStore } from "../store";
 import { type Target, useGo } from "./Page";
 import { Progress } from "./Progress";
@@ -81,6 +82,13 @@ export function GettingStarted() {
     },
     {
       n: 5,
+      title: COPY.setUpModel,
+      why: COPY.setUpModelWhy,
+      done: engine.detection.loaded !== null,
+      to: "/settings/detection",
+    },
+    {
+      n: 6,
       title: "Add a monitor",
       why: "Choose which camera to watch.",
       done: engine.monitors.length > 0,

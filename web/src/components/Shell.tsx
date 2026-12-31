@@ -1,7 +1,8 @@
-import { Bug, Camera, CircleHelp, Layers, type LucideIcon, Printer, ScanEye, Settings } from "lucide-react";
+import { Bug, Camera, CircleHelp, Layers, type LucideIcon, Printer, ScanEye, Settings, TriangleAlert } from "lucide-react";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Link, Outlet, useLocation } from "react-router";
+import { COPY } from "../detectionCopy";
 import { useStore } from "../store";
 import { applyTheme, GLASS, nextScheme } from "../theme";
 import { useTopModal } from "./Dialog";
@@ -82,10 +83,11 @@ function Dock() {
 function Readouts() {
   const stats = useStore((s) => s.engine?.stats);
   if (!stats) return null;
+  const compute = stats.inference_device || "none";
   return (
     <div className="topbar-readouts">
-      <Link to="/settings/detection" className="topbar-readout topbar-compute" aria-label={`Compute: ${stats.inference_device}. Choose the detection model and runtime`}>
-        <span>{stats.inference_device.toLowerCase()}</span>
+      <Link to="/settings/detection" className="topbar-readout topbar-compute" aria-label={`Compute: ${compute}. Choose the detection model and runtime`}>
+        <span>{compute.toLowerCase()}</span>
         <span className="label">Compute</span>
       </Link>
       <div className="topbar-readout">
@@ -168,6 +170,25 @@ function TopBar() {
   );
 }
 
+function NoModelBanner() {
+  const missing = useStore((s) => s.engine?.detection.loaded === null);
+  return (
+    <div role="status" className="shrink-0">
+      {missing && (
+        <p className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 border-b border-rule bg-warn/10 px-4 py-2 text-sm font-semibold">
+          <span className="flex items-center gap-2">
+            <TriangleAlert size={16} aria-hidden className="shrink-0 text-warn" />
+            {COPY.noModel}
+          </span>
+          <Link to="/settings/detection" className="btn-inline">
+            {COPY.noModelAction}
+          </Link>
+        </p>
+      )}
+    </div>
+  );
+}
+
 function Toasts() {
   const toasts = useStore((s) => s.toasts);
   const ref = useRef<HTMLDivElement>(null);
@@ -245,6 +266,7 @@ export function Shell() {
         Skip to content
       </a>
       <TopBar />
+      <NoModelBanner />
       <main id="main" tabIndex={-1} className="app-main">
         <Outlet />
       </main>

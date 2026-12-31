@@ -1,6 +1,7 @@
 import { ChartColumn, CircleCheck, Clock, Download, Timer } from "lucide-react";
 import { useState } from "react";
 import { COPY } from "../detectionCopy";
+import { MODEL_NAMES } from "../models";
 import { useStore } from "../store";
 import type { Benchmark } from "../types";
 import { Progress } from "./Progress";
@@ -35,19 +36,19 @@ export function BenchmarkSteps({ download, current }: { download: boolean; curre
 export function BenchmarkRun({ benchmark }: { benchmark: Benchmark }) {
   const send = useStore((s) => s.send);
   const cancelling = useStore((s) => s.isPending("benchmark.cancel"));
-  const downloading = benchmark.status === "downloading";
-  const [downloaded, setDownloaded] = useState(downloading);
+  const { downloading } = benchmark;
+  const [downloaded, setDownloaded] = useState(Boolean(downloading));
   if (downloading && !downloaded) setDownloaded(true);
   const done = Math.round((benchmark.progress ?? 0) * 100);
   return (
     <div className="space-y-5">
       <div>
         <h3 tabIndex={-1} data-view-heading className="text-xl font-bold">
-          {downloading ? COPY.downloading : COPY.running}
+          {downloading ? COPY.downloadingModel(MODEL_NAMES[downloading]) : COPY.running}
         </h3>
         {benchmark.camera_count && <p className="mt-1 text-sm text-text-1">{COPY.cameraCount(benchmark.camera_count)}</p>}
       </div>
-      <Progress label={COPY.progress} value={done} total={100} text={`${done}%`} />
+      <Progress key={downloading} label={downloading ? COPY.downloadOf(MODEL_NAMES[downloading]) : COPY.progress} value={done} total={100} text={`${done}%`} />
       <BenchmarkSteps download={downloaded} current={(downloading ? COPY.steps.download : COPY.steps.test).title} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="min-w-0 flex-1 basis-56 text-sm text-text-2">{COPY.staysInUse}</p>

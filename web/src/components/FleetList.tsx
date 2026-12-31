@@ -18,16 +18,17 @@ function counted(count: number, noun: string): string {
 }
 
 function MonitorRow({ monitor, selected, handle, visible, group }: { monitor: Monitor; selected: boolean; handle?: SortableHandle; visible: string[]; group: string[] }) {
-  const { camera, printer, latestScore } = useStore(
+  const { camera, printer, latestScore, modelRunning } = useStore(
     useShallow((s) => ({
       camera: s.engine?.cameras.find((c) => c.id === monitor.camera_id),
       printer: s.engine?.printers.find((p) => p.id === monitor.printer_id),
       latestScore: s.history[monitor.id]?.at(-1)?.score ?? 0,
+      modelRunning: s.engine?.detection.loaded !== null,
     })),
   );
   const device = printer?.device_state;
   const score = camera?.online && monitor.watching ? latestScore : null;
-  const state = monitorState(monitor, Boolean(camera?.online));
+  const state = monitorState(monitor, Boolean(camera?.online), modelRunning);
   const covered = useCovered();
   return (
     <LayoutRow

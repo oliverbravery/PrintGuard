@@ -1,5 +1,6 @@
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
-import type { Benchmark, BenchmarkCandidate, Detection, InferenceConfig, SavedPrintRates } from "../src/types";
+import { DETECTORS, PREVIOUS_MODELS, type ModelId } from "../src/models";
+import type { Benchmark, BenchmarkCandidate, BenchmarkDownloads, Detection, InferenceConfig, ModelFiles, SavedPrintRates } from "../src/types";
 
 export const camera = (over = {}) => ({
   id: "c1", name: "Workshop", source: { kind: "rtsp", url: "rtsp://camera" }, printer_id: null,
@@ -24,14 +25,44 @@ const detectors: Detection["models"] = {
 };
 
 export const untested = (over: Partial<Benchmark> = {}): Required<Benchmark> => ({
-  status: "idle", run_id: "", camera_count: 0, progress: 0, candidates: [], recommendations: { speed: null, balanced: null, accuracy: null },
+  status: "idle", run_id: "", camera_count: 0, progress: 0, downloading: null, candidates: [], recommendations: { speed: null, balanced: null, accuracy: null },
   skipped: [], error: null, stale: false, slowed: false, ...over,
 });
 
+export const ALL_MODELS: ModelId[] = [...DETECTORS, ...PREVIOUS_MODELS];
+const SPARE = 67_108_864;
+const SIZES: Record<ModelId, number> = { "light-3.3": 39_962_564, "standard-3.3": 70_993_110, "heavy-3.3": 354_271_066, light: 20_016_305, standard: 112_449_909 };
+
+const modelFiles = (model: ModelId, installed: boolean): ModelFiles => ({
+  installed, download_bytes: installed ? 0 : SIZES[model], resumable: false, required_bytes: installed ? 0 : SIZES[model] + SPARE,
+  free_bytes: 24_642_838_528, blocked: null, estimated_fps: model === "heavy-3.3" ? 1.1 : null,
+});
+
+export const downloads = (installed: ModelId[], over: Partial<Record<ModelId, Partial<ModelFiles>>> = {}) =>
+  Object.fromEntries(ALL_MODELS.map((model) => [model, { ...modelFiles(model, installed.includes(model)), ...over[model] }])) as Detection["downloads"];
+
+const SHARED_WITH_STANDARD = 44_439_496;
+
+const benchmarkDownloads = (files: Detection["downloads"]): BenchmarkDownloads => {
+  const missing = DETECTORS.filter((model) => !files[model].installed);
+  const added = (model: ModelId) => files[model].download_bytes - (model === "heavy-3.3" && !files["standard-3.3"].installed ? SHARED_WITH_STANDARD : 0);
+  const sets = missing.reduce<(typeof DETECTORS)[]>((all, model) => [...all, ...all.map((models) => [...models, model])], [[]]).slice(1);
+  return {
+    added_bytes: Object.fromEntries(missing.map((model) => [model, added(model)])),
+    choices: sets
+      .filter((models) => !models.includes("heavy-3.3") || models.includes("standard-3.3") || files["standard-3.3"].installed)
+      .map((models) => {
+        const download_bytes = models.reduce((total, model) => total + added(model), 0);
+        return { models, download_bytes, required_bytes: download_bytes + SPARE, fits: download_bytes + SPARE <= files["standard-3.3"].free_bytes };
+      }),
+  };
+};
+
+export const WITHOUT_HEAVY = ALL_MODELS.filter((model) => model !== "heavy-3.3");
+
 export const detection = (over: Partial<Detection> = {}): Detection => ({
-  models: detectors,
-  heavy: { installed: false, download_bytes: 271_003_885, required_bytes: 647_944_021, free_bytes: 24_642_838_528, blocked: null, estimated_fps: 1.1 },
-  benchmark: untested(), ...over,
+  models: detectors, downloads: downloads(WITHOUT_HEAVY), loaded: "standard-3.3", install: null, benchmark: untested(),
+  benchmark_downloads: benchmarkDownloads(over.downloads ?? downloads(WITHOUT_HEAVY)), ...over,
 });
 
 export const candidate = (

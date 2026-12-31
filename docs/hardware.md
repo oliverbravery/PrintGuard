@@ -31,10 +31,8 @@ Open Detection in Settings and choose Benchmark while your monitors are idle. Yo
 
 1. Choose how many cameras to simulate. The test starts with the number you've added, or one if you haven't added any.
 2. Pick a priority. You can change it afterwards without running the test again.
-3. Light and Standard are included. To include Heavy, tick Download and test Heavy. It needs a 271 MB download and 648 MB free to install. Subsequent tests include it automatically.
-4. Click Run benchmark. To switch models, click Use recommendation.
-
-The 3.3 weights aren't public yet. To try Heavy in a local build, [set up a local download](../CONTRIBUTING.md#development-setup).
+3. Tick any extra models you want to download. The hub includes the 3.3 models you've already installed. To test Heavy, include Standard too.
+4. Start the benchmark. To switch models afterwards, click Use recommendation.
 
 | Priority | What PrintGuard looks for |
 |---|---|
@@ -83,9 +81,19 @@ The macOS and Windows apps include the runtimes for your computer.
 
 ## Detection models
 
-New installs use Standard 3.3. Light and Standard 3.2 are under Previous models. I [removed Legacy in 3.3](monitoring.md#after-an-upgrade) and kept its results here for comparison.
+Open Detection in Settings to download a model and put it to use. The hub saves it in [your data folder](deployment.md#your-data-and-backups) so you can run it offline. If you're [updating from 3.2](monitoring.md#after-an-upgrade), you'll find Light and Standard 3.2 under Previous models.
 
-Light 3.3 uses 38.1 MiB of weights and Standard 67.7 MiB. Heavy reuses Standard's second stage and adds 295.5 MiB. Its Fewer checks setting sends fewer frames to the second model. A frame that needs both takes just as long.
+| Model | Download on an empty hub |
+|---|---:|
+| Light | 40 MB |
+| Standard | 71 MB |
+| Heavy | 354 MB |
+| Light 3.2 | 20 MB |
+| Standard 3.2 | 112 MB |
+
+Heavy starts with Standard's second check. If you already have Standard, Heavy only needs another 310 MB. Downloading both takes 381 MB. You can use Heavy on its own, but the benchmark uses Standard's timings to decide how to run it.
+
+Heavy's Fewer checks setting sends fewer frames to the second model. A frame that needs both checks takes just as long.
 
 Built with DINOv3. See [the licence for each file](../models/LICENSE.md#the-33-models).
 

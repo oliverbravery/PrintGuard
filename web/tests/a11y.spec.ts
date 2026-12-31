@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { benchmark, camera, dashboard, detection, emit, engine, monitor, printer, review, untested } from "./fixtures";
+import { benchmark, camera, dashboard, detection, downloads, emit, engine, monitor, printer, review, untested } from "./fixtures";
 
 const WCAG_22_AA = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
@@ -26,7 +26,9 @@ const downloaded = {
 
 const DETECTION = {
   "benchmark results": detection({ benchmark: benchmark({ slowed: true, skipped: [{ model: "heavy-3.3", provider: "coreml", reason: "not enough memory" }] }) }),
-  "a benchmark running": detection({ benchmark: untested({ status: "downloading", run_id: "run1", camera_count: 2, progress: 0.4 }) }),
+  "nothing downloaded": detection({ loaded: null, downloads: downloads([]) }),
+  "a model downloading": detection({ loaded: null, downloads: downloads([]), install: { model: "light-3.3", run_id: "get1", status: "downloading", progress: 0.4, error: null } }),
+  "a benchmark running": detection({ benchmark: untested({ status: "downloading", downloading: "standard-3.3", run_id: "run1", camera_count: 2, progress: 0.4 }) }),
 };
 
 const ROUTES = [

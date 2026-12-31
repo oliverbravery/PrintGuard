@@ -449,6 +449,7 @@ export interface Benchmark {
   run_id?: string;
   camera_count?: number;
   progress?: number;
+  downloading?: DetectorId | null;
   candidates?: BenchmarkCandidate[];
   recommendations?: Record<Priority, string | null>;
   skipped?: { model: DetectorId; provider?: string; reason: string }[];
@@ -457,13 +458,27 @@ export interface Benchmark {
   error?: string | null;
 }
 
-export interface HeavyModel {
+export interface ModelFiles {
   installed: boolean;
   download_bytes: number;
+  resumable: boolean;
   required_bytes: number;
   free_bytes: number;
   blocked: string | null;
   estimated_fps: number | null;
+}
+
+export interface BenchmarkDownloads {
+  added_bytes: Partial<Record<DetectorId, number>>;
+  choices: { models: DetectorId[]; download_bytes: number; required_bytes: number; fits: boolean }[];
+}
+
+export interface ModelInstall {
+  model: ModelId;
+  run_id: string;
+  status: "downloading" | "done" | "cancelled" | "error";
+  progress: number;
+  error: string | null;
 }
 
 export type SavedPrintRates = [caught: number, flagged: number];
@@ -475,7 +490,10 @@ export interface DetectorInfo {
 
 export interface Detection {
   models: Record<DetectorId, DetectorInfo>;
-  heavy: HeavyModel;
+  downloads: Record<ModelId, ModelFiles>;
+  benchmark_downloads: BenchmarkDownloads;
+  loaded: ModelId | null;
+  install: ModelInstall | null;
   benchmark: Benchmark;
 }
 

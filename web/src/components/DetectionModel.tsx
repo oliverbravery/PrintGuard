@@ -11,17 +11,17 @@ import type { BenchmarkCandidate, EngineState, Priority } from "../types";
 import { Comparison, HubResults } from "./BenchmarkResults";
 import { BenchmarkRun } from "./BenchmarkRun";
 import { BenchmarkSetup } from "./BenchmarkSetup";
+import { ModelDownload } from "./ModelDownload";
 import { SaveStatus } from "./SaveStatus";
 import { Segmented } from "./Segmented";
 import { Sensitivity } from "./Sensitivity";
 
-const HEAVY: DetectorId = "heavy-3.3";
 function ModelCard({
   model,
   selected,
   tag,
   recommended = false,
-  optional = false,
+  installed,
   speed,
   unit,
   caught,
@@ -32,7 +32,7 @@ function ModelCard({
   selected: boolean;
   tag: string;
   recommended?: boolean;
-  optional?: boolean;
+  installed: boolean;
   speed?: string;
   unit: string;
   caught: number;
@@ -42,25 +42,22 @@ function ModelCard({
   return (
     <button
       type="button"
-      aria-pressed={optional ? undefined : selected}
+      aria-pressed={selected}
       onClick={onSelect}
       className={`grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-2 border p-3 text-left transition-colors cursor-pointer @xl:grid-cols-1 ${
-        selected ? "border-accent bg-accent/5 outline outline-accent" : optional ? "border-dashed border-line-1 bg-ink-1" : "border-line-0 hover:border-line-1"
+        selected ? "border-accent bg-accent/5 outline outline-accent" : installed ? "border-line-0 hover:border-line-1" : "border-dashed border-line-1 bg-ink-1"
       }`}
     >
       <span>
         <span className="flex items-center gap-2 text-base font-bold">
-          {optional ? (
-            <Download size={16} aria-hidden />
-          ) : (
-            <span aria-hidden className={`grid size-3.5 shrink-0 place-items-center rounded-full border ${selected ? "border-accent" : "border-line-1"}`}>
-              {selected && <span className="size-2 rounded-full bg-accent" />}
-            </span>
-          )}
+          <span aria-hidden className={`grid size-3.5 shrink-0 place-items-center rounded-full border ${selected ? "border-accent" : "border-line-1"}`}>
+            {selected && <span className="size-2 rounded-full bg-accent" />}
+          </span>
           {MODEL_NAMES[model]}
         </span>
         <span className={`label mt-1 flex items-center gap-1 ${recommended ? "text-ok" : ""}`}>
           {recommended && <Check size={14} aria-hidden />}
+          {!installed && <Download size={14} aria-hidden />}
           {tag}
         </span>
       </span>
@@ -118,10 +115,10 @@ function Picker({
   priority: Priority;
   onPriority: (priority: Priority) => void;
   justTested: boolean;
-  onBenchmark: (downloadHeavy: boolean) => void;
+  onBenchmark: () => void;
 }) {
   const { settings, detection, monitors, cameras, stats } = engine;
-  const { benchmark, heavy, models } = detection;
+  const { benchmark, downloads, install, loaded, models } = detection;
   const updateSettings = useStore((s) => s.updateSettings);
   const updateMonitor = useStore((s) => s.updateMonitor);
   const send = useStore((s) => s.send);
@@ -139,7 +136,7 @@ function Picker({
   const monitor = monitors.find(({ id }) => id === monitorId) ?? monitors[0];
   const candidateOf = (model: DetectorId) => candidateFor(model, tested, recommended, hardware[model]);
   const candidate = detector && candidateOf(detector);
-  const inUse = selected === settings.model && (!candidate || sameConfig(candidate.config, settings.inference));
+  const inUse = selected === loaded && (!candidate || sameConfig(candidate.config, settings.inference));
   const levelOf = (model: DetectorId) => (monitor ? sensitivityLevel(monitor, model, models[model]) : (previewLevels[model] ?? models[model].recommended));
   const ratesOf = (model: DetectorId) => savedPrintRates(models[model], candidateOf(model)?.profile ?? activeProfile(settings, model));
   const tunedAway = tested.some(({ model }) => levelOf(model) !== models[model].recommended);
@@ -162,7 +159,7 @@ function Picker({
       ? COPY.inUse
       : candidate && candidate === recommended
         ? COPY.useRecommendation
-        : selected === settings.model
+        : selected === loaded
           ? COPY.useSettings
           : COPY.use(MODEL_NAMES[selected]);
 
@@ -175,7 +172,7 @@ function Picker({
           </h3>
           {tested.length > 0 && <p className="text-sm text-text-1">{COPY.tested(COPY.cameraCount(cameraCount))}</p>}
         </div>
-        <button type="button" className="btn gap-2" onClick={() => onBenchmark(false)}>
+        <button type="button" className="btn gap-2" onClick={onBenchmark}>
           <Activity size={16} aria-hidden />
           {COPY.benchmark}
         </button>
@@ -222,20 +219,20 @@ function Picker({
           {DETECTORS.map((model) => {
             const [caught, flagged] = ratesOf(model)[levelOf(model)];
             const result = candidateOf(model);
-            const optional = model === HEAVY && !heavy.installed;
+            const { installed, blocked, estimated_fps } = downloads[model];
             const isRecommended = result !== undefined && result === recommended;
-            const estimate = optional && !heavy.blocked && heavy.estimated_fps !== null ? heavy.estimated_fps / cameraCount : undefined;
+            const estimate = estimated_fps === null ? undefined : estimated_fps / cameraCount;
             return (
               <ModelCard
                 key={model}
                 model={model}
                 selected={selected === model}
-                optional={optional}
+                installed={installed}
                 recommended={isRecommended}
                 tag={
                   isRecommended ? COPY.recommended
-                  : model === settings.model ? COPY.inUse
-                  : optional ? (heavy.blocked ? COPY.unavailable : COPY.optional)
+                  : model === loaded ? COPY.inUse
+                  : !installed ? (blocked ? COPY.unavailable : COPY.notDownloaded)
                   : result ? COPY.testedHere
                   : COPY.untested
                 }
@@ -243,7 +240,7 @@ function Picker({
                 unit={result ? COPY.checks : estimate === undefined ? COPY.unknownSpeed : COPY.estimatedChecks}
                 caught={caught}
                 flagged={flagged}
-                onSelect={() => (optional ? onBenchmark(true) : setPicked(model))}
+                onSelect={() => setPicked(model)}
               />
             );
           })}
@@ -310,20 +307,21 @@ function Picker({
         </div>
       </details>
 
+      {(install?.status === "downloading" || !downloads[selected].installed) && <ModelDownload model={selected} detection={detection} />}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-0 bg-ink-1 p-3.5">
         <div className="min-w-0 flex-1 basis-40">
           <span className="label block">{COPY.inUse}</span>
           <span className="text-sm font-semibold">
-            {MODEL_NAMES[settings.model]} · {stats.inference_device}
+            {loaded ? `${MODEL_NAMES[loaded]} · ${stats.inference_device}` : COPY.noneInUse}
           </span>
         </div>
         <div className="flex grow flex-wrap justify-end gap-2 @xl:grow-0">
-          {!inUse && !switching && selected !== settings.model && (
-            <button type="button" className="btn grow @xl:grow-0" onClick={() => setPicked(settings.model)}>
+          {loaded && !switching && selected !== loaded && (
+            <button type="button" className="btn grow @xl:grow-0" onClick={() => setPicked(loaded)}>
               {COPY.keepCurrent}
             </button>
           )}
-          <button type="button" className="btn btn-primary grow @xl:grow-0" disabled={inUse || switching} onClick={apply}>
+          <button type="button" className="btn btn-primary grow @xl:grow-0" disabled={inUse || switching || !downloads[selected].installed} onClick={apply}>
             {applyLabel}
           </button>
         </div>
@@ -338,7 +336,6 @@ export function DetectionModel({ settingUp, onSettingUp }: { settingUp: boolean;
   const priority = chosenPriority ?? engine?.settings.detection_priority ?? "balanced";
   const running = engine ? isBenchmarking(engine.detection.benchmark) : false;
   const [finished, setFinished] = useState(false);
-  const [downloadHeavy, setDownloadHeavy] = useState(false);
   const [wasRunning, setWasRunning] = useState(running);
   if (wasRunning !== running) {
     setWasRunning(running);
@@ -364,17 +361,14 @@ export function DetectionModel({ settingUp, onSettingUp }: { settingUp: boolean;
   return (
     <div ref={group} className="@container">
       {view === "run" && <BenchmarkRun benchmark={benchmark} />}
-      {view === "setup" && <BenchmarkSetup priority={priority} onPriority={setPriority} downloadHeavy={downloadHeavy} onBack={() => onSettingUp(false)} />}
+      {view === "setup" && <BenchmarkSetup priority={priority} onPriority={setPriority} onBack={() => onSettingUp(false)} />}
       {view === "picker" && (
         <Picker
           engine={engine}
           priority={priority}
           onPriority={setPriority}
           justTested={finished && benchmark.status === "done"}
-          onBenchmark={(withHeavy) => {
-            setDownloadHeavy(withHeavy);
-            onSettingUp(true);
-          }}
+          onBenchmark={() => onSettingUp(true)}
         />
       )}
     </div>

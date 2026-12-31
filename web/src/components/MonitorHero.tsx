@@ -74,8 +74,9 @@ function RiskBlock({ monitor }: { monitor: Monitor }) {
   );
 }
 
-function detectionNote(monitor: Monitor, hasCamera: boolean, printer: Printer | undefined): string {
+function detectionNote(monitor: Monitor, hasCamera: boolean, modelRunning: boolean, printer: Printer | undefined): string {
   if (!hasCamera) return "No camera linked, so nothing is being watched.";
+  if (!modelRunning) return COPY.noModelNote;
   if (!printer)
     return monitor.detecting
       ? "No printer linked. Stop detection when your print finishes, or link a printer to watch and pause automatically."
@@ -91,18 +92,19 @@ function detectionNote(monitor: Monitor, hasCamera: boolean, printer: Printer | 
 }
 
 function ControlPane({ monitor }: { monitor: Monitor }) {
-  const { camera, printer, updateMonitor, send, switching } = useStore(
+  const { camera, printer, modelRunning, updateMonitor, send, switching } = useStore(
     useShallow((s) => ({
       camera: s.engine?.cameras.find((c) => c.id === monitor.camera_id),
       printer: s.engine?.printers.find((p) => p.id === monitor.printer_id),
+      modelRunning: s.engine?.detection.loaded !== null,
       updateMonitor: s.updateMonitor,
       send: s.send,
       switching: s.isPending("monitor.update", monitor.id),
     })),
   );
   const device = printer?.device_state;
-  const state = monitorState(monitor, Boolean(camera?.online));
-  const detecting = Boolean(monitor.detecting);
+  const state = monitorState(monitor, Boolean(camera?.online), modelRunning);
+  const detecting = modelRunning ? Boolean(monitor.detecting) : (monitor.override ?? monitor.enabled);
   return (
     <>
       <Block>
@@ -129,12 +131,12 @@ function ControlPane({ monitor }: { monitor: Monitor }) {
           </Block>
         </>
       )}
-      <p className="border-b border-line-0 px-4 py-3 text-sm text-text-2">{detectionNote(monitor, Boolean(camera), printer)}</p>
+      <p className="border-b border-line-0 px-4 py-3 text-sm text-text-2">{detectionNote(monitor, Boolean(camera), modelRunning, printer)}</p>
       <div className="border-b border-rule">
         <button
           type="button"
           className={`cell-action w-full ${!detecting && (!printer || !monitor.enabled) ? "cell-action-primary" : ""}`}
-          disabled={switching || (!detecting && (!camera || device?.status === "paused"))}
+          disabled={switching || (!detecting && (!camera || !modelRunning || device?.status === "paused"))}
           onClick={() => send({ cmd: "monitor.update", id: monitor.id, patch: { override: !detecting } })}
         >
           {detecting ? "Stop detection" : "Start detection"}

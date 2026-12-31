@@ -1,3 +1,4 @@
+import { COPY } from "../detectionCopy";
 import type { DeviceState, Monitor } from "../types";
 
 export type Tone = "ok" | "warn" | "bad" | "idle";
@@ -33,10 +34,11 @@ export function DeviceStatus({ state }: { state: DeviceState | null | undefined 
   );
 }
 
-export function monitorState(monitor: Monitor, cameraOnline: boolean): { tone: Tone; text: string } {
+export function monitorState(monitor: Monitor, cameraOnline: boolean, modelRunning: boolean): { tone: Tone; text: string } {
   if (monitor.alert) return { tone: "bad", text: "defect" };
   if (!(monitor.override ?? monitor.enabled)) return { tone: "idle", text: "off" };
   if (!monitor.camera_id) return { tone: "idle", text: "no camera" };
+  if (!modelRunning) return { tone: "warn", text: COPY.noModelState };
   if (!monitor.watching) return { tone: "idle", text: "standby" };
   if (!cameraOnline) return { tone: "warn", text: "no signal" };
   return { tone: "ok", text: "watching" };

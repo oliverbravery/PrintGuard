@@ -47,7 +47,7 @@ export function DetectionTab() {
           )}
           <dl className="grid grid-cols-3 border border-line-0">
             {[
-              ["Active compute", stats?.inference_device ?? "initialising"],
+              ["Active compute", stats?.inference_device || "-"],
               ["Capacity", stats ? `${stats.capacity_fps.toFixed(1)} fps` : "-"],
               ["Latency", stats ? `${stats.infer_ms.toFixed(0)} ms` : "-"],
             ].map(([label, value], index) => (

@@ -30,7 +30,9 @@ Unconfirmed alerts appear in History. Their cooldown only silences other unconfi
 
 ### After an upgrade
 
-I removed the Legacy detector in 3.3. If you had Legacy selected, your hub switches to Light 3.2 with the same threshold, consecutive count and runtime. Other hubs keep their model. New installs use Standard 3.3.
+If you're coming from 3.2 or earlier, the old app or Docker image held your model. Replacing it removes those files. You can [copy them across before updating](deployment.md#installing-models-offline) or download your model again under Detection in Settings. Check it's running before your next print.
+
+I removed Legacy in 3.3. If you had it selected, your hub keeps your threshold, consecutive count and runtime for Light 3.2.
 
 Open Detection in Settings to [benchmark your hub](hardware.md#benchmarking-your-hub) or choose Light or Standard 3.2 under Previous models. Each monitor saves its sensitivity for each 3.3 model and its threshold and alert rule for 3.2. Switching models clears the recent scores used for detection.
 
@@ -68,6 +70,8 @@ Select any monitor on the dashboard and open its **Tune** or **Configure** tab. 
 From the monitor's **Control** and **Preheat** tabs you can start or stop detection, switch **Auto-detect** on or off when a printer is linked, pause, resume or cancel manually, and set [heater temperatures](printers.md#temperatures-and-preheat). Pause is available while printing or preparing, Resume while paused, and Cancel while printing, preparing or paused.
 
 ## When a monitor watches
+
+Check a model is running under Detection in Settings. Without one you can still see the camera, but PrintGuard can't check the print.
 
 If a monitor has a camera and no linked printer, it watches until you press **Stop detection** on its **Control** tab and stays stopped until you press **Start detection**. Stopping detection also closes that print's review, and stopped monitors show as **off** in the fleet list.
 

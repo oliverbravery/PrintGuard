@@ -95,6 +95,8 @@ Start with the message on the dashboard. If you need to report a bug, you can [d
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
+| I can see the camera but PrintGuard isn't checking the print | No model is running, often [after updating from 3.2](monitoring.md#after-an-upgrade) | Open Detection in Settings. Download a model and select it |
+| A model download stopped | The connection dropped or the hub ran out of space | Resume the download. If the hub ran out of space, make room and click Check free space again. If it can't reach GitHub, [install the model offline](deployment.md#installing-models-offline) |
 | Too many false alarms | The monitor is too sensitive | Lower [Sensitivity](monitoring.md#choosing-values) in Tune. On a 3.2 model, raise the threshold |
 | Failures caught too late | The model misses early signs of a failure | Check the camera crop and [risk history](monitoring.md#risk-history). Try moving Sensitivity up a step |
 | Detection doesn't start while the printer heats and levels | The printer reports [preparing a print](printers.md#preparing-a-print), so Auto-detect waits for the first layer | Nothing to fix. Press **Start detection** to watch it anyway |
