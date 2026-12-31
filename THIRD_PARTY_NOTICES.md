@@ -177,6 +177,8 @@ SOFTWARE.
 
 ## Detection model weights
 
+The hub downloads the [model files](models/LICENSE.md) you choose from GitHub Releases. I include their licences with the hub and the downloads.
+
 **Built with DINOv3.** Light, Standard and Heavy 3.3 use Meta's
 [DINOv3 ViT-S/16](https://huggingface.co/timm/vit_small_patch16_dinov3.lvd1689m) encoder.
 Only [Meta's DINOv3 License](models/DINOv3-LICENSE.md) applies to the encoder files.

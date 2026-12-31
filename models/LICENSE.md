@@ -4,7 +4,7 @@ Copyright (C) 2026 Oliver Bravery
 
 ## Scope
 
-PrintGuard includes the Light and Standard weights in this directory. Heavy reuses Standard's second stage and downloads one extra file.
+PrintGuard downloads the [model files](https://github.com/oliverbravery/PrintGuard/releases/tag/models-3.3) you choose. The paths below are relative to the `models/` folder in your hub's data directory. On GitHub the folder name is part of the filename, so `light-3.3/mini-features.onnx` is `light-3.3-mini-features.onnx`.
 
 | Files | What they are | Terms |
 |---|---|---|
@@ -13,7 +13,7 @@ PrintGuard includes the Light and Standard weights in this directory. Heavy reus
 | `light-3.3/mini-standalone.onnx`, `standard-3.3/first-middle-standalone.onnx` and `standard-3.3/check-standalone.onnx` | PrintGuard's classifiers for the 3.3 models | The dual licence below with the same requirement and permission, within [the limits for 3.3](#the-33-models) |
 | `light-3.3/mini-features.onnx`, `standard-3.3/first-middle-features.onnx` and `standard-3.3/check-features.onnx` | DINOv3 image encoders | Meta's DINOv3 License only ([DINOv3-LICENSE.md](DINOv3-LICENSE.md)) |
 | `light-3.3/fast-deep.onnx` | FasterNet-T0 with PrintGuard's changes | `Apache-2.0` ([Apache-2.0.txt](Apache-2.0.txt)) for the upstream weights. The dual licence for PrintGuard's changes, within the limits for 3.3 |
-| `heavy-3.3/d2dense8.onnx` (separate download) | DINOv2 ViT-L/14 with PrintGuard's changes | The same as `light-3.3/fast-deep.onnx` |
+| `heavy-3.3/d2dense8.onnx` | DINOv2 ViT-L/14 with PrintGuard's changes | The same as `light-3.3/fast-deep.onnx` |
 
 The files under the dual licence are **not** licensed under the repository's root `GPL-2.0-only` licence.
 
