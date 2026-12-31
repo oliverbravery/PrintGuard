@@ -3509,6 +3509,8 @@ test("a camera's page shows one uncropped feed with the crop button on it", asyn
 test("the selected monitor's risk bar keeps its width when the score drops to one digit", async ({ page }) => {
   await dashboard(page, { history: { m1: [{ ts: 1, score: 0.12 }] } });
   const bar = page.getByRole("region", { name: "Prusa, selected monitor" }).getByRole("img", { name: /^risk/ }).locator("> span").last();
+  await expect(bar).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
   const before = (await bar.boundingBox())!;
   await page.evaluate(() => (window as any).__pg.setState({ history: { m1: [{ ts: 2, score: 0.09 }] } }));
   await expect(page.getByRole("region", { name: "Prusa, selected monitor" }).getByRole("img", { name: "risk 9%" })).toBeVisible();
