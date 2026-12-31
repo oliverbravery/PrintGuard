@@ -30,6 +30,8 @@ from ..engine import detector, vision
 
 InferenceRuntime = Literal["auto", "litert", "onnx"]
 Model = Callable[[np.ndarray], np.ndarray]
+Chain = list[tuple[ort.InferenceSession, list[str]]]
+"""One stage's sessions in the order they run, each with the names of its inputs."""
 
 BENCHMARK_RUNS = 10
 SCALING_GAIN = 1.1
@@ -420,8 +422,8 @@ def load_assets(model_dir: Path) -> vision.Assets:
 class DetectorSession:
     """Runs the two stages of one detector on one provider, for any thread that asks.
 
-    Each stage's file is read once and checked against the size and digest
-    PrintGuard was built with, and the session is built from those bytes, so
+    Each file of a stage is read once and checked against the size and digest
+    PrintGuard was built with, and its session is built from those bytes, so
     nothing swapped in on disk afterwards is ever loaded.
 
     ONNX Runtime shares a session's thread pool between concurrent calls. With
@@ -452,12 +454,12 @@ class DetectorSession:
         self.workers = _count(config, "workers", cores if config["provider"] == CPU.id else MAX_DEVICE_WORKERS)
         self._stages = detector.MODELS[model]["stages"]
         self._resources = ExitStack()
-        self._replicas: queue.LifoQueue[list[tuple[ort.InferenceSession, str]] | None] = queue.LifoQueue()
+        self._replicas: queue.LifoQueue[list[Chain] | None] = queue.LifoQueue()
         try:
             accelerator = CPU if config["provider"] == CPU.id else self._accelerator(config["provider"])
             self.device = accelerator.label
             copies = self.workers if accelerator is CPU and threads > 1 else 1
-            loaded = [_open_stage(_stage_path(model_dir, data_dir, stage), stage, accelerator, threads, copies) for stage in self._stages]
+            loaded = [_open_stage(model_dir, data_dir, stage, accelerator, threads, copies) for stage in self._stages]
         except BaseException:
             self._resources.close()
             raise
@@ -484,13 +486,14 @@ class DetectorSession:
         Raises:
             RuntimeError: If the session is closed.
         """
-        tensor = detector.preprocess(rgb, self._stages[index])
+        values = [detector.preprocess(rgb, self._stages[index])]
         replica = self._replicas.get()
         try:
             if replica is None:
                 raise RuntimeError("the detector is closed")
-            session, name = replica[index]
-            return session.run(None, {name: tensor})[0].ravel()
+            for session, names in replica[index]:
+                values = session.run(None, dict(zip(names, values, strict=True)))
+            return values[0].ravel()
         finally:
             self._replicas.put(replica)
 
@@ -510,44 +513,59 @@ def _count(config: dict[str, Any], name: str, most: int) -> int:
     return value
 
 
-def _stage_path(model_dir: Path, data_dir: Path, stage: dict[str, Any]) -> Path:
-    root = data_dir / "models" if stage["file"].startswith(f"{detector.HEAVY}/") else model_dir
-    return root / stage["file"]
+def _stage_path(model_dir: Path, data_dir: Path, pinned: dict[str, Any]) -> Path:
+    root = data_dir / "models" if pinned["file"].startswith(f"{detector.HEAVY}/") else model_dir
+    return root / pinned["file"]
 
 
-def _verified_bytes(path: Path, stage: dict[str, Any]) -> bytes:
+def _verified_bytes(path: Path, pinned: dict[str, Any]) -> bytes:
     if path.exists() and not path.is_file():
-        raise ValueError(f"{stage['file']} is not a file")
+        raise ValueError(f"{pinned['file']} is not a file")
     with path.open("rb") as file:
-        model = file.read(stage["bytes"] + 1)
-    if len(model) != stage["bytes"] or hashlib.sha256(model).hexdigest() != stage["sha256"]:
-        raise ValueError(f"{stage['file']} does not match the model PrintGuard expects")
+        model = file.read(pinned["bytes"] + 1)
+    if len(model) != pinned["bytes"] or hashlib.sha256(model).hexdigest() != pinned["sha256"]:
+        raise ValueError(f"{pinned['file']} does not match the model PrintGuard expects")
     return model
 
 
+def _session(model: bytes, accelerator: Accelerator, threads: int) -> ort.InferenceSession:
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = threads
+    options.inter_op_num_threads = 1
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    options.add_session_config_entry("session.inter_op.allow_spinning", "0")
+    options.add_session_config_entry("session.record_ep_graph_assignment_info", "1")
+    # Without VNNI, x86 can overflow on the detectors' 8-bit weights and shift their scores.
+    options.add_session_config_entry("session.x64quantprecision", "1")
+    session = accelerator.open(model, options)
+    # Kept only for the CPU retry that is switched off, and it is 300 MB for Heavy.
+    session._model_bytes = None
+    return session
+
+
 def _open_stage(
-    path: Path, stage: dict[str, Any], accelerator: Accelerator, threads: int, copies: int
-) -> list[tuple[ort.InferenceSession, str]]:
-    model = _verified_bytes(path, stage)
-    sessions = []
+    model_dir: Path, data_dir: Path, stage: dict[str, Any], accelerator: Accelerator, threads: int, copies: int
+) -> list[Chain]:
+    """Opens the sessions one stage runs, once for each copy its workers need.
+
+    The first file holds the network that does the work, so it alone goes to
+    the chosen hardware. A classifier that reads its features is a few
+    kilobytes, so it runs on the calling thread on the CPU. Every copy shares
+    that one session, and the hardware is accepted or refused on the first
+    file, as it was when a stage was a single file.
+    """
+    verified = [(pinned, _verified_bytes(_stage_path(model_dir, data_dir, pinned), pinned)) for pinned in stage["files"]]
+    (first, network), *classifiers = verified
+    shared = [_session(model, CPU, 1) for _, model in classifiers]
+    chains = []
     for _ in range(copies):
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = threads
-        options.inter_op_num_threads = 1
-        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        options.add_session_config_entry("session.inter_op.allow_spinning", "0")
-        options.add_session_config_entry("session.record_ep_graph_assignment_info", "1")
-        # Without VNNI, x86 can overflow on the detectors' 8-bit weights and shift their scores.
-        options.add_session_config_entry("session.x64quantprecision", "1")
-        session = accelerator.open(model, options)
-        # Kept only for the CPU retry that is switched off, and it is 300 MB for Heavy.
-        session._model_bytes = None
+        session = _session(network, accelerator, threads)
         if accelerator is not CPU and all(
             subgraph.ep_name == DEFAULT_CPU_PROVIDER for subgraph in session.get_provider_graph_assignment_info()
         ):
-            raise ValueError(f"{accelerator.label} runs none of {stage['file']}")
-        sessions.append((session, session.get_inputs()[0].name))
-    return sessions
+            raise ValueError(f"{accelerator.label} runs none of {first['file']}")
+        chains.append([(opened, [given.name for given in opened.get_inputs()]) for opened in (session, *shared)])
+    return chains
 
 
 class _Runtime:

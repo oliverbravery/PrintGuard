@@ -180,9 +180,11 @@ def test_each_worker_gets_the_threads_it_was_given(
     detecting = DetectorSession(tiny_models, tmp_path, "light-3.3", {**CPU_CONFIG, "threads": threads, "workers": workers})
     detecting.close()
 
-    assert len(opened) == 2 * copies
+    classifiers = sum(len(stage["files"]) - 1 for stage in detector.MODELS["light-3.3"]["stages"])
+    assert len(opened) == 2 * copies + classifiers
+    assert sorted(options.intra_op_num_threads for options, _, _ in opened) == sorted([threads] * 2 * copies + [1] * classifiers)
     for options, chosen, fallback in opened:
-        assert (options.intra_op_num_threads, options.inter_op_num_threads) == (threads, 1)
+        assert options.inter_op_num_threads == 1
         assert options.get_session_config_entry("session.intra_op.allow_spinning") == "0"
         assert options.get_session_config_entry("session.x64quantprecision") == "1"
         assert (chosen, fallback) == (["CPUExecutionProvider"], 0)
@@ -198,7 +200,7 @@ def test_a_setup_that_does_not_suit_the_host_is_refused(tmp_path: Path, monkeypa
 def test_a_graphics_card_takes_a_worker_per_camera_however_few_cores_there_are(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     card = server_inference.Accelerator("card", "Card", providers=["CPUExecutionProvider"])
     monkeypatch.setattr(server_inference, "_accelerators", lambda resources: [card])
-    monkeypatch.setattr(server_inference, "_open_stage", lambda *_: [(None, "input")])
+    monkeypatch.setattr(server_inference, "_open_stage", lambda *_: [[(None, ["input"])]])
     monkeypatch.setattr(server_inference.os, "cpu_count", lambda: 2)
     detecting = DetectorSession(Path("models"), tmp_path, "light-3.3", {**CPU_CONFIG, "provider": "card", "workers": 6})
     detecting.close()
@@ -211,14 +213,14 @@ async def test_a_closed_detector_finishes_the_frame_in_flight_and_takes_no_more(
     detecting = DetectorSession(tiny_models, tmp_path, "light-3.3", CPU_CONFIG)
     entered, release = threading.Event(), threading.Event()
     replica = detecting._replicas.get()
-    session, name = replica[0]
+    (session, names), *later = replica[0]
 
     def held(*args: object) -> list[np.ndarray]:
         entered.set()
         release.wait(10)
         return session.run(*args)
 
-    detecting._replicas.put([(SimpleNamespace(run=held), name), replica[1]])
+    detecting._replicas.put([[(SimpleNamespace(run=held), names), *later], replica[1]])
     running = asyncio.ensure_future(asyncio.to_thread(detecting.run_stage, 0, detector.synthetic(0)))
     await asyncio.to_thread(entered.wait, 10)
     closing = asyncio.ensure_future(asyncio.to_thread(detecting.close))
@@ -236,7 +238,7 @@ async def test_a_closed_detector_finishes_the_frame_in_flight_and_takes_no_more(
 async def test_a_model_file_that_is_not_the_expected_one_never_loads_and_the_running_model_stays(
     tmp_path: Path, tiny_models: Path, monkeypatch: pytest.MonkeyPatch, unvalidated: None, fault: str
 ) -> None:
-    target = tiny_models / detector.MODELS["light-3.3"]["stages"][1]["file"]
+    target = tiny_models / detector.MODELS["light-3.3"]["stages"][1]["files"][0]["file"]
     content = bytearray(target.read_bytes())
     target.unlink()
     if fault == "changed":
@@ -261,8 +263,13 @@ async def test_a_model_file_that_is_not_the_expected_one_never_loads_and_the_run
 
 
 def test_only_the_downloaded_stage_is_read_from_the_data_directory() -> None:
-    paths = [server_inference._stage_path(Path("models"), Path("data"), stage) for stage in detector.MODELS["heavy-3.3"]["stages"]]
-    assert paths == [Path("models/standard-3.3/check.onnx"), Path("data/models/heavy-3.3/d2dense8.onnx")]
+    paths = [
+        server_inference._stage_path(Path("models"), Path("data"), pinned)
+        for stage in detector.MODELS["heavy-3.3"]["stages"]
+        for pinned in stage["files"]
+    ]
+    assert [path.parts[:2] for path in paths[:-1]] == [("models", "standard-3.3")] * (len(paths) - 1)
+    assert paths[-1] == Path("data/models/heavy-3.3/d2dense8.onnx")
 
 
 @pytest.mark.parametrize("fault", ["refused", "drifted"])

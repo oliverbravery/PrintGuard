@@ -200,13 +200,13 @@ class Probe:
     def validate(self, profile: str) -> None:
         """Checks that the loaded model reaches the decisions it should on this device.
 
-        Outputs are kept, so profiles and models that share a file don't run it
+        Outputs are kept, so profiles and models that share a stage don't run it
         again on the same picture.
         """
 
         def run(stage: int, rgb: np.ndarray) -> np.ndarray:
-            weights = MODELS[self._model]["stages"][stage]["sha256"]
-            key = self._provider, weights, hashlib.sha256(np.ascontiguousarray(rgb)).digest()
+            name = MODELS[self._model]["stages"][stage]["name"]
+            key = self._provider, name, hashlib.sha256(np.ascontiguousarray(rgb)).digest()
             if key not in self._outputs:
                 self._outputs[key] = self._run(stage, rgb)
             return self._outputs[key]
@@ -550,7 +550,7 @@ class Benchmark:
             config = {"provider": device, "threads": threads, "workers": workers, "profile": "normal"}
             if device == CPU.id or not best:
                 copies = workers if device == CPU.id and threads > 1 else 1
-                needed = (LOAD_MEMORY + COPY_MEMORY * (copies - 1)) * sum(stage["bytes"] for stage in MODELS[model]["stages"])
+                needed = (LOAD_MEMORY + COPY_MEMORY * (copies - 1)) * sum(pinned["bytes"] for stage in MODELS[model]["stages"] for pinned in stage["files"])
                 free = available_memory()
                 if free is not None and free < needed:
                     if best:

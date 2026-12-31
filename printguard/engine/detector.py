@@ -1,8 +1,10 @@
 """The two-stage failure detectors, from a frame to a decision.
 
 A small first model reads every frame and a larger second one only the frames
-the first finds suspicious. Each camera keeps its own ``Detector``, which holds
-the history of one print. Running the models is the platform's responsibility.
+the first finds suspicious. A stage is one file, or an image encoder followed by
+the classifier that scores its features, and ``MODELS`` pins each file. Each
+camera keeps its own ``Detector``, which holds the history of one print.
+Running the models is the platform's responsibility.
 """
 
 from __future__ import annotations
@@ -126,10 +128,11 @@ def _sigmoid(value: float) -> float:
 
 def _checked_vector(vector: np.ndarray, stage: dict[str, Any]) -> np.ndarray:
     """Returns a stage's output, or raises ValueError if the runtime produced something unusable."""
+    file = stage["files"][-1]["file"]
     if vector.shape != (stage["outputs"],):
-        raise ValueError(f"{stage['file']} returned shape {vector.shape} instead of ({stage['outputs']},)")
+        raise ValueError(f"{file} returned shape {vector.shape} instead of ({stage['outputs']},)")
     if not np.isfinite(vector).all():
-        raise ValueError(f"{stage['file']} returned a non-finite output")
+        raise ValueError(f"{file} returned a non-finite output")
     return vector
 
 

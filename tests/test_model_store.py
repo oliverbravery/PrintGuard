@@ -24,7 +24,7 @@ from printguard.server.model_store import ModelStore
 
 REPO = Path(__file__).resolve().parent.parent
 WEIGHTS = os.urandom(300_000)
-SCREEN = b"standard's screen"
+SCREEN = {pinned["file"]: pinned["file"].encode() for pinned in MODELS[HEAVY]["stages"][0]["files"]}
 
 
 def _script(name: str) -> ModuleType:
@@ -86,7 +86,8 @@ class Hub:
         for folder in (exports, self.models / "standard-3.3", self.data):
             folder.mkdir(parents=True)
         (exports / "d2dense8.onnx").write_bytes(WEIGHTS)
-        (self.models / "standard-3.3" / "check.onnx").write_bytes(SCREEN)
+        for file, data in SCREEN.items():
+            (self.models / file).write_bytes(data)
         self.catalogue = package_models.package(exports, self.feed, self.models / "catalogue.json")[HEAVY]
         self.asset = self.feed / self.catalogue["download"]["asset"]
         self.folder = self.data / "models" / "heavy-3.3"
@@ -106,7 +107,7 @@ def hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Hub:
     monkeypatch.delenv("PRINTGUARD_MODEL_FEED", raising=False)
     monkeypatch.setattr(model_store, "CPU_INFO", tmp_path / "cpuinfo")
     monkeypatch.setattr(model_store, "CHUNK_BYTES", 10_000)
-    repin(monkeypatch, {"standard-3.3/check.onnx": SCREEN, "heavy-3.3/d2dense8.onnx": WEIGHTS})
+    repin(monkeypatch, {**SCREEN, "heavy-3.3/d2dense8.onnx": WEIGHTS})
     return Hub(tmp_path)
 
 
@@ -457,8 +458,9 @@ async def test_cancelling_again_keeps_the_lock_until_the_thread_stops(
     store.rescan()
 
 
-async def test_missing_standard_screen_blocks_heavy(hub: Hub, release: Release) -> None:
-    (hub.models / "standard-3.3" / "check.onnx").unlink()
+@pytest.mark.parametrize("file", SCREEN)
+async def test_missing_standard_screen_blocks_heavy(hub: Hub, release: Release, file: str) -> None:
+    (hub.models / file).unlink()
     store = hub.store()
     assert "Standard" in store.status()["blocked"]
     with pytest.raises(RuntimeError, match="Standard"):
@@ -496,25 +498,31 @@ def test_shipped_catalogue_only_adds_what_the_detector_does_not_pin() -> None:
     entry = json.loads((REPO / "models" / "catalogue.json").read_text())[HEAVY]
     assert set(entry) == {"download", "estimated_fps"}
     assert entry["estimated_fps"] == {"Raspberry Pi 5": package_models.PI_5_CHECKS_PER_S}
-    assert entry["download"]["asset"] == f"{HEAVY}-{Path(MODELS[HEAVY]['stages'][1]['file']).name}.gz"
+    assert entry["download"]["asset"] == f"{HEAVY}-d2dense8.onnx.gz"
     assert entry["download"]["url"] == f"{package_models.RELEASE_URL}/{entry['download']['asset']}"
 
 
-def test_packages_need_all_four_bundled_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    files = {stage["file"]: stage["file"].encode() for model in ("light-3.3", "standard-3.3") for stage in MODELS[model]["stages"]}
+def test_packages_need_every_bundled_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {
+        pinned["file"]: pinned["file"].encode()
+        for model in ("light-3.3", "standard-3.3")
+        for stage in MODELS[model]["stages"]
+        for pinned in stage["files"]
+    }
     repin(monkeypatch, files)
     exports, models = tmp_path / "exports", tmp_path / "models"
     exports.mkdir()
     models.mkdir()
     with pytest.raises(SystemExit) as refused:
         stage_models.stage(None, models)
-    assert len(files) == 4 and all(file in refused.value.code for file in files)
+    assert all(file in refused.value.code for file in files)
 
     for file, data in files.items():
         (exports / Path(file).name).write_bytes(data)
     stage_models.stage(exports, models)
     stage_models.stage(None, models)
-    (models / "light-3.3" / "mini.onnx").write_bytes(b"another export")
+    changed, *others = files
+    (models / changed).write_bytes(b"another export")
     with pytest.raises(SystemExit) as refused:
         stage_models.stage(None, models)
-    assert "mini.onnx" in refused.value.code and "check.onnx" not in refused.value.code
+    assert changed in refused.value.code and not any(file in refused.value.code for file in others)

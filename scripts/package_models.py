@@ -51,9 +51,9 @@ def package(exports: Path, feed: Path, catalogue: Path) -> dict[str, Any]:
     Returns:
         The catalogue.
     """
-    stage = MODELS[HEAVY]["stages"][1]
-    weights = exports / Path(stage["file"]).name
-    if not matches(weights, stage):
+    (pinned,) = MODELS[HEAVY]["stages"][1]["files"]
+    weights = exports / Path(pinned["file"]).name
+    if not matches(weights, pinned):
         sys.exit(f"{weights} doesn't match its pinned hash")
     feed.mkdir(parents=True, exist_ok=True)
     asset = feed / f"{HEAVY}-{weights.name}.gz"

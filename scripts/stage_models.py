@@ -28,9 +28,9 @@ def stage(source: Path | None, root: Path) -> None:
     Raises:
         SystemExit: Any of them is missing or isn't the pinned file.
     """
-    pinned = [stage for model, spec in MODELS.items() if model != HEAVY for stage in spec["stages"]]
-    files = {root / stage["file"]: (source / Path(stage["file"]).name if source else root / stage["file"], stage) for stage in pinned}
-    if wrong := [str(path) for path, stage in files.values() if not path.is_file() or not matches(path, stage)]:
+    bundled = [pinned for model, spec in MODELS.items() if model != HEAVY for stage in spec["stages"] for pinned in stage["files"]]
+    files = {root / pinned["file"]: (source / Path(pinned["file"]).name if source else root / pinned["file"], pinned) for pinned in bundled}
+    if wrong := [str(path) for path, pinned in files.values() if not path.is_file() or not matches(path, pinned)]:
         sys.exit("\n  ".join(["These model files are missing or don't match their pinned hashes:", *wrong]))
     if source:
         for target, (path, _) in files.items():

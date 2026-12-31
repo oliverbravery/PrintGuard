@@ -19,7 +19,7 @@ PROFILES = [(model, profile) for model, spec in MODELS.items() for profile in sp
 
 
 def vectors(model: str, stage: int) -> np.ndarray:
-    return np.array(REFERENCE["vectors"][Path(MODELS[model]["stages"][stage]["file"]).stem], dtype=np.float32)
+    return np.array(REFERENCE["vectors"][MODELS[model]["stages"][stage]["name"]], dtype=np.float32)
 
 
 @pytest.mark.parametrize("case", REFERENCE["cases"], ids=lambda case: f"{case['model']}-{case['profile']}-{case['kind']}")
@@ -134,13 +134,17 @@ def test_validate_stays_short(model, most):
 @pytest.mark.parametrize("model", [needs_weights("light-3.3"), needs_weights("standard-3.3")])
 def test_staged_weights_reach_the_reference_decisions(model):
     stages = MODELS[model]["stages"]
-    paths = [REPO_MODELS / stage["file"] for stage in stages]
-    for path, stage in zip(paths, stages, strict=True):
-        assert (path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest()) == (stage["bytes"], stage["sha256"])
-    sessions = [ort.InferenceSession(str(path), providers=["CPUExecutionProvider"]) for path in paths]
+    chains = []
+    for stage in stages:
+        for pinned in stage["files"]:
+            path = REPO_MODELS / pinned["file"]
+            assert (path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest()) == (pinned["bytes"], pinned["sha256"])
+        chains.append([ort.InferenceSession(str(REPO_MODELS / pinned["file"]), providers=["CPUExecutionProvider"]) for pinned in stage["files"]])
 
     def run(stage: int, rgb: np.ndarray) -> np.ndarray:
-        session = sessions[stage]
-        return session.run(None, {session.get_inputs()[0].name: preprocess(rgb, stages[stage])})[0].ravel()
+        values = [preprocess(rgb, stages[stage])]
+        for session in chains[stage]:
+            values = session.run(None, {given.name: value for given, value in zip(session.get_inputs(), values, strict=True)})
+        return values[0].ravel()
 
     validate(model, "normal", run)

@@ -103,8 +103,9 @@ class ModelStore:
     def __init__(self, model_dir: Path, data_dir: Path) -> None:
         entry = json.loads((model_dir / "catalogue.json").read_text())[HEAVY]
         self._download: dict[str, Any] = entry["download"]
-        self._screen_pin, self._weights_pin = MODELS[HEAVY]["stages"]
-        self._screen = model_dir / self._screen_pin["file"]
+        screen, weights = MODELS[HEAVY]["stages"]
+        self._screen = {model_dir / pinned["file"]: pinned for pinned in screen["files"]}
+        (self._weights_pin,) = weights["files"]
         self._weights = data_dir / "models" / self._weights_pin["file"]
         self._archive = self._weights.with_name(self._download["asset"])
         self._partial = self._weights.with_name(f"{self._download['asset']}.part")
@@ -131,7 +132,7 @@ class ModelStore:
 
     def refresh(self) -> None:
         """Looks at the files and the free space again, without reading either model."""
-        installed = self._is_verified(self._weights) and self._is_verified(self._screen)
+        installed = all(map(self._is_verified, (self._weights, *self._screen)))
         required = 0 if installed else self._required_bytes()
         free = self._free_bytes()
         self._status = {
@@ -210,7 +211,7 @@ class ModelStore:
             ValueError: One of them isn't the file PrintGuard expects.
         """
         stop = stop or threading.Event()
-        for path, pinned in ((self._screen, self._screen_pin), (self._weights, self._weights_pin)):
+        for path, pinned in {**self._screen, self._weights: self._weights_pin}.items():
             if not path.is_file() or self._is_verified(path):
                 continue
             signature = self._signature(path)
@@ -228,7 +229,7 @@ class ModelStore:
         return self._download["bytes"] - self._downloaded_bytes() + self._weights_pin["bytes"] + SPARE_BYTES
 
     def _blocked(self, required: int, free: int) -> str | None:
-        if not self._is_verified(self._screen):
+        if not all(map(self._is_verified, self._screen)):
             return "Heavy needs the Standard model, which is missing or damaged"
         if free < required:
             return f"Heavy needs {required / 1e6:.0f} MB of free space and there is {free / 1e6:.0f} MB"
