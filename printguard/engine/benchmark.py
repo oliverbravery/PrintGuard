@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+import math
 from typing import Any
 
 from .detector import MODELS
@@ -14,6 +14,9 @@ RESERVE = 0.8
 FLAGGED_LIMIT_PCT = 5.0
 REQUIREMENTS = {"balanced": (5.0, 500.0), "accuracy": (1.0, 2500.0)}
 """Checks a second every camera needs, unless its own cap is lower, and the milliseconds an average full check must stay under."""
+
+FPS_DRIFT = 0.1
+"""Share a camera's measured frame rate can move by without changing what the test means."""
 
 SYNTHETIC_CAMERA = {
     "width": 848,
@@ -113,22 +116,32 @@ def candidate(
     }
 
 
+def _slowest_first(item: dict[str, Any]) -> list[float]:
+    """Ranks a candidate by its slowest camera, then the next, so a camera at its cap doesn't hide how quick the others are."""
+    return [-rate for rate in sorted(item["rates"])]
+
+
 def worthwhile(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drops each configuration that another one of the same model and profile matches or beats on both rate and full check time."""
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    for item in sorted(candidates, key=lambda item: (-min(item["rates"]), item["full_ms"], item["id"])):
-        kept = groups[item["model"], item["profile"]]
-        if not kept or item["full_ms"] < kept[-1]["full_ms"]:
+    """Drops each configuration that another one of the same model and profile matches or beats on every camera's rate and on full check time."""
+    kept: list[dict[str, Any]] = []
+    for item in sorted(candidates, key=lambda item: (_slowest_first(item), item["full_ms"], item["id"])):
+        if not any(
+            (other["model"], other["profile"]) == (item["model"], item["profile"])
+            and other["full_ms"] <= item["full_ms"]
+            and all(rate >= beaten for rate, beaten in zip(other["rates"], item["rates"], strict=True))
+            for other in kept
+        ):
             kept.append(item)
-    return [item for kept in groups.values() for item in kept]
+    return kept
 
 
 def recommend(candidates: list[dict[str, Any]], cameras: list[dict[str, Any]]) -> dict[str, str | None]:
     """Picks a candidate for each priority.
 
-    Faster checks takes the highest rate on the slowest camera. The other two
-    take the model that caught the most failures out of those quick enough on
-    every camera. A model that flagged 5% of good prints or more is never picked.
+    Faster checks takes the highest rate on the slowest camera, then on the next
+    slowest. The other two take the model that caught the most failures out of
+    those quick enough on every camera. A model that flagged 5% of good prints
+    or more is never picked.
 
     Args:
         candidates: What the test measured.
@@ -149,7 +162,7 @@ def recommend(candidates: list[dict[str, Any]], cameras: list[dict[str, Any]]) -
         )
 
     def fastest(item: dict[str, Any]) -> tuple[Any, ...]:
-        return -min(item["rates"]), -saved_rates(item)[0], item["full_ms"], item["id"]
+        return _slowest_first(item), -saved_rates(item)[0], item["full_ms"], item["id"]
 
     def most_caught(item: dict[str, Any]) -> tuple[Any, ...]:
         return -saved_rates(item)[0], *fastest(item)
@@ -161,14 +174,26 @@ def recommend(candidates: list[dict[str, Any]], cameras: list[dict[str, Any]]) -
     return {priority: pick and pick["id"] for priority, pick in picks.items()}
 
 
+def _same_load(tested: dict[str, Any], camera: dict[str, Any]) -> bool:
+    return {**tested, "effective_fps": None} == {**camera, "effective_fps": None} and math.isclose(
+        tested["effective_fps"], camera["effective_fps"], rel_tol=FPS_DRIFT
+    )
+
+
 def valid_for(result: dict[str, Any], cameras: list[dict[str, Any]]) -> bool:
-    """Says whether a finished test still describes the registered cameras.
+    """Says whether a test's candidates still describe the registered cameras.
 
     Args:
-        result: The test's result.
+        result: The benchmark state, whose candidates are from the last test
+            that finished even if a later one was cancelled or failed.
         cameras: The registered cameras now, in registry order.
 
     Returns:
-        False if the test didn't finish, or a camera was added, removed or changed since.
+        False if there are no candidates, or a camera was added, removed or
+        changed by more than its frame rate drifts.
     """
-    return result["status"] == "done" and result["cameras"] == cameras
+    return (
+        bool(result.get("candidates"))
+        and len(result["cameras"]) == len(cameras)
+        and all(map(_same_load, result["cameras"], cameras))
+    )

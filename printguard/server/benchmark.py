@@ -27,11 +27,11 @@ from PIL import Image
 from ..engine import benchmark, logs, vision
 from ..engine.detector import MODELS, Detector, synthetic, validate
 from .inference import CPU, DetectorSession, cpu_allowance, providers
-from .model_store import HEAVY, ModelStore
+from .model_store import HEAVY, ModelStore, _board
 
 Progress = Callable[[dict[str, Any]], None]
 
-BUNDLED = ("light-3.3", "standard-3.3")
+BUNDLED = tuple(model for model in MODELS if model != HEAVY)
 MEASURE_S = 0.75
 QUIET_CHECKS = 4
 """Checks each worker makes on the first model alone for every full one, close to the share seen on saved prints."""
@@ -50,6 +50,11 @@ THERMAL_ZONES = Path("/sys/class/thermal")
 FIRMWARE = Path("/sys/devices/platform")
 THROTTLED_NOW = 0xF
 """The Raspberry Pi firmware's flags for low voltage, a capped clock, throttling and the soft temperature limit, as they are now."""
+
+PI_SLOWS_AT_C = 80.0
+"""Where a Raspberry Pi starts lowering its clock. Containers often can't read the flags, so heat has to stand in for them."""
+
+CONDITION_INTERVAL_S = 0.5
 
 logger = logging.getLogger(__name__)
 
@@ -86,18 +91,38 @@ def temperature() -> float | None:
 def throttled() -> bool | None:
     """Says whether a Raspberry Pi is being slowed right now, or None on other hardware."""
     flags = next(FIRMWARE.glob("soc*/*firmware/get_throttled"), None)
-    return None if flags is None else bool(int(flags.read_text(), 16) & THROTTLED_NOW)
+    try:
+        return None if flags is None else bool(int(flags.read_text(), 16) & THROTTLED_NOW)
+    except OSError:
+        return None
+
+
+def condition() -> dict[str, Any]:
+    """Reads the heat and throttling the timings are being taken in."""
+    return {"temperature_c": temperature(), "throttled": throttled()}
+
+
+async def _watch(conditions: list[dict[str, Any]]) -> None:
+    """Adds a reading at each interval until it's cancelled, since a hot board slows down and recovers within a second."""
+    while True:
+        await asyncio.sleep(CONDITION_INTERVAL_S)
+        conditions.append(await asyncio.to_thread(condition))
+
+
+def slowed(conditions: list[dict[str, Any]]) -> bool:
+    """Says whether heat or low power is likely to have slowed the test."""
+    hottest = max((item["temperature_c"] for item in conditions if item["temperature_c"] is not None), default=0.0)
+    return any(item["throttled"] for item in conditions) or (hottest >= PI_SLOWS_AT_C and "Raspberry Pi" in _board())
 
 
 def _hardware() -> list[str]:
     """Names what decides the timings and can be read without loading a driver."""
-    board = Path("/proc/device-tree/model")
     devices = (str(path) for pattern in ("dri/render*", "nvidia[0-9]*", "accel/*") for path in Path("/dev").glob(pattern))
     return [
         platform.system(),
         platform.machine(),
         platform.processor(),
-        board.read_text() if board.is_file() else "",
+        _board(),
         str(cpu_allowance()),
         *sorted(devices),
     ]
@@ -282,10 +307,10 @@ class ProbeProcess:
             raise ValueError(value)
         return value
 
-    def stop(self) -> None:
+    async def stop(self) -> None:
         """Ends the process at once, whatever it's running."""
         self._process.kill()
-        self._process.join(STOP_WAIT_S)
+        await asyncio.to_thread(self._process.join, STOP_WAIT_S)
 
 
 class Benchmark:
@@ -302,8 +327,8 @@ class Benchmark:
         self._store = store
         self._path = data_dir / "benchmarks.json"
         self._probe: ProbeProcess | None = None
-        self._throttled: bool | None = None
-        self._state = self._restore() or self._blank("idle", "", 0)
+        self._completed = self._restore()
+        self._state = self._completed or self._blank("idle", "", 0)
 
     @staticmethod
     def _blank(status: str, run_id: str, camera_count: int) -> dict[str, Any]:
@@ -315,6 +340,7 @@ class Benchmark:
             "candidates": [],
             "recommendations": dict.fromkeys(benchmark.PRIORITIES),
             "skipped": [],
+            "slowed": False,
             "error": None,
         }
 
@@ -333,16 +359,20 @@ class Benchmark:
             return None
         return None if uses_heavy and not self._store.status()["installed"] else result
 
-    def _save(self) -> None:
+    def _save(self, identity: str, diagnostics: dict[str, Any]) -> None:
         partial = self._path.with_suffix(".tmp")
         try:
-            partial.write_text(json.dumps({"identity": _identity(), "result": self._state}))
+            partial.write_text(json.dumps({"identity": identity, "result": self._completed, "diagnostics": diagnostics}))
             partial.replace(self._path)
         except OSError as exc:
             logger.warning("the hardware test's result could not be saved: %s", exc)
 
     def snapshot(self) -> dict[str, Any]:
-        """Describes the test that's running, or the last one."""
+        """Describes the test that's running, or the last one that finished.
+
+        A test that was cancelled or failed only changes the status and error,
+        so the results and run ID stay those of the one before it.
+        """
         return dict(self._state)
 
     async def run(self, camera_count: int, include_heavy: bool, cameras: list[dict[str, Any]], progress: Progress) -> dict[str, Any]:
@@ -358,7 +388,7 @@ class Benchmark:
             progress: Called with the whole benchmark state each time it changes.
 
         Returns:
-            The finished state, whose status is ``done`` or ``error``.
+            The state it ended in, whose status is ``done`` or ``error``.
         """
         self._state = self._blank("running", uuid.uuid4().hex, camera_count)
 
@@ -366,28 +396,34 @@ class Benchmark:
             self._state = {**self._state, **changes}
             progress(self.snapshot())
 
+        def stopped(status: str, error: str | None = None, **results: Any) -> None:
+            report(**{**results, **(self._completed or {}), "status": status, "error": error})
+
         report()
         try:
-            results = await self._test(benchmark.workload(camera_count, cameras), include_heavy, report)
+            identity = await asyncio.to_thread(_identity)
+            results, diagnostics = await self._test(benchmark.workload(camera_count, cameras), include_heavy, report)
             if results["candidates"]:
-                report(status="done", progress=1.0, cameras=cameras, **results)
-                self._save()
+                self._completed = {**self._state, **results, "status": "done", "progress": 1.0, "cameras": cameras}
+                report(**self._completed)
             else:
-                report(status="error", error="None of the models could run on this hardware", **results)
+                stopped("error", "None of the models could run on this hardware", **results)
         except asyncio.CancelledError:
-            report(status="cancelled")
+            stopped("cancelled")
             raise
         except Exception as exc:
             logger.exception("the hardware test failed")
-            report(status="error", error=logs.describe(exc))
+            stopped("error", logs.describe(exc))
         finally:
-            self._stop_probe()
+            await self._stop_probe()
+        if self._state["status"] == "done":
+            await asyncio.to_thread(self._save, identity, diagnostics)
         return self.snapshot()
 
-    def _stop_probe(self) -> None:
-        if self._probe is not None:
-            self._probe.stop()
-            self._probe = None
+    async def _stop_probe(self) -> None:
+        probe, self._probe = self._probe, None
+        if probe is not None:
+            await probe.stop()
 
     async def _call(self, name: str, *arguments: Any) -> Any:
         """Calls the test process, starting one if there isn't one or the last one crashed."""
@@ -396,7 +432,7 @@ class Benchmark:
         try:
             return await self._probe.call(name, *arguments)
         except ProbeStopped:
-            self._stop_probe()
+            await self._stop_probe()
             raise
 
     async def _models(self, include_heavy: bool, report: Callable[..., None]) -> tuple[list[str], list[dict[str, str]]]:
@@ -412,25 +448,40 @@ class Benchmark:
             report(status="running", progress=0.0)
         return [*BUNDLED, *([HEAVY] if self._store.status()["installed"] else [])], skipped
 
-    async def _test(self, cameras: list[dict[str, Any]], include_heavy: bool, report: Callable[..., None]) -> dict[str, Any]:
-        """Times every model on every device, leaving out what fails with its reason."""
-        started_at = temperature()
-        self._throttled = throttled()
+    async def _devices(self, models: list[str], skipped: list[dict[str, str]]) -> list[str]:
+        """Lists the devices to test, leaving the CPU if a driver stops the others being found."""
+        try:
+            return await self._call("providers")
+        except (ValueError, ProbeStopped) as exc:
+            logger.warning("the hardware test could not look for accelerators: %s", exc)
+            skipped += [{"model": model, "provider": "accelerator", "reason": str(exc)} for model in models]
+            return [CPU.id]
+
+    async def _test(
+        self, cameras: list[dict[str, Any]], include_heavy: bool, report: Callable[..., None]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Times every model on every device, leaving out what fails with its reason.
+
+        Returns:
+            What the dashboard is told, and the raw readings kept in the file.
+        """
         models, skipped = await self._models(include_heavy, report)
         measurements: list[dict[str, Any]] = []
-        excluded: list[dict[str, str]] = []
-        devices = await self._call("providers")
-        for step, (device, model) in enumerate(itertools.product(devices, models)):
-            try:
-                await self._measure(model, device, cameras, measurements)
-            except (ValueError, ProbeStopped) as exc:
-                logger.warning("the hardware test left out %s on %s: %s", model, device, exc)
-                excluded.append({"model": model, "provider": device, "reason": str(exc)})
-            report(progress=(step + 1) / (len(devices) * len(models)))
-        measured = {item["model"] for item in measurements}
-        for model in models:
-            if model not in measured:
-                skipped.append({"model": model, "reason": next(item["reason"] for item in excluded if item["model"] == model)})
+        conditions = [await asyncio.to_thread(condition)]
+        watching = asyncio.create_task(_watch(conditions))
+        try:
+            devices = await self._devices(models, skipped)
+            for step, (device, model) in enumerate(itertools.product(devices, models)):
+                try:
+                    await self._measure(model, device, cameras, measurements)
+                except (ValueError, ProbeStopped) as exc:
+                    logger.warning("the hardware test left out %s on %s: %s", model, device, exc)
+                    if not any((item["model"], item["config"]["provider"]) == (model, device) for item in measurements):
+                        skipped.append({"model": model, "provider": device, "reason": str(exc)})
+                report(progress=(step + 1) / (len(devices) * len(models)))
+        finally:
+            watching.cancel()
+        conditions.append(await asyncio.to_thread(condition))
         candidates = benchmark.worthwhile(
             [
                 benchmark.candidate(item["model"], profile, item["config"], item, cameras)
@@ -438,14 +489,13 @@ class Benchmark:
                 for profile in MODELS[item["model"]]["profiles"]
             ]
         )
-        return {
+        results = {
             "candidates": candidates,
             "recommendations": benchmark.recommend(candidates, cameras),
             "skipped": skipped,
-            "excluded": excluded,
-            "measurements": measurements,
-            "conditions": {"cores": cpu_allowance(), "temperature_c": [started_at, temperature()], "throttled": self._throttled},
+            "slowed": slowed(conditions),
         }
+        return results, {"measurements": measurements, "cores": cpu_allowance(), "conditions": conditions}
 
     async def _measure(self, model: str, device: str, cameras: list[dict[str, Any]], measurements: list[dict[str, Any]]) -> None:
         """Times one model on one device until fewer threads or more checks at once stop helping.
@@ -500,8 +550,6 @@ class Benchmark:
             timing = await self._call("measure", workers, views)
             first_ms = [timing["first_ms"][views.index(_view(camera))] for camera in cameras]
             measurements.append({"model": model, "config": config, **timing, "first_ms": first_ms})
-            if throttled():
-                self._throttled = True
             speed = workers / statistics.fmean(benchmark.check_costs(first_ms, timing["verify_ms"], extra_pct))
             if speed <= best:
                 break
