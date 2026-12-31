@@ -77,8 +77,8 @@ export const INTRO: GuideSection[] = [
     shot: "tuning",
     body: (
       <>
-        A monitor tells PrintGuard which camera to watch and what to do if a print fails.
-        Choose the camera and optional printer in Configure. Set the sensitivity and printer action in Tune.
+        Choose a camera in Configure and link a printer if you want PrintGuard to pause or cancel a failing print.
+        Set the sensitivity and action in Tune.
       </>
     ),
   },
@@ -311,8 +311,8 @@ export const GUIDE: GuideSection[] = [
     shot: "alert",
     body: (
       <>
-        Give each camera a monitor and choose what should happen if a print fails. For two views of the same
-        printer, link both monitors to it. Each can have its own sensitivity.
+        Give each camera its own monitor. If two cameras watch the same printer, link both monitors to it.
+        You can set a different sensitivity for each view.
       </>
     ),
     action: { label: "Add a monitor", dialog: "monitor" },

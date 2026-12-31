@@ -321,9 +321,9 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
               print and each picture. Monitor names and camera URLs stay on your hub.</li>
           </ul>
           <p className="mt-2 leading-relaxed">
-            I store uploads privately in the EU and use them to train PrintGuard's detection models. The new models
-            use Meta's DINOv3 encoder under Meta's licence. I plan to offer my classifiers under AGPL-3.0 and a
-            separate commercial licence. I haven't published the new weights yet.
+            I store your pictures privately in the EU and use them to train PrintGuard's detection models.
+            The 3.3 models use a DINOv3 encoder under Meta's licence. I plan to offer my classifiers under
+            AGPL-3.0-only or a separate commercial licence. I haven't published the 3.3 weights yet.
           </p>
           <p className="mt-2 leading-relaxed">
             The service sees your IP address and keeps a keyed hash until the next day to enforce the daily limit.

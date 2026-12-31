@@ -189,7 +189,7 @@ function ThresholdBlocks({ monitor }: { monitor: Monitor }) {
           <Toggle
             label="Two out of three"
             on={vote}
-            hint="Recommended for Standard 3.2 at 0.85. The latest frame and one of the previous two must be flagged. It then checks the whole view."
+            hint="I'd use 0.85 for Standard 3.2. If the latest frame and one of the previous two reach your threshold, Standard checks the whole view."
             onChange={(v) => updateMonitor(monitor.id, { standard_vote: v })}
           />
           {needsStandardAlerts(monitor) && (

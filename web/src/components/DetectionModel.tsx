@@ -91,7 +91,8 @@ function RecommendationText({ engine, priority, recommended, tested }: { engine:
   return (
     <>
       <strong className="text-text-0">{COPY.isRecommended(MODEL_NAMES[recommended.model])}</strong>{" "}
-      {more ? COPY.caughtMore(relativeChange(caught(recommended), caught(lighter)), MODEL_NAMES[lighter.model], rate) : COPY.fastest(rate)}
+      {more && <>{COPY.caughtMore(relativeChange(caught(recommended), caught(lighter)), MODEL_NAMES[lighter.model])} </>}
+      {COPY.estimatedRate(rate, recommended.rates.length)}
     </>
   );
 }

@@ -119,8 +119,8 @@ test("changing a camera hides the results it made out of date", async ({ page })
   await page.getByRole("radio", { name: "Faster checks" }).check();
   await expect(card(page, "Light")).toContainText("30.0");
   await answer(page, withModel("standard-3.3", { detection: tested({ stale: true, slowed: true }) }, settings));
-  await expect(page.getByText("Your cameras have changed. Run the benchmark again to check their speed.")).toBeVisible();
-  await expect(page.getByText(/The hub ran hot/)).toHaveCount(0);
+  await expect(page.getByText("Your cameras have changed. Run the benchmark again.")).toBeVisible();
+  await expect(page.getByText(/Heat or low power/)).toHaveCount(0);
   await expect(card(page, "Light")).toContainText("Speed unknown");
   await expect(card(page, "Standard")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText("Compare results")).toHaveCount(0);
@@ -130,7 +130,7 @@ test("changing a camera hides the results it made out of date", async ({ page })
 
 test("a hub that ran hot warns about it and still offers the results", async ({ page }) => {
   await dashboard(page, { engine: withModel("light-3.3", { detection: tested({ slowed: true }) }) }, "/settings/detection");
-  await expect(page.getByText("The hub ran hot or slowed down during the test. Let it cool, then run the benchmark again to check the speeds.")).toBeVisible();
+  await expect(page.getByText("Heat or low power may have slowed the test. Check the power supply and let the hub cool before trying again.")).toBeVisible();
   expect(await sent(page, "benchmark.apply")).toBeUndefined();
   await page.getByRole("button", { name: "Show Standard" }).click();
   await page.getByRole("button", { name: "Use recommendation" }).click();
@@ -170,7 +170,7 @@ test("the model in use is shown with the hardware it's running on, not the one t
 test("an alert no second frame confirmed says the printer was left running", async ({ page }) => {
   const alert = { score: 0.9, action: "none", ts: 1, unconfirmed: true };
   await dashboard(page, { engine: withModel("standard-3.3", { monitors: [monitor({ alert })] }) }, "/monitors/m1");
-  const left = "A second frame didn't confirm the fault. I left the printer running.";
+  const left = "No second frame confirmed the fault. PrintGuard didn't pause or cancel the print.";
   await expect(page.getByText(`defect at 90%. ${left}`, { exact: true })).toBeVisible();
   await emit(page, { event: "alert", monitor_id: "m1", ...alert });
   await expect(page.getByRole("alert")).toHaveText(`Defect on Prusa, 90%. ${left}`);
@@ -306,6 +306,7 @@ for (const width of [390, 1280]) {
     await answer(page, withModel("standard", { version: "3.3.0", detection: tested() }, { whats_new_seen: "3.2.0" }));
     const news = page.getByRole("dialog", { name: "What's new" });
     await expect(news.getByRole("heading", { name: "Choose a detection model" })).toBeVisible();
+    await expect(news.getByText(/I removed Legacy/)).toContainText("Light 3.2 with the same threshold, consecutive count and runtime");
     await expect(news.getByText("Two out of three")).toHaveCount(0);
     await news.getByRole("button", { name: /Show Standard/ }).click();
     await news.getByRole("button", { name: "Use recommendation" }).click();

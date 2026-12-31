@@ -3445,7 +3445,7 @@ test("the new models check the whole picture or crop, so the editor shows no squ
   const settings = { ...engine().settings, model: "standard-3.3" };
   await dashboard(page, { engine: engine({ settings }) }, "/cameras/c1");
   const editor = page.locator("main");
-  await expect(editor.getByText("Without a crop, the model checks the whole picture. Frame the bed with a small margin.")).toBeVisible();
+  await expect(editor.getByText("PrintGuard checks the whole picture. Set a crop to focus on the bed.")).toBeVisible();
   const picture = (await page.locator(".ReactCrop").boundingBox())!;
   const watched = (await page.locator(".ReactCrop__crop-selection").boundingBox())!;
   expect(watched.width).toBeCloseTo(picture.width, 0);
