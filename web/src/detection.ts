@@ -17,8 +17,8 @@ export const relativeChange = (value: number, base: number) => percent((Math.abs
 export const isBenchmarking = ({ status }: Benchmark) => status === "running" || status === "downloading";
 export const slowestRate = ({ rates }: BenchmarkCandidate) => Math.min(...rates);
 
-export function testedCandidates({ status, candidates = [] }: Benchmark): BenchmarkCandidate[] {
-  return status === "done" ? candidates : [];
+export function testedCandidates({ stale, candidates = [] }: Benchmark): BenchmarkCandidate[] {
+  return stale ? [] : candidates;
 }
 
 export function recommendedCandidate(benchmark: Benchmark, priority: Priority): BenchmarkCandidate | undefined {
@@ -35,10 +35,16 @@ export function sameConfig(a: InferenceConfig, b?: InferenceConfig | null): bool
   return a.provider === b?.provider && a.threads === b.threads && a.workers === b.workers && a.profile === b.profile;
 }
 
+const PROVIDERS: Record<string, string> = { cpu: "CPU", coreml: "Core ML", accelerator: "GPU or NPU" };
+
+export function providerLabel(provider: string): string {
+  const [name, hardware] = provider.split(":");
+  return PROVIDERS[name] ?? `${name.replace("ExecutionProvider", "")} ${hardware}`;
+}
+
 export function configLabel({ provider, threads, workers, profile }: InferenceConfig): string {
-  const device = provider === "coreml" ? "Core ML" : provider.toUpperCase();
   const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
-  return [device, plural(threads, "thread"), workers > 1 && plural(workers, "worker"), profile === "fewer" && COPY.fewerChecks].filter(Boolean).join(" · ");
+  return [providerLabel(provider), plural(threads, "thread"), workers > 1 && plural(workers, "worker"), profile === "fewer" && COPY.fewerChecks].filter(Boolean).join(" · ");
 }
 
 export function activeProfile({ model, inference }: EngineState["settings"], id: DetectorId): DetectionProfile {
@@ -51,4 +57,8 @@ export function savedPrintRates(info: DetectorInfo, profile: DetectionProfile): 
 
 export function sensitivityLevel(monitor: Monitor | undefined, model: DetectorId, info: DetectorInfo): number {
   return monitor?.sensitivity_by_model?.[model] ?? info.recommended;
+}
+
+export function sensitivityPatch(monitor: Monitor, model: DetectorId, level: number): Pick<Monitor, "sensitivity_by_model"> {
+  return { sensitivity_by_model: { ...monitor.sensitivity_by_model, [model]: level } };
 }

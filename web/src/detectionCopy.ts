@@ -32,6 +32,9 @@ export const COPY = {
   registered: (count: number) => (count ? `You have ${COPY.cameraCount(count)} on this hub.` : "You haven't added a camera yet."),
   complete: "Benchmark complete.",
   cancelled: "Benchmark cancelled.",
+  lastTest: "Showing your last completed test.",
+  stale: "Your cameras have changed. Run the benchmark again to check their speed.",
+  slowed: "The hub ran hot or slowed down during the test. Let it cool, then run the benchmark again to check the speeds.",
   failed: (error: string) => `The benchmark stopped. ${error}`,
   isRecommended: (model: string) => `${model} is recommended.`,
   fastest: (rate: string) => `I estimate ${rate} checks/s per camera.`,
@@ -57,7 +60,6 @@ export const COPY = {
   twice: "Saved frames checked twice",
   fullCheck: (time: string) => `Frames checked twice took ${time} on average.`,
   unregisteredCamera: (index: number) => `Test camera ${index}`,
-  heavyOffer: "Try Heavy",
   heavyEstimate: (rate: number) => `I estimate ${Number(rate.toFixed(2))} checks/s per camera for Heavy, based on similar hardware.`,
   heavyUnknown: "I haven't tested Heavy on hardware like yours. Include it in the benchmark to check its speed.",
   heavySpace: (required: string, free: string) => `Needs ${required} of free space. You have ${free}.`,
@@ -103,6 +105,8 @@ export const COPY = {
     "If a picture looks wrong, the new models check it again. A single picture can trigger an alert. PrintGuard waits for another frame before pausing or cancelling a print for a defect. You can change Sensitivity in Tune.",
   modelsGuide: "I'd start with Standard. Run the benchmark to see how often each model can check your cameras. You can download Heavy as part of the test.",
 };
+
+export const UNCONFIRMED_ALERT = "A second frame didn't confirm the fault. I left the printer running.";
 
 export const CROP_COPY = {
   none: "Without a crop, the model checks the whole picture. Frame the bed with a small margin.",

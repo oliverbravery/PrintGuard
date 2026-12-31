@@ -1,4 +1,5 @@
 import { expect, type Page, type WebSocketRoute } from "@playwright/test";
+import type { Benchmark, BenchmarkCandidate, Detection, InferenceConfig, SavedPrintRates } from "../src/types";
 
 export const camera = (over = {}) => ({
   id: "c1", name: "Workshop", source: { kind: "rtsp", url: "rtsp://camera" }, printer_id: null,
@@ -6,11 +7,11 @@ export const camera = (over = {}) => ({
   target_fps: 5, achieved_fps: 5, inferring: false, in_use: true, online: true, standby: false, last_result: null, ...over,
 });
 
-const profile = (extra_pct: number, counts: [number, number][]) => ({
-  extra_pct, rates: counts.map(([caught, flagged]) => [(caught / 93) * 100, (flagged / 429) * 100]),
+const profile = (extra_pct: number, counts: [caught: number, flagged: number][]) => ({
+  extra_pct, rates: counts.map(([caught, flagged]): SavedPrintRates => [(caught / 93) * 100, (flagged / 429) * 100]),
 });
 
-export const detectors = {
+const detectors: Detection["models"] = {
   "light-3.3": { recommended: 2, profiles: { normal: profile(19.1, [[37, 6], [41, 13], [47, 16], [53, 31], [57, 45]]) } },
   "standard-3.3": { recommended: 2, profiles: { normal: profile(17.4, [[38, 2], [56, 6], [67, 11], [70, 25], [70, 37]]) } },
   "heavy-3.3": {
@@ -22,20 +23,30 @@ export const detectors = {
   },
 };
 
-export const detection = (over = {}) => ({
-  models: detectors,
-  heavy: { installed: false, download_bytes: 271_000_000, required_bytes: 587_000_000, free_bytes: 4_300_000_000, blocked: null, estimated_fps: 1.3 },
-  benchmark: { status: "idle" }, ...over,
+export const untested = (over: Partial<Benchmark> = {}): Required<Benchmark> => ({
+  status: "idle", run_id: "", camera_count: 0, progress: 0, candidates: [], recommendations: { speed: null, balanced: null, accuracy: null },
+  skipped: [], error: null, stale: false, slowed: false, ...over,
 });
 
-const config = (threads: number, profile = "normal") => ({ provider: "cpu", threads, workers: 1, profile });
+export const detection = (over: Partial<Detection> = {}): Detection => ({
+  models: detectors,
+  heavy: { installed: false, download_bytes: 271_003_885, required_bytes: 647_944_021, free_bytes: 24_642_838_528, blocked: null, estimated_fps: 1.3 },
+  benchmark: untested(), ...over,
+});
 
-export const benchmark = (over = {}) => ({
-  status: "done", run_id: "run1", camera_count: 1, progress: 1, error: null, skipped: [],
+export const candidate = (
+  id: string, model: BenchmarkCandidate["model"], rates: number[], longest_ms: number, full_ms: number, extra_pct: number, config: Partial<InferenceConfig> = {},
+): BenchmarkCandidate => {
+  const setup: InferenceConfig = { provider: "cpu", threads: 4, workers: 1, profile: "normal", ...config };
+  return { id, model, profile: setup.profile, config: setup, rates, longest_ms, full_ms, extra_pct };
+};
+
+export const benchmark = (over: Partial<Benchmark> = {}) => untested({
+  status: "done", run_id: "run1", camera_count: 1, progress: 1,
   candidates: [
-    { id: "l4", model: "light-3.3", profile: "normal", config: config(4), rates: [30], longest_ms: 72.5, full_ms: 55.5, extra_pct: 19.1 },
-    { id: "s4", model: "standard-3.3", profile: "normal", config: config(4), rates: [12.7], longest_ms: 194.4, full_ms: 174, extra_pct: 17.4 },
-    { id: "s1", model: "standard-3.3", profile: "normal", config: config(1), rates: [5.9], longest_ms: 413.6, full_ms: 397.6, extra_pct: 17.4 },
+    candidate("l4", "light-3.3", [30], 72.5, 55.5, 19.1),
+    candidate("s4", "standard-3.3", [12.7], 194.4, 174, 17.4),
+    candidate("s1", "standard-3.3", [5.9], 413.6, 397.6, 17.4, { threads: 1 }),
   ],
   recommendations: { speed: "l4", balanced: "s4", accuracy: "s4" }, ...over,
 });

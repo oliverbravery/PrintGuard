@@ -9,7 +9,7 @@ import { Segmented } from "./Segmented";
 
 const CAMERA_CHOICES = 8;
 
-export function HeavySpace({ heavy }: { heavy: HeavyModel }) {
+function HeavySpace({ heavy }: { heavy: HeavyModel }) {
   return heavy.blocked ? (
     <p className="text-sm text-bad">{heavy.blocked}</p>
   ) : (
@@ -17,18 +17,28 @@ export function HeavySpace({ heavy }: { heavy: HeavyModel }) {
   );
 }
 
-export function heavyEstimate({ estimated_fps }: HeavyModel, cameras: number): string {
+function heavyEstimate({ estimated_fps }: HeavyModel, cameras: number): string {
   return estimated_fps === null ? COPY.heavyUnknown : COPY.heavyEstimate(estimated_fps / cameras);
 }
 
-export function BenchmarkSetup({ priority, onPriority, onBack }: { priority: Priority; onPriority: (priority: Priority) => void; onBack: () => void }) {
+export function BenchmarkSetup({
+  priority,
+  onPriority,
+  downloadHeavy,
+  onBack,
+}: {
+  priority: Priority;
+  onPriority: (priority: Priority) => void;
+  downloadHeavy: boolean;
+  onBack: () => void;
+}) {
   const registered = useStore((s) => s.engine!.cameras.length);
   const heavy = useStore((s) => s.engine!.detection.heavy);
   const send = useStore((s) => s.send);
   const starting = useStore((s) => s.isPending("benchmark.start"));
   const hintId = useId();
   const [cameras, setCameras] = useState(Math.max(1, registered));
-  const [download, setDownload] = useState(false);
+  const [download, setDownload] = useState(downloadHeavy);
   const downloading = download && !heavy.installed && !heavy.blocked;
   const choices = Array.from({ length: Math.max(CAMERA_CHOICES, registered) }, (_, index) => index + 1);
   return (

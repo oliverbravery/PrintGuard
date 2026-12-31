@@ -1,38 +1,27 @@
 import { Activity, Check, CircleCheck, Download, TriangleAlert } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  activeProfile, candidateFor, configLabel, duration, isBenchmarking, fileSize, percent, PRIORITIES, recommendedCandidate, relativeChange, sameConfig,
-  savedPrintRates, sensitivityLevel, slowestRate, testedCandidates,
+  activeProfile, candidateFor, isBenchmarking, percent, PRIORITIES, recommendedCandidate, relativeChange, sameConfig,
+  savedPrintRates, sensitivityLevel, sensitivityPatch, slowestRate, testedCandidates,
 } from "../detection";
 import { COPY } from "../detectionCopy";
 import { DETECTORS, isDetector, MODEL_NAMES, PREVIOUS_MODELS, type DetectorId, type ModelId } from "../models";
 import { useStore } from "../store";
 import type { BenchmarkCandidate, EngineState, Priority } from "../types";
+import { Comparison, HubResults } from "./BenchmarkResults";
 import { BenchmarkRun } from "./BenchmarkRun";
-import { BenchmarkSetup, heavyEstimate, HeavySpace } from "./BenchmarkSetup";
+import { BenchmarkSetup } from "./BenchmarkSetup";
 import { SaveStatus } from "./SaveStatus";
 import { Segmented } from "./Segmented";
 import { Sensitivity } from "./Sensitivity";
 
 const HEAVY: DetectorId = "heavy-3.3";
-const PANEL = "space-y-3 border border-line-0 bg-ink-1 p-3.5";
-
-function Reading({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-xs text-text-1">{label}</dt>
-      <dd className="mono text-sm">{value}</dd>
-    </div>
-  );
-}
-
 function ModelCard({
   model,
   selected,
   tag,
   recommended = false,
   optional = false,
-  disabled = false,
   speed,
   unit,
   caught,
@@ -44,7 +33,6 @@ function ModelCard({
   tag: string;
   recommended?: boolean;
   optional?: boolean;
-  disabled?: boolean;
   speed?: string;
   unit: string;
   caught: number;
@@ -55,10 +43,9 @@ function ModelCard({
     <button
       type="button"
       aria-pressed={optional ? undefined : selected}
-      disabled={disabled}
       onClick={onSelect}
-      className={`grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-2 border p-3 text-left transition-colors enabled:cursor-pointer @xl:grid-cols-1 ${
-        selected ? "border-accent bg-accent/5 outline outline-accent" : optional ? "border-dashed border-line-1 bg-ink-1" : "border-line-0 enabled:hover:border-line-1"
+      className={`grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-2 border p-3 text-left transition-colors cursor-pointer @xl:grid-cols-1 ${
+        selected ? "border-accent bg-accent/5 outline outline-accent" : optional ? "border-dashed border-line-1 bg-ink-1" : "border-line-0 hover:border-line-1"
       }`}
     >
       <span>
@@ -109,150 +96,6 @@ function RecommendationText({ engine, priority, recommended, tested }: { engine:
   );
 }
 
-function HubResults({ engine, candidate }: { engine: EngineState; candidate: BenchmarkCandidate }) {
-  const { rates, longest_ms, full_ms, extra_pct, model, config } = candidate;
-  return (
-    <section aria-label={COPY.onHub} className={PANEL}>
-      <h4 className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm font-semibold">
-        {MODEL_NAMES[model]} · {COPY.onHub.toLowerCase()}
-        <span className="mono text-xs font-normal text-text-1">{configLabel(config)}</span>
-      </h4>
-      <dl className="grid grid-cols-2 gap-3 @xl:grid-cols-3">
-        <Reading label={rates.length > 1 ? COPY.slowestCamera : COPY.eachCamera} value={`${slowestRate(candidate).toFixed(1)} ${COPY.checks}`} />
-        <Reading label={COPY.slowest} value={duration(longest_ms)} />
-        <Reading label={COPY.twice} value={percent(extra_pct)} />
-      </dl>
-      {rates.length > 1 && (
-        <ul aria-label={COPY.eachCamera} className="border-t border-line-0 pt-2 text-sm">
-          {rates.map((rate, index) => (
-            <li key={index} className="flex justify-between gap-3 py-0.5">
-              <span className="min-w-0 truncate text-text-1">{engine.cameras[index]?.name ?? COPY.unregisteredCamera(index + 1)}</span>
-              <span className="mono whitespace-nowrap">
-                {rate.toFixed(1)} {COPY.checks}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <p className="text-sm text-text-2">{COPY.fullCheck(duration(full_ms))}</p>
-    </section>
-  );
-}
-
-function HeavyOffer({ engine, cameras }: { engine: EngineState; cameras: number }) {
-  const send = useStore((s) => s.send);
-  const starting = useStore((s) => s.isPending("benchmark.start"));
-  const { heavy } = engine.detection;
-  return (
-    <section aria-label={COPY.heavyOffer} className={PANEL}>
-      <h4 className="text-sm font-semibold">{COPY.heavyOffer}</h4>
-      <p className="text-sm text-text-1">{heavyEstimate(heavy, cameras)}</p>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-0 pt-3">
-        <HeavySpace heavy={heavy} />
-        <button
-          type="button"
-          className="btn grow gap-2 whitespace-normal @xl:grow-0"
-          disabled={starting || Boolean(heavy.blocked)}
-          onClick={() => send({ cmd: "benchmark.start", camera_count: cameras, include_heavy: true })}
-        >
-          <Download size={16} aria-hidden />
-          {COPY.includeHeavy} · {fileSize(heavy.download_bytes)}
-        </button>
-      </div>
-    </section>
-  );
-}
-
-function ResultsTable({ label, rows }: { label: string; rows: { id: string; name: string; candidate: BenchmarkCandidate; selected: boolean }[] }) {
-  return (
-    <div tabIndex={0} role="region" aria-label={label} className="overflow-x-auto">
-      <table aria-label={label} className="w-full text-right text-xs">
-        <thead className="text-text-2">
-          <tr>
-            {[label === COPY.hardware ? COPY.hardware : COPY.model, COPY.checks, COPY.slowest, COPY.twice].map((heading) => (
-              <th key={heading} scope="col" className="px-1.5 py-2 font-medium first:pl-0 first:text-left last:pr-0">
-                {heading}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(({ id, name, candidate, selected }) => (
-            <tr key={id} className={`border-t border-line-0 ${selected ? "font-semibold text-accent" : ""}`}>
-              <th scope="row" className="py-2 pr-1.5 text-left font-medium">
-                {name}
-              </th>
-              <td className="mono px-1.5">{slowestRate(candidate).toFixed(1)}</td>
-              <td className="mono px-1.5 whitespace-nowrap">{duration(candidate.longest_ms)}</td>
-              <td className="mono pl-1.5">{percent(candidate.extra_pct)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function Comparison({
-  engine,
-  tested,
-  shown,
-  selected,
-  recommended,
-  chosenId,
-  onHardware,
-}: {
-  engine: EngineState;
-  tested: BenchmarkCandidate[];
-  shown: BenchmarkCandidate[];
-  selected?: BenchmarkCandidate;
-  recommended?: BenchmarkCandidate;
-  chosenId?: string;
-  onHardware: (id?: string) => void;
-}) {
-  const skipped = engine.detection.benchmark.skipped ?? [];
-  const settings = selected ? tested.filter(({ model }) => model === selected.model) : [];
-  return (
-    <details className="border-t border-line-0">
-      <summary className="cursor-pointer py-3 text-sm font-semibold">{COPY.compare}</summary>
-      <div className="space-y-4 pb-4">
-        <ResultsTable
-          label={COPY.onHub}
-          rows={shown.map((candidate) => ({ id: candidate.id, name: MODEL_NAMES[candidate.model], candidate, selected: candidate === selected }))}
-        />
-        {skipped.length > 0 && (
-          <ul aria-label={COPY.skipped} className="space-y-1 text-sm text-text-1">
-            {skipped.map(({ model, reason }) => (
-              <li key={`${model}:${reason}`}>
-                <span className="font-semibold">{MODEL_NAMES[model]}</span> · {reason}
-              </li>
-            ))}
-          </ul>
-        )}
-        {selected && settings.length > 1 && (
-          <>
-            <label className="block">
-              <span className="label mb-1.5 block">{COPY.hardwareFor(MODEL_NAMES[selected.model])}</span>
-              <select className="field" value={chosenId ?? ""} onChange={(event) => onHardware(event.target.value || undefined)}>
-                <option value="">{COPY.hardwareAuto(configLabel(candidateFor(selected.model, tested, recommended)!.config))}</option>
-                {settings.map(({ id, config }) => (
-                  <option key={id} value={id}>
-                    {configLabel(config)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <ResultsTable
-              label={COPY.hardware}
-              rows={settings.map((candidate) => ({ id: candidate.id, name: configLabel(candidate.config), candidate, selected: candidate === selected }))}
-            />
-          </>
-        )}
-      </div>
-    </details>
-  );
-}
-
 function Message({ children, warning = false }: { children: ReactNode; warning?: boolean }) {
   const Icon = warning ? TriangleAlert : CircleCheck;
   return (
@@ -274,7 +117,7 @@ function Picker({
   priority: Priority;
   onPriority: (priority: Priority) => void;
   justTested: boolean;
-  onBenchmark: () => void;
+  onBenchmark: (downloadHeavy: boolean) => void;
 }) {
   const { settings, detection, monitors, cameras, stats } = engine;
   const { benchmark, heavy, models } = detection;
@@ -288,6 +131,7 @@ function Picker({
   const [previewLevels, setPreviewLevels] = useState<Partial<Record<DetectorId, number>>>({});
 
   const tested = testedCandidates(benchmark);
+  const cameraCount = tested.length ? benchmark.camera_count! : Math.max(1, cameras.length);
   const recommended = recommendedCandidate(benchmark, priority);
   const selected = picked === "recommended" ? (recommended?.model ?? settings.model) : picked;
   const detector = isDetector(selected) ? selected : undefined;
@@ -300,7 +144,7 @@ function Picker({
   const tunedAway = tested.some(({ model }) => levelOf(model) !== models[model].recommended);
 
   const setLevel = (model: DetectorId, level: number) => {
-    if (monitor) updateMonitor(monitor.id, { sensitivity_by_model: { ...monitor.sensitivity_by_model, [model]: level } });
+    if (monitor) updateMonitor(monitor.id, sensitivityPatch(monitor, model, level));
     else setPreviewLevels({ ...previewLevels, [model]: level });
   };
   const apply = () => {
@@ -328,16 +172,21 @@ function Picker({
           <h3 tabIndex={-1} data-view-heading className="text-xl font-bold">
             {COPY.title}
           </h3>
-          {tested.length > 0 && benchmark.camera_count && <p className="text-sm text-text-1">{COPY.tested(COPY.cameraCount(benchmark.camera_count))}</p>}
+          {tested.length > 0 && <p className="text-sm text-text-1">{COPY.tested(COPY.cameraCount(cameraCount))}</p>}
         </div>
-        <button type="button" className="btn gap-2" onClick={onBenchmark}>
+        <button type="button" className="btn gap-2" onClick={() => onBenchmark(false)}>
           <Activity size={16} aria-hidden />
           {COPY.benchmark}
         </button>
       </div>
 
-      {benchmark.status === "error" && <Message warning>{COPY.failed(benchmark.error ?? "")}</Message>}
-      {benchmark.status === "cancelled" && <Message warning>{COPY.cancelled}</Message>}
+      {(benchmark.status === "error" || benchmark.status === "cancelled") && (
+        <Message warning>
+          {benchmark.status === "error" ? COPY.failed(benchmark.error ?? "") : COPY.cancelled}
+          {tested.length > 0 && ` ${COPY.lastTest}`}
+        </Message>
+      )}
+      {benchmark.stale ? <Message warning>{COPY.stale}</Message> : benchmark.slowed && <Message warning>{COPY.slowed}</Message>}
       {tested.length > 0 ? (
         <>
           <Segmented
@@ -374,14 +223,13 @@ function Picker({
             const result = candidateOf(model);
             const optional = model === HEAVY && !heavy.installed;
             const isRecommended = result !== undefined && result === recommended;
-            const estimate = optional && !heavy.blocked && heavy.estimated_fps !== null ? heavy.estimated_fps / (benchmark.camera_count ?? Math.max(1, cameras.length)) : undefined;
+            const estimate = optional && !heavy.blocked && heavy.estimated_fps !== null ? heavy.estimated_fps / cameraCount : undefined;
             return (
               <ModelCard
                 key={model}
                 model={model}
                 selected={selected === model}
                 optional={optional}
-                disabled={optional && Boolean(heavy.blocked)}
                 recommended={isRecommended}
                 tag={
                   isRecommended ? COPY.recommended
@@ -394,7 +242,7 @@ function Picker({
                 unit={result ? COPY.checks : estimate === undefined ? COPY.unknownSpeed : COPY.estimatedChecks}
                 caught={caught}
                 flagged={flagged}
-                onSelect={optional ? onBenchmark : () => setPicked(model)}
+                onSelect={() => (optional ? onBenchmark(true) : setPicked(model))}
               />
             );
           })}
@@ -403,7 +251,6 @@ function Picker({
       </div>
 
       {candidate && <HubResults engine={engine} candidate={candidate} />}
-      {!heavy.installed && <HeavyOffer engine={engine} cameras={benchmark.camera_count ?? Math.max(1, cameras.length)} />}
       {tested.length > 0 && (
         <Comparison
           engine={engine}
@@ -465,7 +312,7 @@ function Picker({
         <div className="min-w-0 flex-1 basis-40">
           <span className="label block">{COPY.inUse}</span>
           <span className="text-sm font-semibold">
-            {MODEL_NAMES[settings.model]} · {settings.inference ? configLabel(settings.inference) : stats.inference_device}
+            {MODEL_NAMES[settings.model]} · {stats.inference_device}
           </span>
         </div>
         <div className="flex grow flex-wrap justify-end gap-2 @xl:grow-0">
@@ -489,6 +336,7 @@ export function DetectionModel({ settingUp, onSettingUp }: { settingUp: boolean;
   const priority = chosenPriority ?? engine?.settings.detection_priority ?? "balanced";
   const running = engine ? isBenchmarking(engine.detection.benchmark) : false;
   const [finished, setFinished] = useState(false);
+  const [downloadHeavy, setDownloadHeavy] = useState(false);
   const [wasRunning, setWasRunning] = useState(running);
   if (wasRunning !== running) {
     setWasRunning(running);
@@ -514,14 +362,17 @@ export function DetectionModel({ settingUp, onSettingUp }: { settingUp: boolean;
   return (
     <div ref={group} className="@container">
       {view === "run" && <BenchmarkRun benchmark={benchmark} />}
-      {view === "setup" && <BenchmarkSetup priority={priority} onPriority={setPriority} onBack={() => onSettingUp(false)} />}
+      {view === "setup" && <BenchmarkSetup priority={priority} onPriority={setPriority} downloadHeavy={downloadHeavy} onBack={() => onSettingUp(false)} />}
       {view === "picker" && (
         <Picker
           engine={engine}
           priority={priority}
           onPriority={setPriority}
           justTested={finished && benchmark.status === "done"}
-          onBenchmark={() => onSettingUp(true)}
+          onBenchmark={(withHeavy) => {
+            setDownloadHeavy(withHeavy);
+            onSettingUp(true);
+          }}
         />
       )}
     </div>

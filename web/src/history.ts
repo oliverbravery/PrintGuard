@@ -1,4 +1,5 @@
-import type { HistoryBucket } from "./types";
+import { UNCONFIRMED_ALERT } from "./detectionCopy";
+import type { Alert, HistoryBucket } from "./types";
 
 export type Period = "1h" | "6h" | "24h" | "all";
 
@@ -48,4 +49,9 @@ const ALERT_OUTCOMES: Record<string, string> = {
 
 export function alertOutcome(action: string): string {
   return ALERT_OUTCOMES[action] ?? "";
+}
+
+export function alertSummary(heading: string, { action, unconfirmed }: Pick<Alert, "action" | "unconfirmed">): string {
+  if (unconfirmed) return `${heading}. ${UNCONFIRMED_ALERT}`;
+  return [heading, alertOutcome(action)].filter(Boolean).join(", ");
 }

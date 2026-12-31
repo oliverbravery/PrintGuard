@@ -103,6 +103,7 @@ export interface PrintFile {
 export interface Alert {
   score: number;
   action: string;
+  unconfirmed?: boolean;
   ts: number;
 }
 
@@ -450,7 +451,9 @@ export interface Benchmark {
   progress?: number;
   candidates?: BenchmarkCandidate[];
   recommendations?: Record<Priority, string | null>;
-  skipped?: { model: DetectorId; reason: string }[];
+  skipped?: { model: DetectorId; provider?: string; reason: string }[];
+  stale?: boolean;
+  slowed?: boolean;
   error?: string | null;
 }
 

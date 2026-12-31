@@ -36,6 +36,11 @@ function withVerificationPatch(monitor: Monitor, { camera_id, printer_id, ...cho
   return { ...monitor, verification: { ...monitor.verification, ...choice } as Verification };
 }
 
+function withSettingsPatch(settings: EngineState["settings"], patch: Partial<EngineState["settings"]>): EngineState["settings"] {
+  const switched = patch.model !== undefined && patch.model !== settings.model;
+  return { ...settings, ...(switched && { inference: null }), ...patch };
+}
+
 export function applyOptimistic(engine: EngineState, overlay: Record<string, OptimisticEntry>): EngineState {
   let cameras = engine.cameras;
   let monitors = engine.monitors;
@@ -46,7 +51,7 @@ export function applyOptimistic(engine: EngineState, overlay: Record<string, Opt
     else if (entry.kind === "monitor") monitors = monitors.map((m) => (m.id === entry.id ? withMonitorPatch(m, entry.patch) : m));
     else if (entry.kind === "verification") monitors = monitors.map((m) => (m.id === entry.id ? withVerificationPatch(m, entry.patch) : m));
     else if (entry.kind === "print") prints = prints.map((p) => (p.id === entry.id ? ({ ...p, ...entry.patch } as PrintFile) : p));
-    else settings = { ...settings, ...entry.patch } as EngineState["settings"];
+    else settings = withSettingsPatch(settings, entry.patch);
   }
   return { ...engine, cameras, monitors, prints, settings };
 }

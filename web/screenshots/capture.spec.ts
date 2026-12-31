@@ -5,8 +5,9 @@ import { expect, test, type Browser, type Locator, type Page } from "@playwright
 import { deflateSync } from "node:zlib";
 import { SHOT_SIZES } from "../src/guideShots";
 import type {
-  BenchmarkCandidate, Camera, CatalogueEntry, Detection, DetectionProfile, DeviceState, EngineState, InferenceConfig, Monitor, PluginRecord, PrintFile, Printer, SavedPrintRates, ScorePoint,
+  Camera, CatalogueEntry, DeviceState, EngineState, InferenceConfig, Monitor, PluginRecord, PrintFile, Printer, ScorePoint,
 } from "../src/types";
+import { benchmark, candidate, detection } from "../tests/fixtures";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const asset = (name: string) => resolve(here, "../../docs/assets", name);
@@ -59,33 +60,20 @@ const history: Record<string, ScorePoint[]> = {
   m3: series((i) => 0.08 + 0.04 * Math.sin(i / 4 + 1)),
 };
 
-const savedPrints = (extra_pct: number, counts: [caught: number, flagged: number][]) => ({
-  extra_pct, rates: counts.map(([caught, flagged]): SavedPrintRates => [(caught / 93) * 100, (flagged / 429) * 100]),
+const TWO_CHECKS_AT_ONCE: InferenceConfig = { provider: "cpu", threads: 2, workers: 2, profile: "normal" };
+const onEach = (rate: number) => [rate, rate, rate];
+const DETECTION = detection({
+  benchmark: benchmark({
+    camera_count: 3,
+    candidates: [
+      candidate("light", "light-3.3", onEach(13.54), 100.99, 96.93, 19.1, TWO_CHECKS_AT_ONCE),
+      candidate("light-4x1", "light-3.3", onEach(11.59), 64.73, 56.15, 19.1),
+      candidate("standard", "standard-3.3", onEach(4.4), 374.01, 362.67, 17.4, TWO_CHECKS_AT_ONCE),
+      candidate("standard-4x1", "standard-3.3", onEach(4.12), 186.33, 184.5, 17.4),
+    ],
+    recommendations: { speed: "light", balanced: "light", accuracy: "standard" },
+  }),
 });
-const cpu = (profile: DetectionProfile = "normal"): InferenceConfig => ({ provider: "cpu", threads: 4, workers: 1, profile });
-const STANDARD_CONFIG = cpu();
-const tested = (id: string, model: BenchmarkCandidate["model"], rate: number, longest_ms: number, full_ms: number, extra_pct: number, config = cpu()): BenchmarkCandidate => ({
-  id, model, profile: config.profile, config, rates: [rate, rate, rate], longest_ms, full_ms, extra_pct,
-});
-const DETECTION: Detection = {
-  models: {
-    "light-3.3": { recommended: 2, profiles: { normal: savedPrints(19.1, [[37, 6], [41, 13], [47, 16], [53, 31], [57, 45]]) } },
-    "standard-3.3": { recommended: 2, profiles: { normal: savedPrints(17.4, [[38, 2], [56, 6], [67, 11], [70, 25], [70, 37]]) } },
-    "heavy-3.3": {
-      recommended: 3,
-      profiles: {
-        normal: savedPrints(22.6, [[38, 0], [48, 1], [60, 4], [74, 13], [76, 26]]),
-        fewer: savedPrints(11.2, [[38, 0], [50, 1], [63, 5], [73, 16], [77, 31]]),
-      },
-    },
-  },
-  heavy: { installed: false, download_bytes: 270_950_000, required_bytes: 587_200_000, free_bytes: 42_000_000_000, blocked: null, estimated_fps: 1.3 },
-  benchmark: {
-    status: "done", run_id: "shot", camera_count: 3, progress: 1, error: null, skipped: [],
-    candidates: [tested("light", "light-3.3", 10.1, 72.5, 55.5, 19.1), tested("standard", "standard-3.3", 5.4, 194.4, 174.1, 17.4)],
-    recommendations: { speed: "light", balanced: "standard", accuracy: "standard" },
-  },
-};
 
 function engine(): EngineState {
   return {
@@ -110,7 +98,7 @@ function engine(): EngineState {
       monitor("m2", "Ender 3 V3", "c2", "p2", true),
       monitor("m3", "Bambu X1C", "c3", ""),
     ],
-    settings: { notifiers: {}, update_check: true, auto_update: false, skipped_version: "", whats_new_seen: VERSION, theme: "dark", themes: [], glass: { opacity: 0, tone: 0 }, model: "standard-3.3", detection_priority: "balanced", inference: STANDARD_CONFIG, inference_runtime: "auto", catalogue_url: "", fault_grace_s: 120, preheat: PREHEAT, feedback: "ask", recording_days: 7 },
+    settings: { notifiers: {}, update_check: true, auto_update: false, skipped_version: "", whats_new_seen: VERSION, theme: "dark", themes: [], glass: { opacity: 0, tone: 0 }, model: "standard-3.3", detection_priority: "accuracy", inference: TWO_CHECKS_AT_ONCE, inference_runtime: "auto", catalogue_url: "", fault_grace_s: 120, preheat: PREHEAT, feedback: "ask", recording_days: 7 },
     tokens: [], stats: { inference_device: "CPU", infer_ms: 18, capacity_fps: 1783 }, integrations: INTEGRATIONS, notifiers: [], detection: DETECTION,
     plugins: [], plugin_permissions: PERMISSIONS, plugin_events: {}, plugin_platforms: PLATFORMS,
     plugin_event_permissions: { state: "state:read", frame: "camera:frames", history: "history:read" },

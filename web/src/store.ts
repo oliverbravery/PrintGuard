@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { releasePages, unseenReleases, type Release } from "./guide";
-import { alertOutcome } from "./history";
+import { alertSummary } from "./history";
 import { section } from "./layout";
 import type { Finding } from "./lint";
 import { log } from "./log";
@@ -334,7 +334,7 @@ export const useStore = create<PgStore>((set, get) => {
         break;
       case "alert": {
         const name = get().engine?.monitors.find((m) => m.id === event.monitor_id)?.name ?? "monitor";
-        get().toast("alert", [`Defect on ${name}, ${(event.score * 100).toFixed(0)}%`, alertOutcome(event.action)].filter(Boolean).join(", "));
+        get().toast("alert", alertSummary(`Defect on ${name}, ${(event.score * 100).toFixed(0)}%`, event));
         break;
       }
       case "diagnosis":

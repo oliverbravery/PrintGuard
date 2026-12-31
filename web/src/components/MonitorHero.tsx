@@ -2,8 +2,8 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { useShallow } from "zustand/react/shallow";
 import { sourceLabel } from "../cameras";
-import { alertOutcome } from "../history";
-import { activeProfile, savedPrintRates, sensitivityLevel } from "../detection";
+import { alertSummary } from "../history";
+import { activeProfile, savedPrintRates, sensitivityLevel, sensitivityPatch } from "../detection";
 import { COPY } from "../detectionCopy";
 import { isDetector, MODEL_NAMES, needsStandardAlerts, STANDARD_ALERTS, type DetectorId } from "../models";
 import { useStore } from "../store";
@@ -67,7 +67,7 @@ function RiskBlock({ monitor }: { monitor: Monitor }) {
       </div>
       {monitor.alert && (
         <p className="mono mt-2 text-xs text-bad">
-          {[`defect at ${(monitor.alert.score * 100).toFixed(0)}%`, alertOutcome(monitor.alert.action)].filter(Boolean).join(", ")}
+          {alertSummary(`defect at ${(monitor.alert.score * 100).toFixed(0)}%`, monitor.alert)}
         </p>
       )}
     </Block>
@@ -161,7 +161,7 @@ function SensitivityBlock({ monitor, model }: { monitor: Monitor; model: Detecto
         rates={savedPrintRates(info, activeProfile(settings, model))}
         recommended={info.recommended}
         level={sensitivityLevel(monitor, model, info)}
-        onChange={(level) => updateMonitor(monitor.id, { sensitivity_by_model: { ...monitor.sensitivity_by_model, [model]: level } })}
+        onChange={(level) => updateMonitor(monitor.id, sensitivityPatch(monitor, model, level))}
       />
     </Block>
   );
