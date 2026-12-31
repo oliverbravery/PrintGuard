@@ -1,6 +1,6 @@
 import { Activity, ChevronLeft, Download } from "lucide-react";
 import { useId, useState } from "react";
-import { megabytes, PRIORITIES } from "../detection";
+import { fileSize, PRIORITIES } from "../detection";
 import { COPY } from "../detectionCopy";
 import { useStore } from "../store";
 import type { HeavyModel, Priority } from "../types";
@@ -13,7 +13,7 @@ export function HeavySpace({ heavy }: { heavy: HeavyModel }) {
   return heavy.blocked ? (
     <p className="text-sm text-bad">{heavy.blocked}</p>
   ) : (
-    <p className="text-sm text-text-2">{COPY.heavySpace(megabytes(heavy.required_bytes), megabytes(heavy.free_bytes))}</p>
+    <p className="text-sm text-text-2">{COPY.heavySpace(fileSize(heavy.required_bytes), fileSize(heavy.free_bytes))}</p>
   );
 }
 
@@ -76,7 +76,7 @@ export function BenchmarkSetup({ priority, onPriority, onBack }: { priority: Pri
                 onChange={(event) => setDownload(event.target.checked)}
               />
               <span className="flex-1 text-sm font-semibold">{COPY.includeHeavy}</span>
-              <span className="mono text-xs text-text-1">{megabytes(heavy.download_bytes)}</span>
+              <span className="mono text-xs text-text-1">{fileSize(heavy.download_bytes)}</span>
             </label>
             <p className="text-sm text-text-1">{heavyEstimate(heavy, cameras)}</p>
             <HeavySpace heavy={heavy} />

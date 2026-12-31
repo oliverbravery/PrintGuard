@@ -10,7 +10,7 @@ export const PRIORITIES: { value: Priority; label: string; icon: typeof Gauge }[
 ];
 
 export const percent = (value: number) => `${value.toFixed(1)}%`;
-export const megabytes = (bytes: number) => `${Math.round(bytes / 1e6).toLocaleString("en-GB")} MB`;
+export const fileSize = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`);
 export const duration = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`);
 export const relativeChange = (value: number, base: number) => percent((Math.abs(value - base) / base) * 100);
 
@@ -36,7 +36,7 @@ export function sameConfig(a: InferenceConfig, b?: InferenceConfig | null): bool
 }
 
 export function configLabel({ provider, threads, workers, profile }: InferenceConfig): string {
-  const device = provider.toUpperCase();
+  const device = provider === "coreml" ? "Core ML" : provider.toUpperCase();
   const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
   return [device, plural(threads, "thread"), workers > 1 && plural(workers, "worker"), profile === "fewer" && COPY.fewerChecks].filter(Boolean).join(" · ");
 }

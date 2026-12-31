@@ -23,9 +23,6 @@
   --color-on-bad: #090908;
   --color-rule: color-mix(in srgb, var(--color-text-0) 18%, var(--color-ink-0));
   --color-focus: #66b3ff;
-  --color-series-orange: #d95926;
-  --color-series-blue: #3987e5;
-  --color-series-aqua: #199e70;
   --font-display: "IBM Plex Mono", ui-monospace, monospace;
   --font-body: "Instrument Sans Variable", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
@@ -52,9 +49,6 @@
   --color-on-bad: #ffffff;
   --color-rule: var(--color-text-0);
   --color-focus: #005fcc;
-  --color-series-orange: #eb6834;
-  --color-series-blue: #2a78d6;
-  --color-series-aqua: #1baf7a;
 }
 
 html {

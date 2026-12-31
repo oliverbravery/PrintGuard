@@ -1,7 +1,7 @@
 import { Activity, Check, CircleCheck, Download, TriangleAlert } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  activeProfile, candidateFor, configLabel, duration, isBenchmarking, megabytes, percent, PRIORITIES, recommendedCandidate, relativeChange, sameConfig,
+  activeProfile, candidateFor, configLabel, duration, isBenchmarking, fileSize, percent, PRIORITIES, recommendedCandidate, relativeChange, sameConfig,
   savedPrintRates, sensitivityLevel, slowestRate, testedCandidates,
 } from "../detection";
 import { COPY } from "../detectionCopy";
@@ -156,7 +156,7 @@ function HeavyOffer({ engine, cameras }: { engine: EngineState; cameras: number 
           onClick={() => send({ cmd: "benchmark.start", camera_count: cameras, include_heavy: true })}
         >
           <Download size={16} aria-hidden />
-          {COPY.includeHeavy} · {megabytes(heavy.download_bytes)}
+          {COPY.includeHeavy} · {fileSize(heavy.download_bytes)}
         </button>
       </div>
     </section>
@@ -468,7 +468,7 @@ function Picker({
             {MODEL_NAMES[settings.model]} · {settings.inference ? configLabel(settings.inference) : stats.inference_device}
           </span>
         </div>
-        <div className="flex flex-1 flex-wrap justify-end gap-2">
+        <div className="flex grow flex-wrap justify-end gap-2 @xl:grow-0">
           {!inUse && !switching && selected !== settings.model && (
             <button type="button" className="btn grow @xl:grow-0" onClick={() => setPicked(settings.model)}>
               {COPY.keepCurrent}
