@@ -39,9 +39,11 @@ Open Detection in Settings and choose Benchmark while your printers are idle. Yo
 | Balanced | Aim for five checks a second per camera. A frame that needs a second look should take less than half a second on average |
 | Catch more failures | Allow one check a second per camera and up to two and a half seconds for a frame that needs a second look |
 
-For the last two I pick the model that caught the most failures within those limits. I use each model's recommended sensitivity and leave out settings that flagged 5% or more of good prints. If your camera or its detection rate is slower, I use that as the limit.
+For the last two I pick the model that caught the most failures within those limits. I use each model's recommended sensitivity and leave out settings that flagged 5% or more of good prints. If the camera or your detection cap limits the rate, I use the speed the camera can manage at that cap.
 
-PrintGuard times synthetic pictures on your hub. It includes rotation, crop, brightness, contrast and sharpness. The estimate allows 20% spare capacity and uses how often each model needed a second look on my saved prints. The slowest frame is the longest check during your test. A run of suspicious frames can slow detection down further.
+PrintGuard times synthetic pictures on your hub. It includes rotation, crop, brightness, contrast and sharpness. The estimate leaves 20% spare capacity and uses how often each model needed a second look on my saved prints.
+
+The slowest frame is the longest check during your test. If you limit a camera to one check a second and a frame takes two seconds, you miss a check. PrintGuard allows for that in the estimate. A run of suspicious frames can slow detection down further.
 
 If the hub ran hot, let it cool and repeat the test. Cancelling a test keeps your last completed results. If you change the cameras or their settings, PrintGuard may ask you to run it again.
 
@@ -118,6 +120,8 @@ The 3.3 models use ONNX Runtime. The previous models come in both formats.
 | [ONNX Runtime](https://onnxruntime.ai) | Cross-platform runtime with pluggable accelerators | Best available execution provider on the host |
 
 Light, Standard and Heavy start on the CPU. The [benchmark](#benchmarking-your-hub) tries different numbers of CPU threads and simultaneous checks. It also tests supported accelerators it finds on your hub. Choose a result to use those settings.
+
+If the saved settings stop working, PrintGuard warns you and tries the CPU. Heavy keeps Fewer checks if you were using it. If Heavy itself won't load, PrintGuard uses Standard. Run the benchmark again to use a GPU you've reconnected.
 
 For previous models, Automatic tests both runtimes when the model loads and keeps the faster one.
 

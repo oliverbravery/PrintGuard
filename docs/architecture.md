@@ -86,6 +86,7 @@ All routes enforce [host and origin checking](deployment.md#host-and-origin-chec
 | `secrets` | Deployment-level secrets outside `state.json` (like `MEDIAMTX_API` credentials) to scrub from logs and reports |
 | `files` | `FileStore` implementation |
 | `configure(settings, *, swapping)` | Loads the next runtime while monitoring continues. The engine checks whether it can still switch before handing over |
+| `default_inference(profile)` | Returns the CPU settings for the same detector profile if a saved setup won't load |
 | `pinned()` | Keeps the same runtime for every part of a picture sent to `/classify` |
 | `run_stage(index, rgb)` | Runs one stage of a 3.3 detector and returns its score and patch map |
 | `detection_info()` | Returns the Heavy download status and the last benchmark |
@@ -254,7 +255,8 @@ New cameras start with a 15 fps placeholder until attached, updating native FPS 
 
 1. The scheduler divides the number of workers by the smoothed time per frame, including camera adjustments. With a benchmarked setup it keeps 20% of that capacity spare.
 2. Capacity is water-filled across active cameras using max-min fairness, capped by each camera's native FPS and user `detect_fps`.
-3. Free workers always pick the most overdue camera and grab its latest frame at dispatch time. Frame sequence numbers ensure no frame is scored twice and backlogs never build up. When nothing is due, the dispatcher sleeps until the next camera's interval or any worker finishes.
+3. A free worker picks the most overdue camera and grabs its latest frame. Sequence numbers stop the same frame being checked twice. When nothing is due, the dispatcher waits for the next camera or a worker to finish.
+4. After a long check, a benchmarked setup can catch up by up to four intervals. The scheduler still respects the camera's frame rate and detection cap. It never queues old frames.
 
 The current model keeps checking frames while the new one loads. Before switching, the scheduler waits up to `RUNTIME_DRAIN_TIMEOUT_S` (10 s) for outstanding checks to finish. If they time out or a monitored print starts, the current model stays in use.
 
@@ -351,6 +353,8 @@ Each monitor applies its own sensitivity. An automatic pause or cancellation nee
 
 `benchmark.start` takes `camera_count` and `include_heavy`. The test runs while the hub is idle and uses synthetic pictures. Each camera's adjustments and detection rate are part of the test. Starting detection cancels the benchmark. `benchmark.cancel` takes the current `run_id`.
 
+Each worker times at least three full checks unless a round takes too long. The rate estimate accounts for checks that take longer than the gap between frames. It uses the share of second checks from the saved prints. A change to the timing calculation invalidates older results.
+
 The dashboard reads `detection` from the state event. A completed run includes estimates per camera and recommendations for `speed`, `balanced` and `accuracy`. Changing priority reuses the timings. `benchmark.apply` takes `run_id`, `candidate_id` and `priority`. The camera count only applies to that test.
 
 If the test stops, the last completed results keep their original `run_id`. The dashboard hides results marked `stale` and warns when the hub reports `slowed`. The hub checks the cameras again before it applies a result.
@@ -405,9 +409,10 @@ The context worker gets [layer data](printers.md#layer-previews-for-plugins) fro
 An alert starts `cooldown_s`. Pausing keeps the cooldown and ending the print clears it. Notifications with the same outcome are at least 30 seconds apart per monitor. All channels run in parallel with a 30 second timeout each.
 
 - Printer actions get up to three attempts a second apart. They share a deadline of `ACT_DEADLINE_S` plus the adapter's `slow_action_s`. Each attempt checks the original `print_run` and current monitor settings.
+- After waiting for confirmation or a verifier, the watchdog reads the printer before each attempt. A failed read uses up an attempt without sending a command. A different print ends the wait.
 - `Printer.commanding` serialises commands to one printer. When the printer accepts a pause or cancellation, the watchdog increments `Watch.called_off` for every monitor on that print. Other pending actions stop.
 - After a failed stop, the monitor can try again after `ACT_FAILED_COOLDOWN_S`. If the printer accepted the command but kept printing, the longer of that delay and the monitor cooldown applies.
-- Standby, switching cameras, disconnects and stalls clear the detection streak.
+- Standby, switching cameras, disconnects and stalls clear the detection streak. A camera outage ends an unfinished wait for a second frame.
 
 PrintGuard attempts the printer action and sends the alert before writing to disk. Storage failures emit `error` events.
 

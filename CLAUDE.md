@@ -134,7 +134,8 @@ essentials a change must respect:
 - **Tests.** `tests/test_engine.py` simulates the engine against `tests/fakes.py`
   (`FakePlatform`). `tests/test_engine_detectors.py` covers switching and confirmation,
   `test_detector.py` the detector outputs, `test_benchmark.py` the hardware tests and
-  recommendations, and `test_model_store.py` the Heavy installation. `tests/test_adapters.py`
+  recommendations, `test_scheduler.py` the live check rates and camera caps, and
+  `test_model_store.py` the Heavy installation. `tests/test_adapters.py`
   pins each adapter's exact request shapes.
   `tests/test_plugin_runtime.py` runs real JavaScript in the shipped QuickJS build to hold the
   hub's plugin sandbox to what it promises, and `web/tests/sandbox.spec.ts` does the same for

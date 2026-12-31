@@ -96,6 +96,8 @@ class Camera:
         achieved_fps: Smoothed rate of completed inferences.
         inferring: Whether an inference on this camera is in flight.
         in_use: Whether an enabled monitor is bound to this camera.
+        dispatched_at: When its last new frame was dispatched, which holds the
+            camera to its effective rate while it catches up.
         online: Whether the frame source is currently delivering frames.
         reason: Why the last attempt to open the source failed, or None while
             it has not or the camera is open. Not persisted.
@@ -119,6 +121,7 @@ class Camera:
     in_use: bool = False
     last_seq: float = -1.0
     next_due: float = 0.0
+    dispatched_at: float = float("-inf")
     last_done: float = 0.0
     last_result: dict[str, Any] | None = None
     frame_size: tuple[int, int] | None = None

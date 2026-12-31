@@ -13,7 +13,7 @@ RESERVE = 0.8
 
 FLAGGED_LIMIT_PCT = 5.0
 REQUIREMENTS = {"balanced": (5.0, 500.0), "accuracy": (1.0, 2500.0)}
-"""Checks a second every camera needs, unless its own cap is lower, and the milliseconds an average full check must stay under."""
+"""Checks a second every camera needs, unless its own cap is no higher, and the milliseconds an average full check must stay under."""
 
 FPS_DRIFT = 0.1
 """Share a camera's measured frame rate can move by without changing what the test means."""
@@ -62,6 +62,57 @@ def check_costs(first_ms: list[float], verify_ms: float, extra_pct: float) -> li
     return [first + verify_ms * extra_pct / 100 for first in first_ms]
 
 
+def attainable(first_ms: float, verify_ms: float, extra_pct: float, cap: float, wait_ms: float) -> float:
+    """Works out the most checks a second a camera gets when slow checks and busy workers stretch the gap its cap leaves.
+
+    Going faster afterwards would break the cap, so that time is never made up.
+
+    Args:
+        first_ms: Mean time to prepare and screen a frame from the camera.
+        verify_ms: Mean time the second model adds.
+        extra_pct: Percentage of frames that need the second model.
+        cap: Most checks a second the camera can use.
+        wait_ms: Mean time a check that's due waits for a worker.
+
+    Returns:
+        Checks a second, which is the cap itself when nothing holds it up.
+    """
+    spacing = 1000 / max(0.1, cap)
+    extra = extra_pct / 100
+    overrun = (1 - extra) * max(0.0, first_ms - spacing) + extra * max(0.0, first_ms + verify_ms - spacing)
+    return cap / (1 + (overrun + wait_ms) / spacing)
+
+
+def waits(rates: list[float], first_ms: list[float], verify_ms: float, extra_pct: float, workers: int) -> list[float]:
+    """Estimates how long a check that's due waits while the other cameras hold every worker.
+
+    That's how often they do, times what is left of the check that ends first.
+
+    Args:
+        rates: Checks a second for each camera.
+        first_ms: Mean time to prepare and screen a frame from each camera.
+        verify_ms: Mean time the second model adds.
+        extra_pct: Percentage of frames that need the second model.
+        workers: Checks that run at once.
+
+    Returns:
+        Milliseconds for each camera, none when there are enough workers for every camera.
+    """
+    if len(rates) <= workers:
+        return [0.0] * len(rates)
+    extra = extra_pct / 100
+    loads = [rate * cost / 1000 for rate, cost in zip(rates, check_costs(first_ms, verify_ms, extra_pct), strict=True)]
+    left_ms = [
+        rate * ((1 - extra) * first**2 + extra * (first + verify_ms) ** 2) / 2000
+        for rate, first in zip(rates, first_ms, strict=True)
+    ]
+    waiting = []
+    for load, left in zip(loads, left_ms, strict=True):
+        others = sum(loads) - load
+        waiting.append((others / workers) ** (workers - 1) * (sum(left_ms) - left) / workers**2)
+    return waiting
+
+
 def allocate(costs_ms: list[float], caps: list[float], workers: int) -> list[float]:
     """Shares the workers between cameras as the scheduler does, evenly up to each camera's cap.
 
@@ -104,12 +155,24 @@ def candidate(
         The candidate as the dashboard receives it.
     """
     extra_pct = MODELS[model]["profiles"][profile]["extra_pct"]
+    first_ms, verify_ms = timing["first_ms"], timing["verify_ms"]
+    costs, workers = check_costs(first_ms, verify_ms, extra_pct), config["workers"]
+
+    def limits_with(waiting: list[float]) -> list[float]:
+        return [
+            attainable(first, verify_ms, extra_pct, camera["effective_fps"], wait)
+            for first, camera, wait in zip(first_ms, cameras, waiting, strict=True)
+        ]
+
+    unhindered = allocate(costs, limits_with([0.0] * len(cameras)), workers)
+    limits = limits_with(waits(unhindered, first_ms, verify_ms, extra_pct, workers))
     return {
         "id": f"{model}:{profile}:{config['provider']}:{config['threads']}x{config['workers']}",
         "model": model,
         "profile": profile,
         "config": {**config, "profile": profile},
-        "rates": allocate(check_costs(timing["first_ms"], timing["verify_ms"], extra_pct), [camera["effective_fps"] for camera in cameras], config["workers"]),
+        "rates": allocate(costs, limits, workers),
+        "limits": limits,
         "longest_ms": timing["longest_ms"],
         "full_ms": timing["full_ms"],
         "extra_pct": extra_pct,
@@ -117,14 +180,17 @@ def candidate(
 
 
 def _slowest_first(item: dict[str, Any]) -> list[float]:
-    """Ranks a candidate by its slowest camera, then the next, so a camera at its cap doesn't hide how quick the others are."""
-    return [-rate for rate in sorted(item["rates"])]
+    """Ranks a candidate by its slowest camera, then the next, so a camera at its cap doesn't hide how quick the others are.
+
+    Rates count to a tenth, as the dashboard shows them.
+    """
+    return [-round(rate, 1) for rate in sorted(item["rates"])]
 
 
 def worthwhile(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Drops each configuration that another one of the same model and profile matches or beats on every camera's rate and on full check time."""
     kept: list[dict[str, Any]] = []
-    for item in sorted(candidates, key=lambda item: (_slowest_first(item), item["full_ms"], item["id"])):
+    for item in sorted(candidates, key=lambda item: (_slowest_first(item), item["full_ms"], [-rate for rate in item["rates"]], item["id"])):
         if not any(
             (other["model"], other["profile"]) == (item["model"], item["profile"])
             and other["full_ms"] <= item["full_ms"]
@@ -140,7 +206,8 @@ def recommend(candidates: list[dict[str, Any]], cameras: list[dict[str, Any]]) -
 
     Faster checks takes the highest rate on the slowest camera, then on the next
     slowest. The other two take the model that caught the most failures out of
-    those quick enough on every camera. A model that flagged 5% of good prints
+    those quick enough on every camera. One capped at or below the rate needed
+    only has to reach what its cap allows. A model that flagged 5% of good prints
     or more is never picked.
 
     Args:
@@ -158,7 +225,8 @@ def recommend(candidates: list[dict[str, Any]], cameras: list[dict[str, Any]]) -
     def qualifies(item: dict[str, Any], priority: str) -> bool:
         checks, full_ms = REQUIREMENTS[priority]
         return item["full_ms"] < full_ms and all(
-            rate >= min(checks, camera["effective_fps"]) for rate, camera in zip(item["rates"], cameras, strict=True)
+            rate >= (limit if camera["effective_fps"] <= checks else checks)
+            for rate, limit, camera in zip(item["rates"], item["limits"], cameras, strict=True)
         )
 
     def fastest(item: dict[str, Any]) -> tuple[Any, ...]:

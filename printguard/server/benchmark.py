@@ -32,7 +32,16 @@ from .model_store import HEAVY, ModelStore, _board
 Progress = Callable[[dict[str, Any]], None]
 
 BUNDLED = tuple(model for model in MODELS if model != HEAVY)
+TIMING_REVISION = 2
+"""Raise when timings or the rates worked out from them change meaning, so older results are dropped."""
+
 MEASURE_S = 0.75
+FULL_CHECKS = 3
+"""Full checks each worker makes, since one alone can land either side of a recommendation's limit."""
+
+MEASURE_LIMIT_S = 8.0
+"""When a slow device can stop after one full check and its quiet ones."""
+
 QUIET_CHECKS = 4
 """Checks each worker makes on the first model alone for every full one, close to the share seen on saved prints."""
 
@@ -131,7 +140,7 @@ def _hardware() -> list[str]:
 def _identity() -> str:
     """Fingerprints the models, runtimes and hardware a result belongs to."""
     runtimes = sorted({f"{name} {item.version}" for item in metadata.distributions() if (name := item.metadata["Name"] or "").startswith("onnxruntime")})
-    return hashlib.sha256(json.dumps([MODELS, runtimes, _hardware()], sort_keys=True).encode()).hexdigest()
+    return hashlib.sha256(json.dumps([TIMING_REVISION, MODELS, runtimes, _hardware()], sort_keys=True).encode()).hexdigest()
 
 
 def _view(camera: dict[str, Any]) -> dict[str, Any]:
@@ -209,7 +218,8 @@ class Probe:
 
         The workers start on a full check together, which is the most they ever
         compete, then mix in quiet ones. Each keeps going until all of them
-        have enough, so no check is timed on a machine that's gone quiet.
+        have enough, so no check is timed on a machine that's gone quiet. Three
+        full checks each are enough, or one on a device too slow for that.
 
         Args:
             workers: Checks to run at once.
@@ -235,9 +245,11 @@ class Probe:
             samples: list[tuple[int, float, float | None]] = []
             try:
                 start.wait()
-                deadline = time.perf_counter() + MEASURE_S
+                started = time.perf_counter()
                 for count in itertools.count():
-                    if count > quiet and time.perf_counter() >= deadline:
+                    elapsed = time.perf_counter() - started
+                    enough = count > (FULL_CHECKS - 1) * (quiet + 1) and elapsed >= MEASURE_S
+                    if enough or (count > quiet and elapsed >= MEASURE_LIMIT_S):
                         busy.discard(worker)
                     if not busy:
                         return samples

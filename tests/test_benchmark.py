@@ -117,7 +117,8 @@ def test_rates_take_the_reserve_once_and_stop_at_each_cap():
 def test_the_second_model_costs_its_share_of_saved_prints():
     extra = MODELS[LIGHT]["profiles"]["normal"]["extra_pct"]
     item = fake_candidate(LIGHT, 20.0, 180.0, [CAMERA])
-    assert item["rates"] == pytest.approx([min(15.0, 800 / (20 + 1.8 * extra))])
+    overrun = (200 - 1000 / 15) * extra / 100
+    assert item["rates"] == item["limits"] == pytest.approx([1000 / (1000 / 15 + overrun)])
     assert item["full_ms"] == 200.0
     assert item["config"] == {**CPU, "profile": "normal"}
 
@@ -143,6 +144,32 @@ def test_a_slow_camera_only_needs_its_own_cap():
     assert rules.recommend([item], [capped])["balanced"] == item["id"]
     slower = fake_candidate(STANDARD, 100.0, 300.0, [capped, CAMERA])
     assert rules.recommend([slower], [capped, CAMERA])["balanced"] is None
+
+
+def test_a_capped_camera_is_not_promised_the_time_a_slow_check_costs():
+    def rate(model: str, cap: float) -> float:
+        return fake_candidate(model, *PI[model], [{**CAMERA, "effective_fps": cap}])["rates"][0]
+
+    assert rate(LIGHT, 5.0) == 5.0 and rate(HEAVY, 0.4) == 0.4
+    assert 0.7 < rate(HEAVY, 1.0) < 0.8
+    assert 25.0 < fake_candidate(LIGHT, 19.0, 34.0, [{**CAMERA, "effective_fps": 30.0}])["rates"][0] < 28.0
+
+
+def test_a_capped_camera_is_not_promised_the_time_it_waits_for_a_worker():
+    cameras = [{**CAMERA, "effective_fps": 5.0}, {**CAMERA, "effective_fps": 30.0}]
+    shared = fake_candidate(STANDARD, 40.0, 145.0, cameras)
+    assert 4.3 < shared["rates"][0] < 4.6
+    assert fake_candidate(STANDARD, 40.0, 145.0, cameras, workers=2)["rates"][0] == 5.0
+
+
+def test_a_cap_at_the_rate_needed_does_not_rule_a_model_out():
+    def balanced(cap: float) -> str | None:
+        cameras = [{**CAMERA, "effective_fps": cap}]
+        item = fake_candidate(STANDARD, 60.0, 300.0, cameras)
+        assert item["rates"][0] < 5.0
+        return rules.recommend([item], cameras)["balanced"]
+
+    assert balanced(5.0) and not balanced(5.2)
 
 
 def test_a_model_that_flags_too_many_good_prints_is_never_picked(monkeypatch):
@@ -178,9 +205,9 @@ def test_the_workload_fills_missing_cameras_and_a_change_makes_it_stale():
 def test_a_capped_camera_does_not_hide_how_quick_the_others_are():
     cameras = [{**CAMERA, "effective_fps": 1.0}, CAMERA]
     timed = {"model": STANDARD, "profile": "normal"}
-    quick = {**timed, "id": "quick", "rates": [1.0, 3.72], "full_ms": 310.0}
-    steady = {**timed, "id": "steady", "rates": [1.0, 5.05], "full_ms": 340.0}
-    beaten = {**timed, "id": "beaten", "rates": [1.0, 5.0], "full_ms": 340.0}
+    quick = {**timed, "id": "quick", "rates": [1.0, 3.72], "limits": [1.0, 15.0], "full_ms": 310.0}
+    steady = {**timed, "id": "steady", "rates": [0.98, 5.05], "limits": [0.98, 15.0], "full_ms": 340.0}
+    beaten = {**timed, "id": "beaten", "rates": [0.98, 5.0], "limits": [0.98, 15.0], "full_ms": 340.0}
     kept = rules.worthwhile([quick, beaten, steady])
     assert [item["id"] for item in kept] == ["steady", "quick"]
     assert rules.recommend(kept, cameras)["balanced"] == "steady"
@@ -191,7 +218,7 @@ def test_faster_checks_compares_every_camera_from_the_slowest_up():
 
     def pick(light: list[float], standard: list[float]) -> str | None:
         items = [
-            {"id": model, "model": model, "profile": "normal", "rates": rates, "full_ms": 100.0}
+            {"id": model, "model": model, "profile": "normal", "rates": rates, "limits": [1.0, 15.0], "full_ms": 100.0}
             for model, rates in ((LIGHT, light), (STANDARD, standard))
         ]
         return rules.recommend(items, cameras)["speed"]
@@ -405,6 +432,9 @@ async def test_a_saved_result_is_dropped_when_it_no_longer_applies(tmp_path, pro
     await Benchmark(tmp_path, tmp_path, FakeStore(installed=True)).run(1, False, [CAMERA], lambda _: None)
     assert Benchmark(tmp_path, tmp_path, FakeStore(installed=True)).snapshot()["status"] == "done"
     assert Benchmark(tmp_path, tmp_path, FakeStore()).snapshot()["status"] == "idle"
+    with monkeypatch.context() as patched:
+        patched.setattr(benchmark, "TIMING_REVISION", benchmark.TIMING_REVISION + 1)
+        assert Benchmark(tmp_path, tmp_path, FakeStore(installed=True)).snapshot()["status"] == "idle"
     monkeypatch.setattr(benchmark, "_hardware", lambda: ["another computer"])
     assert Benchmark(tmp_path, tmp_path, FakeStore(installed=True)).snapshot()["status"] == "idle"
     (tmp_path / "benchmarks.json").write_text("[]")
@@ -448,7 +478,16 @@ def test_measuring_covers_every_view_at_once_and_times_full_checks(tmp_path, mon
     assert timing["longest_ms"] >= timing["full_ms"] >= 22
     assert session.most_together == 2
     assert (0, (320, 100, 3)) in session.runs
-    assert sum(index for index, _ in session.runs) == 3
+    assert sum(index for index, _ in session.runs) == 1 + 2 * benchmark.FULL_CHECKS
+
+
+def test_a_very_slow_device_stops_after_one_full_check(tmp_path, monkeypatch):
+    monkeypatch.setattr(benchmark, "DetectorSession", FakeSession)
+    monkeypatch.setattr(benchmark, "MEASURE_LIMIT_S", 0.0)
+    probe = Probe(tmp_path, tmp_path)
+    probe.open(LIGHT, CPU)
+    probe.measure(1, [benchmark._view(CAMERA)])
+    assert [index for index, _ in probe._session.runs] == [0, 1, 0, 1] + [0] * benchmark.QUIET_CHECKS
 
 
 def test_a_failing_worker_does_not_leave_the_others_running(tmp_path, monkeypatch):

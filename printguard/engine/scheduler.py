@@ -9,7 +9,9 @@ Frames are grabbed at dispatch time and identified by sequence, so a frame is
 never inferred twice and results always describe the present. A camera cropped
 wider than a square is scored square by square, which the latency estimate
 takes in like any other cost. A configuration a benchmark picked keeps the
-share of the hardware its rates were worked out without.
+share of the hardware its rates were worked out without, and a camera a slow
+check held up there makes up a few intervals on fresh frames, still within its
+effective rate.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ logger = logging.getLogger(__name__)
 LATENCY_SMOOTHING = 0.25
 IDLE_POLL_S = 0.25
 STALE_RETRY_S = 0.1
+CATCH_UP_INTERVALS = 4
 ERROR_THROTTLE_S = 30.0
 
 Watching = Callable[[Camera], dict[str, Watch]]
@@ -64,6 +67,11 @@ async def infer_squares(model: Scorer, frames: list[np.ndarray], *, screen: bool
 def _interval(camera: Camera) -> float:
     """Seconds between a camera's inferences at the rate it is allocated."""
     return 1.0 / max(0.1, camera.target_fps or camera.effective_fps)
+
+
+def _ready_at(camera: Camera) -> float:
+    """When a camera can next be dispatched, however far behind it is."""
+    return max(camera.next_due, camera.dispatched_at + 1.0 / max(0.1, camera.effective_fps))
 
 
 class Scheduler:
@@ -168,7 +176,8 @@ class Scheduler:
         Sleeping on the idle cameras alone would hold a fast camera that is
         mid-inference to the pace of a slow one beside it. A camera whose rate
         was raised is due within its new interval, not the one it was
-        dispatched at.
+        dispatched at. In a benchmarked setup the next interval counts from
+        when a camera was due, so it catches up with the reserve.
 
         Returns:
             Seconds until another pass is worth making, which is always none.
@@ -180,13 +189,15 @@ class Scheduler:
             idle = [c for c in self._registry.schedulable() if not c.inferring]
             for camera in idle:
                 camera.next_due = min(camera.next_due, now + _interval(camera))
-            due = [c for c in idle if now >= c.next_due]
+            due = [c for c in idle if now >= _ready_at(c)]
             if due:
-                camera = min(due, key=lambda c: c.next_due)
+                camera = min(due, key=_ready_at)
                 await self._slots.acquire()
                 camera.inferring = True
-                camera.next_due = time.monotonic() + _interval(camera)
-                task = asyncio.create_task(self._job(camera))
+                now = time.monotonic()
+                backlog = CATCH_UP_INTERVALS if self.capacity_share < 1.0 else 0
+                camera.next_due = max(camera.next_due, now - backlog * _interval(camera)) + _interval(camera)
+                task = asyncio.create_task(self._job(camera, now))
                 self._jobs.add(task)
                 task.add_done_callback(self._jobs.discard)
                 self._camera_jobs[camera.id] = task
@@ -198,7 +209,7 @@ class Scheduler:
                 task.add_done_callback(forget)
                 task.add_done_callback(functools.partial(self._release, camera))
                 return 0.0
-            wait = min((c.next_due - now for c in idle), default=IDLE_POLL_S)
+            wait = min((_ready_at(c) - now for c in idle), default=IDLE_POLL_S)
         try:
             async with asyncio.timeout(min(wait, IDLE_POLL_S)):
                 await self._job_finished.wait()
@@ -206,7 +217,7 @@ class Scheduler:
             pass
         return 0.0
 
-    async def _job(self, camera: Camera) -> None:
+    async def _job(self, camera: Camera, dispatched_at: float) -> None:
         try:
             watching = self._watching(camera)
             frame = await camera.grab()
@@ -214,6 +225,7 @@ class Scheduler:
                 camera.next_due = time.monotonic() + STALE_RETRY_S
                 return
             camera.last_seq = frame.seq
+            camera.dispatched_at = dispatched_at
             started = time.monotonic()
             view = camera.view()
             rgb = await asyncio.to_thread(vision.transform, frame.rgb, **view)
