@@ -247,6 +247,9 @@ class FakePlatform:
             self.model = settings["model"]
             self.inference_runtime = "onnx" if settings["inference_runtime"] == "auto" else settings["inference_runtime"]
 
+    def default_inference(self, profile: str) -> dict[str, Any]:
+        return {"provider": "cpu", "threads": 4, "workers": 1, "profile": profile}
+
     def pinned(self) -> AbstractContextManager[FakePlatform]:
         return nullcontext(self)
 

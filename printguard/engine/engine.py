@@ -436,11 +436,13 @@ class Engine:
 
         A benchmarked setup can name a graphics card that has gone, and Heavy's
         download can be missing. The settings follow each fallback, so they
-        always name what is running.
+        always name what is running. A profile other than the normal one is
+        kept, since the alert thresholds go with it.
         """
         fallbacks = []
         if self.settings["inference"]:
-            fallbacks.append(({"inference": None}, "The saved detection setup could not run, so detection is using the processor"))
+            inference = None if self._profile == "normal" else self.platform.default_inference(self._profile)
+            fallbacks.append(({"inference": inference}, "The saved detection settings didn't work. I'm using the default CPU settings for this model"))
         if self.settings["model"] == detector.HEAVY:
             fallbacks.append(({"model": FRESH_MODEL, "inference": None}, "Heavy could not be loaded, so detection is using Standard"))
         warning = None

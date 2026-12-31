@@ -847,6 +847,10 @@ class ServerPlatform:
             f", {inference.capacity_fps:.0f} fps" if inference.capacity_fps else "",
         )
 
+    def default_inference(self, profile: str) -> dict[str, Any]:
+        """Gives the CPU configuration this computer runs a detector on by default, with the profile asked for."""
+        return {**default_config(), "profile": profile}
+
     def _load(self, settings: dict[str, Any]) -> Inference | DetectorInference:
         """Loads the model the settings name, on exactly the configuration they give if there is one."""
         model = settings["model"]

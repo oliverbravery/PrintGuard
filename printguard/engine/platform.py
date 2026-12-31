@@ -300,6 +300,17 @@ class Platform(Scorer, Protocol):
         """
         ...
 
+    def default_inference(self, profile: str) -> dict[str, Any]:
+        """Gives the configuration a detector runs on until a benchmarked one is applied.
+
+        Args:
+            profile: The detector profile it is to run with.
+
+        Returns:
+            A whole ``inference`` setting, which ``configure`` takes.
+        """
+        ...
+
     def pinned(self) -> AbstractContextManager[Scorer]:
         """Holds the loaded model for a request of several frames, whatever is swapped in meanwhile."""
         ...

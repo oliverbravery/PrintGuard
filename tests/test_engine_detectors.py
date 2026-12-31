@@ -527,9 +527,9 @@ async def test_the_inference_setup_only_comes_from_a_benchmark_and_a_model_picke
         assert engine.scheduler.capacity_share == 1.0 and engine.settings["detection_priority"] == "speed"
 
 
-@pytest.mark.parametrize(("model", "runs", "warning"), [("light-3.3", "light-3.3", "using the processor"), ("heavy-3.3", "standard-3.3", "using Standard")])
+@pytest.mark.parametrize(("model", "runs", "warning"), [("light-3.3", "light-3.3", "using the default CPU settings"), ("heavy-3.3", "standard-3.3", "using Standard")])
 async def test_the_settings_name_what_a_hub_fell_back_to(model: str, runs: str, warning: str) -> None:
-    """A graphics card can go, and Heavy's download with it, so neither its rates nor its profile still apply."""
+    """A graphics card can go, and Heavy's download with it, so its rates no longer apply."""
     platform = on_model(model)
     platform.state["settings"]["inference"] = {**CPU, "provider": "gone"}
     configure = platform.configure
@@ -546,6 +546,27 @@ async def test_the_settings_name_what_a_hub_fell_back_to(model: str, runs: str, 
         assert engine.scheduler.capacity_share == 1.0
         [told] = engine.startup_warnings
         assert warning in told and "it is not there" in told
+
+
+async def test_heavy_keeps_its_profile_and_threshold_when_its_saved_provider_is_gone() -> None:
+    fewer = {**CPU, "profile": "fewer"}
+    platform = on_model("heavy-3.3", monitors=[{"id": "m", "sensitivity_by_model": {"heavy-3.3": 2}}])
+    platform.state["settings"]["inference"] = {**fewer, "provider": "gone"}
+    configure = platform.configure
+
+    async def missing(settings: dict, **asked: Any) -> None:
+        if (settings["inference"] or {}).get("provider") == "gone":
+            raise ValueError("it is not there")
+        await configure(settings, **asked)
+
+    platform.configure = missing
+    for warnings in (1, 0):
+        async with running_engine(platform, []) as (engine, _):
+            assert engine.settings["model"] == platform.model == "heavy-3.3"
+            assert engine.settings["inference"] == platform.inference == platform.default_inference("fewer")
+            assert engine.state_event()["monitors"][0]["effective_threshold"] == detector.threshold("heavy-3.3", "fewer", 2)
+            assert len(engine.startup_warnings) == warnings
+            engine.save()
 
 
 @pytest.mark.parametrize("stored", [{"provider": "cpu"}, {**CPU, "threads": 0}, {**CPU, "workers": True}, {**CPU, "profile": "fewer"}, "cpu"])
