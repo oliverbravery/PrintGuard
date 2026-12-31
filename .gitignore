@@ -15,3 +15,7 @@ plugins/*.zip
 .claude/settings.local.json
 auto.key
 auto.crt
+/models/light-3.3/fast-deep.onnx
+/models/light-3.3/mini.onnx
+/models/standard-3.3/first-middle.onnx
+/models/standard-3.3/check.onnx
