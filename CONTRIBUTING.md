@@ -14,13 +14,26 @@ You can run PrintGuard locally without a printer. The [engine tests](tests/test_
 
 ## Development setup
 
-For the local 3.3 build I keep the new weights outside Git. Before starting the hub or building an installer or image, run `uv run --locked scripts/stage_models.py` with each folder that holds some of them. It checks and copies `fast-deep.onnx`, then a `-features.onnx` encoder and a `-standalone.onnx` classifier for each of `mini`, `first-middle` and `check`.
+I haven't published the 3.3 weights. If you have the exports, stage them before starting the hub or building an image or installer.
 
-Run `uv run --locked scripts/stage_models.py` without a folder to check the files already in place and their licences. The Docker and desktop builds run the same check, then package a copy of `models/` holding the pinned weights, the earlier models and the licences. Anything else you keep in `models/` stays out of the image and the installer.
+```bash
+uv run --locked scripts/stage_models.py /path/to/exports
+```
 
-Commit the terms for each new file in [models/LICENSE.md](models/LICENSE.md) and include the upstream licences before adding weights or publishing downloads. Staging and packaging stop if a new file isn't named or a licence is missing or empty. I keep the 3.3 exports and the Heavy download out of Git.
+Pass all the export folders in one go. The script checks and copies `fast-deep.onnx` and the `-features.onnx` and `-standalone.onnx` pairs for `mini`, `first-middle` and `check`. Omit the folders to check the files already in `models/`.
 
-To test Heavy locally, run `uv run --locked scripts/package_models.py /path/to/exports /path/to/feed` with `d2dense8.onnx` in the same exports folder. This writes a compressed file with the licences beside it and updates the pinned details in `models/catalogue.json`. Set `PRINTGUARD_MODEL_FEED` to the feed directory when starting the hub. Nothing is published by either command.
+Docker and desktop builds run the same checks and include only the pinned weights, Light and Standard 3.2, the catalogue and licences.
+
+Commit [the terms for each file](models/LICENSE.md) and the upstream licences before adding weights or publishing downloads. Both scripts stop if a pinned file isn't listed or a licence is missing or empty. Keep the 3.3 exports and downloads out of Git.
+
+To test Heavy locally, put `d2dense8.onnx` in the exports folder and run
+
+```bash
+uv run --locked scripts/package_models.py /path/to/exports /path/to/feed
+export PRINTGUARD_MODEL_FEED=/path/to/feed
+```
+
+This puts the compressed model and licences in the feed folder and updates `models/catalogue.json`. Start the hub in the same shell to use that folder for the download.
 
 ```bash
 uv sync                              # Python engine + hub server

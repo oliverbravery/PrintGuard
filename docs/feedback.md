@@ -22,7 +22,7 @@ After a print you can flag failures, correct false alarms and send me examples t
 |---|---|
 | Optional build plate photo | One, kept separately from the failure labels |
 | Frames that triggered a defect alert | Up to the last 40 |
-| The flagged frames that built up to an alert, including a hit before a one-frame gap with Standard 3.2 | All of them for the first alert of each streak, up to 60, dropping the oldest alert's first |
+| Flagged frames leading up to an alert, including a hit before a one-frame gap on Standard 3.2 | All of them for the first alert in each streak, up to 60 frames. The oldest alert's frames go first |
 | Spikes, the highest-scoring frames at or over the alert threshold that didn't trigger an alert (at least a minute apart) | Up to 5 |
 | Near misses, the highest-scoring frames that stayed below the alert threshold (at least a minute apart) | Up to 5 |
 | Regular frames spread evenly across the print | Up to 19, starting at one per minute |
@@ -112,8 +112,8 @@ For a regular review, you can check what's included before you click Send.
 | Your selection | Pictures and labels, including any frames you add from the recording |
 | Earlier pictures | Up to two unlabelled pictures per frame, about 15 and 60 seconds earlier, with their time offsets. They're 320 pixels on the shorter side. Frames leading up to an alert don't get extra pictures |
 | Score history | Sent once with the first frame, together with the model, alert settings and IDs of the alerts you share. Longer prints use wider intervals to fit 32 KB |
-| Each frame | Time, score, frame type, model (including which Heavy setting you used), runtime, consecutive count, whether the picture was split into squares, printer status and progress |
-| Monitor settings | The threshold in use when the frame was scored, consecutive count, cooldown, printer action and whether Standard 3.2 used Two out of three |
+| Each frame | Time, score, frame type, model (including Heavy's Fewer checks setting), runtime, consecutive count, whether the picture was split into squares, printer status and progress |
+| Monitor settings | Threshold when scored, consecutive count, cooldown, printer action and whether Standard 3.2 used Two out of three |
 | Alerts | What PrintGuard did, whether you resumed a paused print and the alert ID linking the frames that led up to it |
 | Print details | [How the print ended](printers.md#how-a-print-ended) if known, printer integration, optional printer model and PrintGuard version |
 | Identifiers | A random ID for each print and frame, plus a random hub ID created the first time you send |
@@ -126,18 +126,16 @@ PrintGuard leaves out unknown values, monitor names, camera URLs and credentials
 
 The [Cloudflare Worker](../feedback-worker) stores uploads in a private R2 bucket in the EU. I download the pictures, re-encode them to remove metadata and delete them from the bucket. I discard images over 4096 × 4096 pixels and keep the labels and upload times. Anything I haven't downloaded after 30 days expires.
 
-I use these pictures to train PrintGuard's detection models. Light, Standard and Heavy 3.3 use a DINOv3 encoder under [Meta's licence](../models/DINOv3-LICENSE.md). It turns a picture into features that my classifier checks for signs of a failed print. I plan to offer my classifiers under [AGPL-3.0-only or a commercial licence](../models/LICENSE.md#the-33-models).
-
-The review screen has described this differently over time.
+I use the pictures to train PrintGuard's detection models. I trained the [3.3 models](../models/LICENSE.md#the-33-models) on pictures sent from 2.6.0 to 3.2.0.
 
 | Version | What the review screen said |
 |---|---|
 | 2.6.0 to 3.0.1 | Pictures are only used to train PrintGuard's detection models |
-| 3.1.0 and 3.1.1 | The same, and the models stay free and open source under AGPL-3.0, with paid commercial licences for closed source use |
+| 3.1.0 and 3.1.1 | The same, and the models stay free and open source under AGPL-3.0, with paid commercial licences for closed-source use |
 | 3.2.0 | The models are open source under AGPL-3.0 and commercial licences help pay for hosting and development |
-| 3.3.0 (local build) | Meta's licence covers the DINOv3 encoder. I plan to offer my classifiers under AGPL-3.0 and a separate commercial licence |
+| 3.3.0 (local build) | [Meta's licence](../models/DINOv3-LICENSE.md) covers the DINOv3 encoder. I plan to offer my classifiers under AGPL-3.0-only or a separate commercial licence |
 
-I used pictures sent from 2.6.0 to 3.2.0 to train the 3.3 models. Before I publish the weights I need to check whether using an encoder under Meta's licence fits what I told people who sent pictures from 3.1.0 to 3.2.0.
+I haven't published the 3.3 weights. I still need to check whether using Meta's encoder fits what I told people who sent pictures from 3.1.0 to 3.2.0.
 
 The Worker sees your public IP address when it receives an upload. It uses a keyed hash of the address to limit requests from the same network, then discards the address. The Worker keeps no logs or traces.
 

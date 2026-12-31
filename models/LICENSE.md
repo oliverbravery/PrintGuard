@@ -4,16 +4,16 @@ Copyright (C) 2026 Oliver Bravery
 
 ## Scope
 
-This file says which terms each PrintGuard detection model file is under.
+I haven't published the 3.3 weights. [These questions](#what-isnt-settled) are still open.
 
 | Files | What they are | Terms |
 |---|---|---|
-| `legacy/` | The Legacy model | The repository's root `GPL-2.0-only` licence ([../LICENSE.md](../LICENSE.md)) |
+| `legacy/` in earlier releases | The Legacy detector, removed in 3.3 | The repository's root `GPL-2.0-only` licence ([../LICENSE.md](../LICENSE.md)) |
 | `standard/` and `light/` | The earlier Standard and Light weights, including their `.onnx` and `.tflite` exports and `metadata.json` files | The [dual licence](#dual-licence) below, with its attribution requirement and its permission for self-hosted PrintGuard |
 | `light-3.3/mini-standalone.onnx`, `standard-3.3/first-middle-standalone.onnx` and `standard-3.3/check-standalone.onnx` | PrintGuard's classifiers for the 3.3 models | The dual licence below with the same requirement and permission, within [the limits for 3.3](#the-33-models) |
 | `light-3.3/mini-features.onnx`, `standard-3.3/first-middle-features.onnx` and `standard-3.3/check-features.onnx` | DINOv3 image encoders | Meta's DINOv3 License only ([DINOv3-LICENSE.md](DINOv3-LICENSE.md)) |
 | `light-3.3/fast-deep.onnx` | FasterNet-T0 with PrintGuard's changes | `Apache-2.0` ([Apache-2.0.txt](Apache-2.0.txt)) for the upstream weights. The dual licence for PrintGuard's changes, within the limits for 3.3 |
-| `heavy-3.3/d2dense8.onnx`, which PrintGuard downloads for Heavy | DINOv2 ViT-L/14 with PrintGuard's changes | The same as `light-3.3/fast-deep.onnx` |
+| `heavy-3.3/d2dense8.onnx` (separate download) | DINOv2 ViT-L/14 with PrintGuard's changes | The same as `light-3.3/fast-deep.onnx` |
 
 The files under the dual licence are **not** licensed under the repository's root `GPL-2.0-only` licence.
 
@@ -54,7 +54,7 @@ To request a commercial licence, contact Oliver Bravery at `dev@oliverbravery.uk
 
 ## The 3.3 models
 
-Light, Standard and Heavy 3.3 are **built with DINOv3**. Each stage that uses DINOv3 is two files. A `-features.onnx` file is Meta's encoder, which turns a picture into feature maps. The `-standalone.onnx` file beside it is PrintGuard's classifier, which scores those maps and holds none of the encoder's weights.
+**Built with DINOv3.** For each stage of Light, Standard or Heavy 3.3 that uses DINOv3, I keep the encoder and classifier in separate files. Meta's encoder (`-features.onnx`) turns a picture into feature maps. PrintGuard's classifier (`-standalone.onnx`) scores those maps and contains none of the encoder's weights.
 
 ### What the dual licence covers
 
@@ -92,15 +92,15 @@ Both came through [timm](https://github.com/huggingface/pytorch-image-models), C
 
 ### What isn't settled
 
-I haven't had legal advice on the 3.3 models, and nothing in this file says any of the following is resolved. The 3.3 files aren't in this repository or in any release.
+I haven't had legal advice on the 3.3 models. The weights aren't in this repository or in any release.
 
-- **Classifiers trained on DINOv3 features.** I trained Standard's two classifiers, one of which Heavy also uses, on features from encoders I left as Meta trained them. I trained Light's together with the last four blocks of its encoder. I found no statement from Meta on whether its licence reaches a classifier trained that way. If it does, Meta's terms apply to that classifier whatever this file says.
-- **Training on DINOv3 predictions.** The compact models, including Light's FasterNet stage, learnt partly from DINOv3 predictions. A [question to Meta](https://github.com/facebookresearch/dinov3/issues/388) on whether its licence covers a model trained that way had no answer on 31 December 2026.
-- **FasterNet's licence.** The timm model card says `Apache-2.0`. The authors' own repository had no licence file when I checked on the same day.
-- **Which DINOv3 text applies.** Meta's website asks for a prominent "Built with DINOv3" and the copy in its repository doesn't. I follow the website.
-- **Packaging with PrintGuard.** PrintGuard is `GPL-2.0-only`. Whether these files stay separate works when they're in the same image or installer hasn't been reviewed.
-- **People who sent pictures.** From 3.1.0 to 3.2.0 the review screen said PrintGuard's detection models are open source under AGPL-3.0. Pictures sent from those versions were used to train the 3.3 models, whose encoders are under Meta's licence. [What I've told contributors](../docs/feedback.md#where-your-pictures-go) is written down, and whether it allows this split hasn't been reviewed.
-- **Source under AGPL.** What `AGPL-3.0-only` asks someone to publish for a classifier file hasn't been reviewed.
+- I kept Meta's encoders fixed while training Standard's two classifiers. Heavy uses one of them. I trained Light's classifier alongside the last four blocks of its encoder. I couldn't find a statement from Meta on whether its licence covers classifiers trained either way. If it does, Meta's terms apply whatever this file says.
+- The compact models, including Light's FasterNet stage, learnt partly from DINOv3 predictions. As of 31 December 2026, [the question of whether Meta's licence covers them](https://github.com/facebookresearch/dinov3/issues/388) was unanswered.
+- FasterNet's timm model card says `Apache-2.0`. The authors' repository had no licence file when I checked on 31 December 2026.
+- I follow Meta's website, which asks for a prominent "Built with DINOv3". The copy in Meta's repository doesn't. It's unclear which text applies.
+- I still need to check whether the weights count as separate works when packaged in the same image or installer as PrintGuard (`GPL-2.0-only`).
+- I trained the 3.3 models on pictures sent from versions 3.1.0 to 3.2.0, among others. [I told those contributors](../docs/feedback.md#where-your-pictures-go) the models were open source under AGPL-3.0. I still need to check whether that allows an encoder under Meta's licence.
+- I haven't checked what source `AGPL-3.0-only` requires someone to publish for a classifier file.
 
 ## Upstream notices for the earlier Standard and Light
 
