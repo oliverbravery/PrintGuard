@@ -4,7 +4,7 @@ Copyright (C) 2026 Oliver Bravery
 
 ## Scope
 
-I haven't published the 3.3 weights.
+PrintGuard includes the Light and Standard weights in this directory. Heavy reuses Standard's second stage and downloads one extra file.
 
 | Files | What they are | Terms |
 |---|---|---|

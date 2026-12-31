@@ -236,7 +236,7 @@ test("the review's frame controls and the printer model are named", async ({ pag
   await main.getByText("What's sent", { exact: true }).click();
   const disclosure = main.locator("details").filter({ hasText: "What's sent" });
   await expect(disclosure).toContainText("DINOv3 encoder under Meta's licence");
-  await expect(disclosure).toContainText("AGPL-3.0");
+  await expect(disclosure).toContainText("my part of each classifier under AGPL-3.0-only or a separate commercial licence");
 
   await page.evaluate(() => (location.hash = "#/printers/p1"));
   await expect(main.getByRole("textbox", { name: "Printer model" })).toBeVisible();

@@ -133,7 +133,7 @@ I use the pictures to train PrintGuard's detection models. I trained the [3.3 mo
 | 2.6.0 to 3.0.1 | Pictures are only used to train PrintGuard's detection models |
 | 3.1.0 and 3.1.1 | The same, and the models stay free and open source under AGPL-3.0, with paid commercial licences for closed-source use |
 | 3.2.0 | The models are open source under AGPL-3.0 and commercial licences help pay for hosting and development |
-| 3.3.0 (local build) | [Meta's licence](../models/DINOv3-LICENSE.md) covers the DINOv3 encoder. I plan to offer my classifiers under AGPL-3.0-only or a separate commercial licence |
+| 3.3.0 | [Meta's licence](../models/DINOv3-LICENSE.md) covers the DINOv3 encoder. I offer [my part of each classifier](../models/LICENSE.md#what-the-dual-licence-covers) under AGPL-3.0-only or a separate commercial licence |
 
 The Worker sees your public IP address when it receives an upload. It uses a keyed hash of the address to limit requests from the same network, then discards the address. The Worker keeps no logs or traces.
 
