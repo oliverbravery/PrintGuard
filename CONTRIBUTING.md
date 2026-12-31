@@ -16,6 +16,8 @@ You can run PrintGuard locally without a printer. The [engine tests](tests/test_
 
 For the local 3.3 build I keep the new weights outside Git. Before starting the hub or building an installer or image, run `uv run --locked scripts/stage_models.py /path/to/exports`. It checks and copies `fast-deep.onnx`, `mini.onnx`, `first-middle.onnx` and `check.onnx`.
 
+Run `uv run --locked scripts/stage_models.py` without a folder to check the files already in place. The Docker and desktop builds run the same check.
+
 To test Heavy locally, run `uv run --locked scripts/package_models.py /path/to/exports /path/to/feed` with `d2dense8.onnx` in the same exports folder. This writes a compressed file and updates the pinned details in `models/catalogue.json`. Set `PRINTGUARD_MODEL_FEED` to the feed directory when starting the hub. Nothing is published by either command.
 
 ```bash

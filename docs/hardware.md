@@ -43,6 +43,8 @@ For the last two I pick the model that caught the most failures within those lim
 
 PrintGuard times synthetic pictures on your hub. It includes rotation, crop, brightness, contrast and sharpness. The estimate allows 20% spare capacity and uses how often each model needed a second look on my saved prints. The slowest frame is the longest check during your test. A run of suspicious frames can slow detection down further.
 
+If the hub ran hot, let it cool and repeat the test. Cancelling a test keeps your last completed results. If you change the cameras or their settings, PrintGuard may ask you to run it again.
+
 Your live video can run faster than detection. Changing [Sensitivity](monitoring.md#how-a-defect-becomes-an-alert) changes when you get an alert. It leaves the camera rate alone.
 
 ## Image variants
