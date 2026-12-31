@@ -40,7 +40,7 @@ plugin.render((ctx) => {
       on && {
         type: "text",
         muted: true,
-        value: "This print: " + seen.alerts + " alerts, " + seen.frames + " frames over the threshold",
+        value: "Alerts this print: " + seen.alerts + " · Frames over the threshold: " + seen.frames,
       },
     ],
   };

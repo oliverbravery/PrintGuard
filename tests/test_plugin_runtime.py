@@ -566,6 +566,7 @@ async def test_a_worker_reports_progress_and_defects_through_the_alert_channels(
     sent = [request for request in platform.http_requests if request["url"] == "http://ntfy/topic"]
     assert sent, "the report never reached a notification channel"
     assert "Bench" in sent[-1]["headers"]["Title"]
+    assert sent[-1]["data"] == b"1 alert, 1 frame over the threshold this print"
 
 
 RISK_WORKER = """
