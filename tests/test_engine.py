@@ -3879,7 +3879,7 @@ async def test_a_model_switch_behind_a_wedged_inference_gives_up_and_says_so(mon
     async with running_engine(platform, camera_fps=[30.0]) as (engine, _):
         await asyncio.wait_for(platform.inference_started.wait(), timeout=1.0)
         platform.inference_blocked = False
-        with pytest.raises(RuntimeError, match="the model and runtime were not switched"):
+        with pytest.raises(RuntimeError, match="A frame took too long"):
             await engine.request({"cmd": "settings.update", "patch": {"model": "light"}}, timeout=1.0)
         assert (engine.settings["model"], platform.model) == ("standard", "standard")
         await engine.request({"cmd": "settings.update", "patch": {"model": "light", "inference_runtime": "onnx"}}, timeout=1.0)

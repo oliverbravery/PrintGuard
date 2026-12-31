@@ -232,7 +232,7 @@ class ModelStore:
         if not all(map(self._is_verified, self._screen)):
             return "Heavy needs the Standard model, which is missing or damaged"
         if free < required:
-            return f"Heavy needs {required / 1e6:.0f} MB of free space and there is {free / 1e6:.0f} MB"
+            return f"Heavy needs {required / 1e6:.0f} MB of free space. You have {free / 1e6:.0f} MB"
         return None
 
     def _free_bytes(self) -> int:
@@ -287,9 +287,9 @@ class ModelStore:
                                 reported = received / total
                                 progress({"status": "downloading", "progress": reported})
                 if received < total:
-                    raise RuntimeError("Heavy's download was cut off. Start it again to carry on from there")
+                    raise RuntimeError("Heavy's download was cut off. Try again to resume the download")
         except httpx.HTTPError as exc:
-            raise RuntimeError(f"Heavy couldn't be downloaded ({logs.describe(exc)}). Start it again to carry on from there") from exc
+            raise RuntimeError(f"Heavy couldn't be downloaded ({logs.describe(exc)}). Try again to resume the download") from exc
         except OSError as exc:
             if exc.errno != errno.ENOSPC:
                 raise
@@ -297,7 +297,7 @@ class ModelStore:
             raise RuntimeError("The disk filled up while Heavy was downloading") from exc
         if not await _until_stopped(lambda stop: matches(self._partial, self._download, stop)):
             self._partial.unlink()
-            raise ValueError("Heavy's download was damaged, so it was deleted. Start it again")
+            raise ValueError("Heavy's download was damaged. Download it again")
         self._partial.replace(self._archive)
 
     def _unpack(self, stop: threading.Event) -> None:

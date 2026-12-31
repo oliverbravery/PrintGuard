@@ -314,7 +314,7 @@ class ProbeProcess:
             self._connection.send((name, arguments))
             succeeded, value = await asyncio.to_thread(self._connection.recv)
         except (EOFError, OSError):
-            raise ProbeStopped("the test stopped without an answer, which can mean it ran out of memory") from None
+            raise ProbeStopped("the test stopped early. It may have run out of memory") from None
         if not succeeded:
             raise ValueError(value)
         return value
@@ -539,9 +539,9 @@ class Benchmark:
             screened = [item for item in measurements if item["model"] == BUNDLED[-1]]
             here = [item for item in screened if item["config"]["provider"] == device]
             if not here:
-                raise ValueError("Standard, which Heavy uses for its first check, couldn't run here")
+                raise ValueError("Heavy needs Standard, which couldn't run here")
             if device != CPU.id and min(here, key=_verify_ms)["verify_ms"] > min(screened, key=_verify_ms)["verify_ms"]:
-                raise ValueError("another device was quicker on Standard's second model, so Heavy wasn't tested here")
+                raise ValueError("Heavy was skipped here because another device ran Standard's second check faster")
             quickest = min(here, key=lambda item: statistics.fmean(item["first_ms"]) + item["verify_ms"])["config"]
             shapes = iter([(quickest["threads"], quickest["workers"])])
         extra_pct = MODELS[model]["profiles"]["normal"]["extra_pct"]
@@ -555,7 +555,7 @@ class Benchmark:
                 if free is not None and free < needed:
                     if best:
                         break
-                    raise ValueError(f"it needs about {needed / 1e6:.0f} MB of free memory and there is {free / 1e6:.0f} MB")
+                    raise ValueError(f"it needs about {needed / 1e6:.0f} MB of free memory. Only {free / 1e6:.0f} MB is available")
                 await self._call("open", model, config if device == CPU.id else {**config, "workers": len(cameras)})
             if not best:
                 for profile in MODELS[model]["profiles"]:

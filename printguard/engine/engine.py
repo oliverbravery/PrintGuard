@@ -357,7 +357,7 @@ class Engine:
                 warnings.append(f"The saved {key} setting could not be used, so it was reset: {logs.describe(exc)}")
         if not self._runs_as_measured(self.settings["model"], self.settings["inference"]):
             self.settings["inference"] = None
-            warnings.append("The saved benchmark result could not be used, so detection runs with its default setup")
+            warnings.append("The saved benchmark no longer applies. PrintGuard is using the model's defaults.")
         for warning in warnings:
             self._warn_at_start(warning)
         self.settings["notifiers"] = {
@@ -446,9 +446,9 @@ class Engine:
         fallbacks = []
         if self.settings["inference"]:
             inference = None if self._profile == "normal" else self.platform.default_inference(self._profile)
-            fallbacks.append(({"inference": inference}, "The saved detection settings didn't work. I'm using the default CPU settings for this model"))
+            fallbacks.append(({"inference": inference}, "PrintGuard is using the default CPU settings"))
         if self.settings["model"] == detector.HEAVY:
-            fallbacks.append(({"model": FRESH_MODEL, "inference": None}, "Heavy could not be loaded, so detection is using Standard"))
+            fallbacks.append(({"model": FRESH_MODEL, "inference": None}, "Heavy could not be loaded. PrintGuard is using Standard"))
         warning = None
         while True:
             try:
@@ -2448,11 +2448,11 @@ class Engine:
             if "model" in chosen and chosen["model"] != self.settings["model"]:
                 chosen = {"inference": None, **chosen}
             if printer := self._monitored_print():
-                raise RuntimeError(f"{printer.name} may be on a print that is being monitored, so the model and runtime were not switched. Wait for it to end or stop its monitor")
+                raise RuntimeError(f"{printer.name} may still be printing. Wait for the print to finish or stop its monitor before switching.")
             if self._benchmarking:
-                raise RuntimeError("A benchmark is running, so the model and runtime were not switched")
+                raise RuntimeError("A benchmark is running. Wait for it to finish before switching.")
             if chosen.get("model") == detector.HEAVY and not self.platform.detection_info()["heavy"]["installed"]:
-                raise RuntimeError("Heavy is not installed, so the model was not switched. Download it with the benchmark first")
+                raise RuntimeError("Heavy is not installed. Run the benchmark with Heavy selected to download it.")
             await self.platform.configure({**self.settings, **chosen}, swapping=self._swapping(chosen, still_applies))
 
     @asynccontextmanager
@@ -2478,7 +2478,7 @@ class Engine:
             async with self.scheduler.drained(RUNTIME_DRAIN_TIMEOUT_S):
                 still_applies()
                 if self._monitored_print():
-                    raise RuntimeError("a print started while the model was loading, so it was not switched")
+                    raise RuntimeError("A print started while the model was loading. Try again when it finishes.")
                 yield
                 scored_by = self.settings["model"], self._profile
                 self.settings = {**self.settings, **chosen}
@@ -2489,7 +2489,7 @@ class Engine:
                     for mid in self.monitors:
                         self.watchdog.discard_evidence(mid)
         except TimeoutError:
-            raise RuntimeError("an inference did not finish, so the model and runtime were not switched") from None
+            raise RuntimeError("A frame took too long to check. Try switching again.") from None
 
     def _monitored_print(self) -> Printer | None:
         """A printer that is on a print, or may be, while a monitor linked to it is switched on.
@@ -2514,7 +2514,7 @@ class Engine:
         """Stops a benchmark as soon as a monitor needs the hardware."""
         if self._benchmarking and not self._benchmark.cancelling() and self._monitoring_wanted():
             self._benchmark.cancel()
-            self.emit({"event": "warning", "message": "The benchmark stopped because a monitor needs to watch a print", "recovered": False})
+            self.emit({"event": "warning", "message": "The benchmark stopped so PrintGuard could monitor a print.", "recovered": False})
 
     async def _cmd_benchmark_start(self, message: dict[str, Any]) -> None:
         """Starts measuring the detectors in the background, while no monitor needs the hardware.
@@ -2534,9 +2534,9 @@ class Engine:
         if self._benchmarking:
             raise RuntimeError("A benchmark is already running")
         if self._switching.locked():
-            raise RuntimeError("The detection model is being switched, so the benchmark was not started")
+            raise RuntimeError("Wait for the new model to load before running the benchmark.")
         if self._monitoring_wanted():
-            raise RuntimeError("A monitor is watching or a print is starting, so the benchmark was not started. Stop your monitors or wait for the print to end")
+            raise RuntimeError("Wait for the print to finish or stop monitoring before running the benchmark.")
         self._benchmark = self._hold("the benchmark", self._run_benchmark(camera_count, include_heavy))
         await asyncio.sleep(0)
 
@@ -2587,7 +2587,7 @@ class Engine:
         def measured() -> dict[str, Any]:
             result = self._benchmark_run(message.get("run_id"))
             if not benchmark.valid_for(result, self._camera_workloads()):
-                raise ValueError("The cameras have changed or the benchmark did not finish, so run it again")
+                raise ValueError("The cameras have changed or the benchmark did not finish. Run it again.")
             return result
 
         candidate = next((item for item in measured()["candidates"] if item["id"] == message.get("candidate_id")), None)
@@ -2595,7 +2595,7 @@ class Engine:
             raise LookupError(f"no benchmark candidate {message.get('candidate_id')}")
         config = CHECKS["inference"](candidate["config"])
         if not self._runs_as_measured(candidate["model"], config):
-            raise ValueError("That setup is for another version of PrintGuard, so run the benchmark again")
+            raise ValueError("PrintGuard has changed since this test. Run the benchmark again.")
         await self._switch_inference({"model": candidate["model"], "inference": config}, still_applies=measured)
         self.settings = {**self.settings, "detection_priority": priority}
 

@@ -210,7 +210,7 @@ async def test_an_alert_no_second_frame_confirms_goes_out_once_without_the_pause
     assert (alert["score"], alert["action"], alert["unconfirmed"]) == (0.8, "none", True)
     assert not actions(platform)
     [push] = [request for request in platform.http_requests if request["url"] == "http://ntfy/topic"]
-    assert push["headers"]["Message"] == "No pause sent, since no second frame confirmed it. Check the printer"
+    assert push["headers"]["Message"] == "No pause sent. A second frame didn't confirm the failure. Check the printer"
 
 
 async def test_a_frame_from_outside_the_window_does_not_confirm_a_pause(no_frames) -> None:
@@ -384,7 +384,7 @@ async def test_a_monitored_print_keeps_its_model_until_it_ends(quick, status: st
     async with running_engine(platform, [15.0]) as (engine, _):
         mid, _snapshot = await _linked_monitor(engine, platform, status)
         for patch in ({"model": "light-3.3"}, {"model": "standard"}, {"inference_runtime": "onnx"}):
-            with pytest.raises(RuntimeError, match="may be on a print"):
+            with pytest.raises(RuntimeError, match="may still be printing"):
                 await engine.request({"cmd": "settings.update", "patch": patch})
         await engine.request({"cmd": "settings.update", "patch": {"model": "standard-3.3", "theme": "dark"}})
         assert (engine.settings["model"], platform.model, engine.settings["theme"]) == ("standard-3.3", "standard-3.3", "dark")
@@ -409,7 +409,7 @@ async def test_a_print_that_starts_while_the_model_loads_keeps_the_old_one(quick
         switch = asyncio.ensure_future(engine.request({"cmd": "settings.update", "patch": {"model": "light-3.3"}}))
         await loading.wait()
         platform.device_status = "Printing"
-        with pytest.raises(RuntimeError, match="a print started"):
+        with pytest.raises(RuntimeError, match="A print started"):
             await switch
         assert engine.settings["model"] == platform.model == "standard-3.3"
 
@@ -472,7 +472,7 @@ async def test_a_print_that_starts_while_a_model_loads_is_watched_throughout(qui
         platform.device_status = "Printing"
         await until(lambda: _of(events, "alert"))
         loaded.set()
-        with pytest.raises(RuntimeError, match="a print started"):
+        with pytest.raises(RuntimeError, match="A print started"):
             await switch
         assert engine.settings["model"] == platform.model == "standard-3.3"
 
@@ -486,7 +486,7 @@ async def test_a_file_being_sent_to_a_printer_counts_as_a_print(quick) -> None:
         await engine.request({"cmd": "print.add", "id": "cube", "filename": "cube.gcode"})
         await engine.request({"cmd": "print.start", "id": "cube", "printer_id": printer.id})
         assert printer.starting and printer.reported_status == "idle"
-        with pytest.raises(RuntimeError, match="may be on a print"):
+        with pytest.raises(RuntimeError, match="may still be printing"):
             await engine.request({"cmd": "settings.update", "patch": {"model": "light-3.3"}})
 
 
@@ -670,7 +670,7 @@ async def test_a_benchmark_that_makes_no_sense_is_refused(wrong: dict) -> None:
 async def test_monitoring_comes_before_a_benchmark(quick) -> None:
     platform = on_model()
     async with running_engine(platform, [15.0]) as (engine, events):
-        with pytest.raises(RuntimeError, match="A monitor is watching"):
+        with pytest.raises(RuntimeError, match="stop monitoring"):
             await engine.request({"cmd": "benchmark.start", "camera_count": 1})
         await _linked_monitor(engine, platform, "Operational")
         await engine.request({"cmd": "benchmark.start", "camera_count": 1})
@@ -711,7 +711,7 @@ async def test_a_benchmark_of_other_cameras_or_under_a_print_is_not_applied(quic
         run_id = await _finished_benchmark(engine, platform)
         platform.device_status = "Printing"
         await asyncio.sleep(0.2)
-        with pytest.raises(RuntimeError, match="may be on a print"):
+        with pytest.raises(RuntimeError, match="may still be printing"):
             await engine.request({**apply, "run_id": run_id})
         platform.device_status = "Operational"
         await asyncio.sleep(0.2)

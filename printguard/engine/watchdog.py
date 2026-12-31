@@ -1243,7 +1243,7 @@ class Watchdog:
         elif wanted == "none":
             body = "Alert only: no printer action configured"
         elif alert.get("unconfirmed"):
-            body = f"No {wanted} sent, since no second frame confirmed it. Check the printer"
+            body = f"No {wanted} sent. A second frame didn't confirm the failure. Check the printer"
         else:
             body = f"No {wanted} sent, since the print stopped or the monitor changed first"
         if diagnosis := alert.get("diagnosis"):
