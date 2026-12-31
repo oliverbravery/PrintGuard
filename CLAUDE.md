@@ -18,6 +18,7 @@ uv sync                                   # Python engine + hub server (use uv, 
 uv run printguard                         # hub on :8000 (MediaMTX is bundled into the image. For video in dev: brew install mediamtx, 1.19.0 or newer, && MEDIAMTX_BINARY=$(which mediamtx) uv run printguard)
 cd web && npm install && npm run dev      # UI hot-reload on :5173, proxied to :8000
 
+uv run --locked scripts/stage_models.py /path/to/exports  # local 3.3 builds, see CONTRIBUTING.md
 uv run pytest                             # engine simulation + adapter contract tests
 uv run pytest tests/test_engine.py::test_fair_allocation_and_dedup   # a single test (asyncio_mode=auto)
 cd web && npm run typecheck               # strict TypeScript over the UI
@@ -69,6 +70,11 @@ essentials a change must respect:
   **monitor** binds one of each (printer optional) and carries the thresholds and
   defect-response policy. A printer integration that exposes a webcam auto-registers it as a
   camera owned by that printer.
+
+- **Detection.** Keep the model definitions and sensitivity settings in the engine. Time
+  synthetic frames on the hub. The detection percentages come from saved prints and stay
+  separate from the speed each hub measures. Use percentages in the UI and docs, and use
+  the Pi 5 for published speed comparisons.
 
 - **Adapters are the extension points.** Printer integrations
   ([`engine/integrations/`](printguard/engine/integrations/)) and alert notifiers
@@ -126,7 +132,10 @@ essentials a change must respect:
 - **The version lives only in `pyproject.toml`.** Read it at runtime via
   `importlib.metadata.version("printguard")` and bump it with `uv version --bump {patch,minor,major}`.
 - **Tests.** `tests/test_engine.py` simulates the engine against `tests/fakes.py`
-  (`FakePlatform`). `tests/test_adapters.py` pins each adapter's exact request shapes.
+  (`FakePlatform`). `tests/test_engine_detectors.py` covers switching and confirmation,
+  `test_detector.py` the detector outputs, `test_benchmark.py` the hardware tests and
+  recommendations, and `test_model_store.py` the Heavy installation. `tests/test_adapters.py`
+  pins each adapter's exact request shapes.
   `tests/test_plugin_runtime.py` runs real JavaScript in the shipped QuickJS build to hold the
   hub's plugin sandbox to what it promises, and `web/tests/sandbox.spec.ts` does the same for
   the browser sandbox through Playwright (`npm run test:sandbox`, chromium and webkit), beside

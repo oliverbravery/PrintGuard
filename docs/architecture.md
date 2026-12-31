@@ -93,7 +93,7 @@ All routes enforce [host and origin checking](deployment.md#host-and-origin-chec
 | `take_notices()` | Drains `Notice` events raised by background hub threads (e.g. skipped GPU accelerator, unavailable/recovered live view). Polled by the engine ticker as `warning` events and read at boot into `startup_warnings` |
 | `screen(rgb)` | Checks whether Standard 3.2 should score this view with the main detector |
 | `confirm(rgb)` | Checks the whole prepared view for a possible Standard 3.2 alert and returns the highest alert threshold it supports |
-| `infer(rgb)` | Runs `vision.preprocess`, executes the active runtime, and returns `vision.classify` |
+| `infer(rgb)` | Scores a picture with the active model. A 3.3 detector uses its own frame history for this call, separate from the cameras |
 | `discover_cameras()` | Enumerates V4L2/AVFoundation/DirectShow devices plus pushed MediaMTX paths |
 | `open_camera(id, source)` | Returns a `FrameSource` once a first frame arrives (up to `OPEN_WAIT_S` = 25 s). RTSP/RTMP/WHEP pull through MediaMTX; HTTP MJPEG and local devices open via PyAV; `path` reads MediaMTX directly; `bambu` reads A1/P1 port-6000 streams. Unplayable non-video returns `no decoder for this stream`, MediaMTX rejections return `PrintGuard can't use that address`, and errors scrub credentials |
 | `release_camera(id, source)` | Closes the reader and deletes its MediaMTX pull path (if a capture thread is blocked inside a device syscall, `open_camera` refuses to double-open until it exits) |
@@ -709,6 +709,7 @@ web/                 React + Tailwind dashboard (presentation only)
 feedback-worker/     Cloudflare Worker + R2 training inbox and pull script
 plugins/             official plugins, catalogue.json, plugin.d.ts, schema.py and pin.py
 models/              bundled models, Heavy download details and the previous weights licence
+scripts/             prepare and check detector files and package the Heavy download
 tests/               pytest suite (engine simulation, adapters, hub, plugin sandbox) and saved_states/ from earlier releases
 packaging/           PyInstaller spec, build.sh (PyInstaller, then Velopack's vpk), notarise.sh, macOS entitlements, Windows config and the SignPath artifact configuration
 templates/           Unraid Community Applications template
