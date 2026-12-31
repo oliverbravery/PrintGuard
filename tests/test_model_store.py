@@ -1,34 +1,36 @@
-"""The Heavy model's download: a local feed, a simulated release asset, resuming, bad files, space and folder drops.
+"""The model downloads: a local feed, a simulated release, shared files, resuming, damage, space and files put there by hand.
 
-The scripts that stage and package the weights are held to their licences here too.
+The script that prepares a build and the release is held to its licences and pins here too.
 """
 
 from __future__ import annotations
 
 import asyncio
 import errno
-import gzip
-import json
+import hashlib
 import os
 import shutil
 import threading
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
-import package_models
 import pytest
 import stage_models
 from tiny_models import repin
 
-from printguard.engine.detector import HEAVY, MODELS
+from printguard.engine.detector import HEAVY, MODELS, STANDARD, synthetic
 from printguard.server import model_store
-from printguard.server.model_store import ModelStore
+from printguard.server.inference import DetectorInference, Inference, default_config
+from printguard.server.model_store import PREVIOUS_FILES, ModelStore, asset_name, inventory, model_files
 
 REPO = Path(__file__).resolve().parent.parent
-WEIGHTS = os.urandom(300_000)
-SCREEN = {pinned["file"]: pinned["file"].encode() for pinned in MODELS[HEAVY]["stages"][0]["files"]}
+LIGHT = "light-3.3"
+WEIGHTS = "heavy-3.3/d2dense8.onnx"
+CONTENTS = {file: os.urandom(299_999) if file == WEIGHTS else file.encode() * 100 for file in inventory()}
+SHARED = [pinned["file"] for pinned in MODELS[HEAVY]["stages"][0]["files"]]
 
 
 def licensed(models: Path) -> Path:
@@ -36,16 +38,15 @@ def licensed(models: Path) -> Path:
     models.mkdir(parents=True, exist_ok=True)
     for notice in stage_models.NOTICES:
         (models / notice).write_text(notice)
-    pinned = [pinned["file"] for spec in MODELS.values() for stage in spec["stages"] for pinned in stage["files"]]
-    (models / "LICENSE.md").write_text(" ".join(f"`{file}`" for file in pinned))
+    (models / "LICENSE.md").write_text(" ".join(f"`{file}`" for file in inventory()))
     return models
 
 
 class Release:
-    """A simulated GitHub release: the pinned URL redirects to storage that honours ranges."""
+    """A simulated GitHub release: each pinned URL redirects to storage that honours ranges."""
 
-    def __init__(self, asset: bytes) -> None:
-        self.asset = asset
+    def __init__(self) -> None:
+        self.assets = {asset_name(file): data for file, data in CONTENTS.items()}
         self.requests: list[httpx.Request] = []
         self.ranges = True
         self.cut_after: int | None = None
@@ -54,12 +55,17 @@ class Release:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        asset = request.url.path.rpartition("/")[2]
         if request.url.host == "github.com":
-            return httpx.Response(302, headers={"Location": "https://storage.test/asset"})
+            return httpx.Response(302, headers={"Location": f"https://storage.test/{asset}"})
         if self.status != 200:
             return httpx.Response(self.status)
         start = int(request.headers["Range"].removeprefix("bytes=").removesuffix("-")) if self.ranges and "Range" in request.headers else 0
-        return httpx.Response(206 if start else 200, stream=Body(self, self.asset[start:]))
+        return httpx.Response(206 if start else 200, stream=Body(self, self.assets[asset][start:]))
+
+    def asked_for(self) -> list[str]:
+        """Lists the pinned URLs requested, in order."""
+        return [str(request.url) for request in self.requests if request.url.host == "github.com"]
 
 
 class Body(httpx.AsyncByteStream):
@@ -80,30 +86,36 @@ class Body(httpx.AsyncByteStream):
 
 
 class Hub:
-    """A hub's folders with a packaged Heavy to install."""
+    """A hub's data directory, with Heavy's shared screen already there unless a test removes it."""
 
     def __init__(self, root: Path) -> None:
-        self.models = root / "models"
         self.data = root / "data"
+        self.models = self.data / "models"
         self.feed = root / "feed"
-        exports = root / "exports"
-        for folder in (exports, self.models / "standard-3.3", self.data):
-            folder.mkdir(parents=True)
-        (exports / "d2dense8.onnx").write_bytes(WEIGHTS)
-        for file, data in SCREEN.items():
-            (self.models / file).write_bytes(data)
-        self.catalogue = package_models.package(exports, self.feed, licensed(self.models))[HEAVY]
-        self.asset = self.feed / self.catalogue["download"]["asset"]
-        self.folder = self.data / "models" / "heavy-3.3"
-        self.weights = self.folder / "d2dense8.onnx"
-        self.partial = self.folder / f"{self.asset.name}.part"
-        self.progress: list[dict] = []
+        self.feed.mkdir()
+        for file, data in CONTENTS.items():
+            (self.feed / asset_name(file)).write_bytes(data)
+        self.put(*SHARED)
+        self.asset = self.feed / asset_name(WEIGHTS)
+        self.weights = self.models / WEIGHTS
+        self.folder = self.weights.parent
+        self.folder.mkdir()
+        self.partial = self.folder / "d2dense8.onnx.part"
+        self.progress: list[float] = []
+
+    def put(self, *files: str) -> None:
+        for file in files:
+            (self.models / file).parent.mkdir(parents=True, exist_ok=True)
+            (self.models / file).write_bytes(CONTENTS[file])
+
+    def files(self) -> set[str]:
+        return {path.relative_to(self.models).as_posix() for path in self.models.rglob("*") if path.is_file()}
 
     def store(self) -> ModelStore:
-        return ModelStore(self.models, self.data)
+        return ModelStore(self.data)
 
-    async def install(self, store: ModelStore) -> None:
-        await store.install(self.progress.append)
+    async def install(self, store: ModelStore, model: str = HEAVY) -> None:
+        await store.install(model, self.progress.append)
 
 
 @pytest.fixture
@@ -111,13 +123,13 @@ def hub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Hub:
     monkeypatch.delenv("PRINTGUARD_MODEL_FEED", raising=False)
     monkeypatch.setattr(model_store, "CPU_INFO", tmp_path / "cpuinfo")
     monkeypatch.setattr(model_store, "CHUNK_BYTES", 10_000)
-    repin(monkeypatch, {**SCREEN, "heavy-3.3/d2dense8.onnx": WEIGHTS})
+    repin(monkeypatch, CONTENTS)
     return Hub(tmp_path)
 
 
 @pytest.fixture
 def release(hub: Hub, monkeypatch: pytest.MonkeyPatch) -> Release:
-    simulated = Release(hub.asset.read_bytes())
+    simulated = Release()
     monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(simulated)))
     return simulated
 
@@ -132,33 +144,93 @@ def _free(monkeypatch: pytest.MonkeyPatch, free: int) -> None:
     monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(free=free))
 
 
-async def test_installs_from_a_local_feed_without_a_request(hub: Hub, local_feed: Release) -> None:
+def test_a_new_hub_has_no_models_and_asks_for_none(hub: Hub, release: Release) -> None:
+    shutil.rmtree(hub.data)
+    status = hub.store().status()
+    assert set(status) == {*MODELS, *PREVIOUS_FILES}
+    for model, described in status.items():
+        size = sum(len(CONTENTS[pinned["file"]]) for pinned in model_files(model))
+        assert (described["installed"], described["download_bytes"], described["resumable"]) == (False, size, False)
+    assert release.requests == []
+
+
+@pytest.mark.parametrize("model", [*MODELS, *PREVIOUS_FILES])
+async def test_every_model_installs_only_its_own_files_from_a_local_feed(hub: Hub, local_feed: Release, model: str) -> None:
+    shutil.rmtree(hub.data)
     store = hub.store()
-    assert store.status()["installed"] is False
-    await hub.install(store)
-    assert hub.weights.read_bytes() == WEIGHTS
-    assert [path.name for path in hub.folder.iterdir()] == ["d2dense8.onnx"]
-    status = store.status()
-    assert (status["installed"], status["required_bytes"], status["blocked"]) == (True, 0, None)
+    await hub.install(store, model)
+    assert store.installed(model) and hub.store().installed(model)
+    assert hub.files() == {pinned["file"] for pinned in model_files(model)}
+    assert all((hub.models / file).read_bytes() == CONTENTS[file] for file in hub.files())
+    status = store.status()[model]
+    assert (status["download_bytes"], status["required_bytes"], status["blocked"]) == (0, 0, None)
     assert local_feed.requests == []
 
 
-async def test_installs_from_the_pinned_release_asset(hub: Hub, release: Release) -> None:
+async def test_files_two_models_share_are_downloaded_once(hub: Hub, release: Release) -> None:
+    shutil.rmtree(hub.data)
     store = hub.store()
-    await hub.install(store)
-    assert store.status()["installed"] is True
-    assert str(release.requests[0].url) == hub.catalogue["download"]["url"]
-    assert "Range" not in release.requests[0].headers
-    fractions = [event["progress"] for event in hub.progress]
-    assert {event["status"] for event in hub.progress} == {"downloading"}
-    assert fractions == sorted(fractions) and fractions[0] == 0 and fractions[-1] == 1
+    await hub.install(store, HEAVY)
+    assert not store.installed(STANDARD)
+    left = [pinned["file"] for pinned in model_files(STANDARD) if pinned["file"] not in SHARED]
+    assert store.status()[STANDARD]["download_bytes"] == sum(len(CONTENTS[file]) for file in left)
+    release.requests.clear()
+    await hub.install(store, STANDARD)
+    assert release.asked_for() == [f"{model_store.RELEASE_URL}/{asset_name(file)}" for file in left]
+
+
+def _bytes(*files: str) -> int:
+    return sum(len(CONTENTS[file]) for file in files)
+
+
+def _together(store: ModelStore, *models: str) -> dict[str, Any]:
+    return next(choice for choice in store.benchmark_downloads()["choices"] if choice["models"] == list(models))
+
+
+def test_a_benchmark_counts_shared_and_partly_downloaded_files_once(hub: Hub, monkeypatch: pytest.MonkeyPatch) -> None:
+    shutil.rmtree(hub.data)
+    store = hub.store()
+    standard = _bytes(*(pinned["file"] for pinned in model_files(STANDARD)))
+    assert store.benchmark_downloads()["added_bytes"][HEAVY] == _bytes(WEIGHTS)
+    assert _together(store, STANDARD, HEAVY)["download_bytes"] == standard + _bytes(WEIGHTS)
+    assert not any(HEAVY in choice["models"] and STANDARD not in choice["models"] for choice in store.benchmark_downloads()["choices"])
+    partial = hub.models / f"{SHARED[0]}.part"
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(CONTENTS[SHARED[0]][:100])
+    store.refresh()
+    needed = standard + _bytes(WEIGHTS) - 100
+    assert store.benchmark_downloads()["added_bytes"] == {LIGHT: _bytes(*(pinned["file"] for pinned in model_files(LIGHT))), STANDARD: standard - 100, HEAVY: _bytes(WEIGHTS)}
+    assert (_together(store, STANDARD, HEAVY)["download_bytes"], _together(store, STANDARD, HEAVY)["required_bytes"]) == (needed, needed + model_store.SPARE_BYTES)
+    _free(monkeypatch, needed + model_store.SPARE_BYTES - 1)
+    store.refresh()
+    assert _together(store, STANDARD)["fits"] and not store.status()[HEAVY]["blocked"]
+    assert not _together(store, STANDARD, HEAVY)["fits"] and not store.fits([STANDARD, HEAVY])
+    _free(monkeypatch, needed + model_store.SPARE_BYTES)
+    store.refresh()
+    assert _together(store, STANDARD, HEAVY)["fits"] and store.fits([STANDARD, HEAVY])
+
+
+def test_a_benchmark_only_adds_heavys_own_file_once_standard_is_installed(hub: Hub) -> None:
+    hub.put(*(pinned["file"] for pinned in model_files(STANDARD)))
+    hub.partial.write_bytes(CONTENTS[WEIGHTS][:1000])
+    store = hub.store()
+    assert store.benchmark_downloads()["added_bytes"][HEAVY] == _bytes(WEIGHTS) - 1000 == _together(store, HEAVY)["download_bytes"]
+
+
+async def test_installs_from_the_pinned_release_assets(hub: Hub, release: Release) -> None:
+    store = hub.store()
+    await hub.install(store, LIGHT)
+    assert store.installed(LIGHT)
+    assert release.asked_for() == [f"{model_store.RELEASE_URL}/{asset_name(pinned['file'])}" for pinned in model_files(LIGHT)]
+    assert not any("Range" in request.headers for request in release.requests)
+    assert hub.progress == sorted(hub.progress) and hub.progress[0] == 0 and hub.progress[-1] == 1
 
 
 async def test_installed_model_is_reused_offline(hub: Hub, release: Release) -> None:
     await hub.install(hub.store())
     release.requests.clear()
     restarted = hub.store()
-    assert restarted.status()["installed"] is True
+    assert restarted.installed(HEAVY) is True
     await hub.install(restarted)
     assert release.requests == []
 
@@ -171,7 +243,7 @@ async def test_offline_download_says_so_and_leaves_nothing_installed(hub: Hub, m
     store = hub.store()
     with pytest.raises(RuntimeError, match="no route to host"):
         await hub.install(store)
-    assert store.status()["installed"] is False
+    assert store.installed(HEAVY) is False
 
 
 async def test_missing_release_asset_is_reported(hub: Hub, release: Release) -> None:
@@ -184,37 +256,37 @@ async def test_missing_release_asset_is_reported(hub: Hub, release: Release) -> 
 async def test_cut_off_download_carries_on_after_a_restart(hub: Hub, release: Release, ranges: bool) -> None:
     release.cut_after = 100_000
     store = hub.store()
-    before = store.status()["required_bytes"]
+    before = store.status()[HEAVY]["required_bytes"]
     with pytest.raises(RuntimeError, match="connection reset"):
         await hub.install(store)
     assert hub.partial.stat().st_size == 100_000
-    assert store.status()["required_bytes"] == before - 100_000
+    assert store.status()[HEAVY]["required_bytes"] == before - 100_000
     release.cut_after, release.ranges = None, ranges
     hub.progress.clear()
     restarted = hub.store()
     await hub.install(restarted)
     assert release.requests[-1].headers["Range"] == "bytes=100000-"
-    assert (hub.progress[0]["progress"] > 0) is ranges
-    assert restarted.status()["installed"] is True
+    assert (hub.progress[0] > 0) is ranges
+    assert restarted.installed(HEAVY) is True
 
 
 async def test_download_that_ends_early_without_an_error_is_kept(hub: Hub, release: Release) -> None:
-    whole = release.asset
-    release.asset = whole[:50_000]
+    whole = CONTENTS[WEIGHTS]
+    release.assets[hub.asset.name] = whole[:50_000]
     with pytest.raises(RuntimeError, match="cut off"):
         await hub.install(hub.store())
-    release.asset = whole
+    release.assets[hub.asset.name] = whole
     store = hub.store()
     await hub.install(store)
-    assert store.status()["installed"] is True
+    assert store.installed(HEAVY) is True
 
 
 async def test_local_feed_resumes_a_partial_download(hub: Hub, local_feed: Release) -> None:
     store = hub.store()
     hub.partial.write_bytes(hub.asset.read_bytes()[:120_000])
     await hub.install(store)
-    assert hub.progress[0]["progress"] == pytest.approx(120_000 / hub.asset.stat().st_size)
-    assert store.status()["installed"] is True
+    assert hub.progress[0] == pytest.approx(120_000 / hub.asset.stat().st_size)
+    assert store.installed(HEAVY) is True
 
 
 async def test_cancelled_download_is_kept_and_resumed(hub: Hub, release: Release) -> None:
@@ -222,7 +294,7 @@ async def test_cancelled_download_is_kept_and_resumed(hub: Hub, release: Release
     store = hub.store()
     installing = asyncio.create_task(hub.install(store))
     async with asyncio.timeout(10):
-        while not hub.progress or hub.progress[-1]["progress"] < 100_000 / len(release.asset):
+        while not hub.progress or hub.progress[-1] < 100_000 / len(CONTENTS[WEIGHTS]):
             await asyncio.sleep(0.01)
     with pytest.raises(RuntimeError, match="already"):
         await hub.install(store)
@@ -234,80 +306,42 @@ async def test_cancelled_download_is_kept_and_resumed(hub: Hub, release: Release
     assert hub.partial.stat().st_size == 100_000
     release.cut_after, release.stall = None, False
     await hub.install(store)
-    assert store.status()["installed"] is True
-
-
-async def test_cancelled_unpack_stops_its_thread_and_keeps_the_download(
-    hub: Hub, local_feed: Release, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    store = hub.store()
-    monkeypatch.setattr(model_store, "CHUNK_BYTES", 1_000)
-    unpacking = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    unpack = store._unpack
-
-    def held(stop) -> None:
-        loop.call_soon_threadsafe(unpacking.set)
-        stop.wait(10)
-        unpack(stop)
-
-    monkeypatch.setattr(store, "_unpack", held)
-    installing = asyncio.create_task(hub.install(store))
-    await asyncio.wait_for(unpacking.wait(), 10)
-    installing.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await installing
-    assert [path.name for path in hub.folder.iterdir()] == [hub.asset.name]
-    monkeypatch.undo()
-    hub.asset.unlink()
-    await hub.install(store)
-    assert store.status()["installed"] is True
+    assert store.installed(HEAVY) is True
 
 
 async def test_damaged_download_is_deleted_and_never_installed(hub: Hub, release: Release) -> None:
-    whole = release.asset
-    release.asset = whole[:-1] + bytes([whole[-1] ^ 1])
+    whole = CONTENTS[WEIGHTS]
+    release.assets[hub.asset.name] = whole[:-1] + bytes([whole[-1] ^ 1])
     store = hub.store()
     with pytest.raises(ValueError, match="damaged"):
         await hub.install(store)
     assert list(hub.folder.iterdir()) == []
-    assert store.status()["installed"] is False
-    release.asset = whole
+    assert store.installed(HEAVY) is False
+    release.assets[hub.asset.name] = whole
     await hub.install(store)
-    assert store.status()["installed"] is True
+    assert store.installed(HEAVY) is True
 
 
 async def test_oversized_download_is_refused(hub: Hub, release: Release) -> None:
-    release.asset += b"x" * 50_000
+    release.assets[hub.asset.name] += b"x" * 50_000
     with pytest.raises(ValueError, match="damaged"):
         await hub.install(hub.store())
     assert list(hub.folder.iterdir()) == []
 
 
-async def test_archive_holding_another_model_is_refused(hub: Hub, local_feed: Release) -> None:
-    hub.asset.write_bytes(gzip.compress(b"another model"))
-    entry = {**hub.catalogue, "download": {**hub.catalogue["download"], **package_models.pin(hub.asset)}}
-    (hub.models / "catalogue.json").write_text(json.dumps({HEAVY: entry}))
-    store = hub.store()
-    with pytest.raises(ValueError, match="doesn't hold the model"):
-        await hub.install(store)
-    assert not hub.weights.exists()
-    assert store.status()["installed"] is False
-
-
 async def test_low_space_blocks_before_anything_is_requested(hub: Hub, release: Release, monkeypatch: pytest.MonkeyPatch) -> None:
     store = hub.store()
-    needed = store.status()["required_bytes"]
-    assert needed == hub.asset.stat().st_size + len(WEIGHTS) + model_store.SPARE_BYTES
+    needed = store.status()[HEAVY]["required_bytes"]
+    assert needed == len(CONTENTS[WEIGHTS]) + model_store.SPARE_BYTES
     _free(monkeypatch, needed - 1)
     store.refresh()
-    assert "free space" in store.status()["blocked"]
+    assert "free space" in store.status()[HEAVY]["blocked"]
     with pytest.raises(RuntimeError, match="free space"):
         await hub.install(store)
     assert release.requests == []
     _free(monkeypatch, needed)
     store.refresh()
-    assert store.status()["blocked"] is None
+    assert store.status()[HEAVY]["blocked"] is None
 
 
 async def test_disk_filling_during_a_download_gives_the_space_back(hub: Hub, release: Release, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -325,77 +359,42 @@ async def test_disk_filling_during_a_download_gives_the_space_back(hub: Hub, rel
     assert list(hub.folder.iterdir()) == []
 
 
-async def test_disk_filling_during_unpacking_keeps_the_download(hub: Hub, local_feed: Release, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_rescan_picks_up_a_file_put_in_the_folder(hub: Hub, release: Release) -> None:
     store = hub.store()
-
-    def full(descriptor: int) -> None:
-        raise OSError(errno.ENOSPC, "No space left on device")
-
-    with monkeypatch.context() as patched:
-        patched.setattr(os, "fsync", full)
-        with pytest.raises(RuntimeError, match="disk filled up"):
-            await hub.install(store)
-    assert [path.name for path in hub.folder.iterdir()] == [hub.asset.name]
-    hub.asset.unlink()
-    await hub.install(store)
-    assert store.status()["installed"] is True
-
-
-@pytest.mark.parametrize("packed", [False, True])
-def test_rescan_picks_up_a_file_put_in_the_folder(hub: Hub, release: Release, packed: bool) -> None:
-    store = hub.store()
-    dropped = hub.folder / hub.asset.name if packed else hub.weights
-    dropped.write_bytes(hub.asset.read_bytes() if packed else WEIGHTS)
-    assert store.status()["installed"] is False
+    hub.put(WEIGHTS)
+    assert store.installed(HEAVY) is False
     store.rescan()
-    assert store.status()["installed"] is True
-    assert hub.weights.read_bytes() == WEIGHTS
+    assert store.installed(HEAVY) is True
+    assert hub.weights.read_bytes() == CONTENTS[WEIGHTS]
     assert release.requests == []
 
 
-@pytest.mark.parametrize("content", [b"wrong size", bytes(len(WEIGHTS))])
+@pytest.mark.parametrize("content", [b"wrong size", bytes(len(CONTENTS[WEIGHTS]))])
 async def test_wrong_file_is_refused_until_an_install_replaces_it(hub: Hub, local_feed: Release, content: bytes) -> None:
-    hub.weights.parent.mkdir(parents=True)
     hub.weights.write_bytes(content)
     store = hub.store()
-    assert store.status()["installed"] is False
-    with pytest.raises(ValueError, match="isn't the model"):
+    assert store.installed(HEAVY) is False
+    with pytest.raises(ValueError, match="damaged or from another version: heavy-3.3/d2dense8.onnx"):
         store.rescan()
     assert hub.weights.read_bytes() == content
     await hub.install(store)
-    assert hub.weights.read_bytes() == WEIGHTS
-    assert store.status()["installed"] is True
-
-
-def test_damaged_dropped_archive_is_refused_and_left_alone(hub: Hub, release: Release) -> None:
-    store = hub.store()
-    dropped = hub.folder / hub.asset.name
-    dropped.write_bytes(hub.asset.read_bytes()[:1000])
-    with pytest.raises(ValueError, match="is damaged"):
-        store.rescan()
-    assert [path.name for path in hub.folder.iterdir()] == [dropped.name]
-
-
-async def test_damaged_dropped_archive_is_downloaded_again(hub: Hub, release: Release) -> None:
-    store = hub.store()
-    (hub.folder / hub.asset.name).write_bytes(b"not the asset")
-    await hub.install(store)
-    assert store.status()["installed"] is True
+    assert hub.weights.read_bytes() == CONTENTS[WEIGHTS]
+    assert store.installed(HEAVY) is True
 
 
 async def test_model_changed_or_removed_after_checking_is_not_installed(hub: Hub, local_feed: Release) -> None:
     store = hub.store()
     await hub.install(store)
-    hub.weights.write_bytes(bytes(len(WEIGHTS)))
+    hub.weights.write_bytes(bytes(len(CONTENTS[WEIGHTS])))
     store.refresh()
-    assert store.status()["installed"] is False
+    assert store.installed(HEAVY) is False
     await hub.install(store)
-    assert hub.weights.read_bytes() == WEIGHTS
+    assert hub.weights.read_bytes() == CONTENTS[WEIGHTS]
     hub.weights.unlink()
     store.rescan()
-    assert store.status()["installed"] is False
+    assert store.installed(HEAVY) is False
     await hub.install(store)
-    assert store.status()["installed"] is True
+    assert store.installed(HEAVY) is True
 
 
 async def test_status_never_touches_the_disk(hub: Hub, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -417,24 +416,22 @@ async def test_a_models_folder_that_has_gone_is_made_again(hub: Hub, local_feed:
     shutil.rmtree(hub.data)
     if again == "install":
         await hub.install(store)
-        assert hub.weights.read_bytes() == WEIGHTS
+        assert hub.weights.read_bytes() == CONTENTS[WEIGHTS]
     else:
         store.rescan()
-        assert hub.folder.is_dir()
-    assert store.status()["installed"] is (again == "install")
+        assert hub.models.is_dir()
+    assert store.installed(HEAVY) is (again == "install")
 
 
-@pytest.mark.parametrize("packed", [False, True])
-async def test_a_file_put_in_the_folder_installs_offline(hub: Hub, release: Release, packed: bool) -> None:
+async def test_a_file_put_in_the_folder_installs_offline(hub: Hub, release: Release) -> None:
     store = hub.store()
-    dropped = hub.folder / hub.asset.name if packed else hub.weights
-    dropped.write_bytes(hub.asset.read_bytes() if packed else WEIGHTS)
+    hub.put(WEIGHTS)
     await hub.install(store)
-    assert store.status()["installed"] is True and hub.weights.read_bytes() == WEIGHTS
+    assert store.installed(HEAVY) is True and hub.weights.read_bytes() == CONTENTS[WEIGHTS]
     assert release.requests == [] and hub.progress == []
 
 
-@pytest.mark.parametrize("step", ["_verify", "_unpack"])
+@pytest.mark.parametrize("step", ["_verify", "_place"])
 async def test_cancelling_again_keeps_the_lock_until_the_thread_stops(
     hub: Hub, local_feed: Release, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
@@ -442,7 +439,7 @@ async def test_cancelling_again_keeps_the_lock_until_the_thread_stops(
     store = hub.store()
     entered, release = threading.Event(), threading.Event()
 
-    def held(stop: threading.Event) -> None:
+    def held(*_: Any) -> None:
         entered.set()
         release.wait(10)
 
@@ -462,151 +459,156 @@ async def test_cancelling_again_keeps_the_lock_until_the_thread_stops(
     store.rescan()
 
 
-@pytest.mark.parametrize("file", SCREEN)
-async def test_missing_standard_screen_blocks_heavy(hub: Hub, release: Release, file: str) -> None:
-    (hub.models / file).unlink()
+async def test_a_damaged_shared_file_takes_both_models_out_until_one_is_repaired(hub: Hub, local_feed: Release) -> None:
+    hub.put(*CONTENTS)
+    (hub.models / SHARED[0]).write_bytes(b"cut short")
     store = hub.store()
-    assert "Standard" in store.status()["blocked"]
-    with pytest.raises(RuntimeError, match="Standard"):
-        await hub.install(store)
-    assert release.requests == []
+    assert {model for model in (*MODELS, *PREVIOUS_FILES) if not store.installed(model)} == {STANDARD, HEAVY}
+    assert store.status()[STANDARD]["download_bytes"] == len(CONTENTS[SHARED[0]])
+    await hub.install(store, STANDARD)
+    assert store.installed(STANDARD) and store.installed(HEAVY)
 
 
 @pytest.mark.parametrize(
     ("cpuinfo", "expected"),
     [
-        ("processor\t: 0\nModel\t\t: Raspberry Pi 5 Model B Rev 1.0\n", package_models.PI_5_CHECKS_PER_S),
+        ("processor\t: 0\nModel\t\t: Raspberry Pi 5 Model B Rev 1.0\n", 1.1),
         ("processor\t: 0\nModel\t\t: Raspberry Pi 4 Model B Rev 1.4\n", None),
         ("processor\t: 0\nmodel name\t: Intel(R) N100\n", None),
     ],
 )
-def test_speed_is_only_estimated_on_a_pi_5(hub: Hub, cpuinfo: str, expected: float | None) -> None:
+def test_speed_is_only_estimated_for_heavy_on_a_pi_5(hub: Hub, cpuinfo: str, expected: float | None) -> None:
     model_store.CPU_INFO.write_text(cpuinfo)
-    assert hub.store().status()["estimated_fps"] == expected
-
-
-def test_packaging_is_reproducible(hub: Hub, tmp_path: Path) -> None:
-    again = package_models.package(tmp_path / "exports", tmp_path / "again", licensed(tmp_path / "again-models"))
-    assert again[HEAVY] == hub.catalogue
-    assert (tmp_path / "again" / hub.asset.name).read_bytes() == hub.asset.read_bytes()
-
-
-def test_packaging_refuses_another_export(hub: Hub, tmp_path: Path) -> None:
-    (tmp_path / "exports" / "d2dense8.onnx").write_bytes(b"another export")
-    with pytest.raises(SystemExit, match="pinned hash"):
-        package_models.package(tmp_path / "exports", tmp_path / "again", hub.models)
-    assert not (tmp_path / "again").exists()
-
-
-def test_heavy_is_packaged_with_its_licences(hub: Hub, tmp_path: Path) -> None:
-    assert {path.name for path in hub.feed.iterdir()} == {hub.asset.name, *(f"{HEAVY}-{notice}" for notice in stage_models.NOTICES)}
-    assert all((hub.feed / f"{HEAVY}-{notice}").read_bytes() == (hub.models / notice).read_bytes() for notice in stage_models.NOTICES)
-    (hub.models / "Apache-2.0.txt").unlink()
-    with pytest.raises(SystemExit, match="Apache-2.0.txt"):
-        package_models.package(tmp_path / "exports", tmp_path / "again", hub.models)
-    assert not (tmp_path / "again").exists()
-
-
-def test_a_failed_notice_copy_leaves_no_heavy_download(hub: Hub, tmp_path: Path) -> None:
-    feed = tmp_path / "again"
-    (feed / f"{HEAVY}-Apache-2.0.txt").mkdir(parents=True)
-    with pytest.raises(OSError):
-        package_models.package(tmp_path / "exports", feed, hub.models)
-    assert not (feed / hub.asset.name).exists()
-
-
-def test_shipped_catalogue_only_adds_what_the_detector_does_not_pin() -> None:
-    entry = json.loads((REPO / "models" / "catalogue.json").read_text())[HEAVY]
-    assert set(entry) == {"download", "estimated_fps"}
-    assert entry["estimated_fps"] == {"Raspberry Pi 5": package_models.PI_5_CHECKS_PER_S}
-    assert entry["download"]["asset"] == f"{HEAVY}-d2dense8.onnx.gz"
-    assert entry["download"]["url"] == f"{package_models.RELEASE_URL}/{entry['download']['asset']}"
+    estimates = {model: described["estimated_fps"] for model, described in hub.store().status().items()}
+    assert estimates == dict.fromkeys(estimates) | {HEAVY: expected}
 
 
 def test_the_shipped_licences_set_out_terms_for_every_pinned_file() -> None:
     stage_models.require_licences(REPO / "models")
 
 
-def test_packages_need_every_bundled_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    files = {
-        pinned["file"]: pinned["file"].encode()
-        for model in ("light-3.3", "standard-3.3")
-        for stage in MODELS[model]["stages"]
-        for pinned in stage["files"]
-    }
-    repin(monkeypatch, files)
-    exports, models = tmp_path / "exports", licensed(tmp_path / "models")
-    exports.mkdir()
-    with pytest.raises(SystemExit) as refused:
-        stage_models.stage([], models)
-    assert all(file in refused.value.code for file in files)
-
-    for file, data in files.items():
-        (exports / Path(file).name).write_bytes(data)
-    stage_models.stage([exports], models)
-    stage_models.stage([], models)
-    changed, *others = files
-    (models / changed).write_bytes(b"another export")
-    with pytest.raises(SystemExit) as refused:
-        stage_models.stage([], models)
-    assert changed in refused.value.code and not any(file in refused.value.code for file in others)
-
-
 @pytest.fixture
-def staged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A licensed models folder holding every bundled file and what the earlier models ship."""
+def exports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A folder holding every pinned file at its path."""
+    repin(monkeypatch, CONTENTS)
+    folder = tmp_path / "exports"
+    for file, data in CONTENTS.items():
+        (folder / file).parent.mkdir(parents=True, exist_ok=True)
+        (folder / file).write_bytes(data)
+    return folder
+
+
+def test_the_feed_holds_every_file_flattened_beside_its_licences(exports: Path, tmp_path: Path) -> None:
+    feed, models = tmp_path / "feed", licensed(tmp_path / "models")
+    stage_models.write_feed(models, exports, feed)
+    notices = {*stage_models.NOTICES, "THIRD_PARTY_NOTICES.md"}
+    assert {path.name for path in feed.iterdir()} == notices | {asset_name(file) for file in CONTENTS}
+    assert all((feed / asset_name(file)).read_bytes() == data for file, data in CONTENTS.items())
+    assert len({asset_name(file) for file in CONTENTS}) == len(CONTENTS)
+
+
+def test_the_feed_refuses_missing_and_changed_exports(exports: Path, tmp_path: Path) -> None:
+    missing, changed, *others = CONTENTS
+    (exports / missing).unlink()
+    (exports / changed).write_bytes(b"another export")
+    with pytest.raises(SystemExit) as refused:
+        stage_models.write_feed(licensed(tmp_path / "models"), exports, tmp_path / "feed")
+    assert missing in refused.value.code and changed in refused.value.code
+    assert not any(file in refused.value.code for file in others)
+    assert not (tmp_path / "feed").exists()
+
+
+def test_a_build_carries_the_licences_and_no_weights(tmp_path: Path) -> None:
     models = licensed(tmp_path / "models")
-    files = {pinned["file"]: pinned["file"].encode() for spec in MODELS.values() for stage in spec["stages"] for pinned in stage["files"]}
-    repin(monkeypatch, files)
-    for file, data in files.items():
-        if not file.startswith(f"{HEAVY}/"):
-            (models / file).parent.mkdir(exist_ok=True)
-            (models / file).write_bytes(data)
-    (models / "catalogue.json").write_text("{}")
-    for file in stage_models.EARLIER_FILES:
+    for file in CONTENTS:
         (models / file).parent.mkdir(exist_ok=True)
-        (models / file).write_bytes(file.encode())
-    return models
+        (models / file).write_bytes(CONTENTS[file])
+    stage_models.bundle(models, tmp_path / "build" / "models")
+    assert {path.name for path in (tmp_path / "build" / "models").rglob("*")} == set(stage_models.NOTICES)
 
 
 @pytest.mark.parametrize("notice", stage_models.NOTICES)
-def test_weights_are_not_staged_or_bundled_without_their_licences(staged: Path, tmp_path: Path, notice: str) -> None:
-    exports = tmp_path / "exports"
-    shutil.copytree(staged / "light-3.3", exports)
-    shutil.rmtree(staged / "light-3.3")
-    (staged / notice).unlink()
+@pytest.mark.parametrize("content", [None, "  \n"])
+def test_a_missing_or_empty_licence_stops_everything(tmp_path: Path, notice: str, content: str | None) -> None:
+    models = licensed(tmp_path / "models")
+    (models / notice).unlink()
+    if content is not None:
+        (models / notice).write_text(content)
     with pytest.raises(SystemExit, match=notice.replace(".", r"\.")):
-        stage_models.stage([exports], staged, tmp_path / "bundle")
-    assert not (staged / "light-3.3").exists() and not (tmp_path / "bundle").exists()
+        stage_models.require_licences(models)
 
 
-def test_an_empty_licence_stops_packaging(staged: Path, tmp_path: Path) -> None:
-    (staged / "Apache-2.0.txt").write_text("  \n")
-    with pytest.raises(SystemExit, match="Apache-2.0.txt"):
-        stage_models.stage([], staged, tmp_path / "bundle")
-    assert not (tmp_path / "bundle").exists()
-
-
-def test_a_weight_file_with_no_terms_set_out_is_not_packaged(staged: Path, tmp_path: Path) -> None:
-    unnamed = MODELS["light-3.3"]["stages"][1]["files"][-1]["file"]
-    scope = staged / "LICENSE.md"
-    scope.write_text(scope.read_text().replace(f"`{unnamed}`", ""))
+def test_a_weight_file_with_no_terms_set_out_stops_everything(tmp_path: Path) -> None:
+    models = licensed(tmp_path / "models")
+    scope = models / "LICENSE.md"
+    scope.write_text(scope.read_text().replace(f"`{WEIGHTS}`", ""))
     with pytest.raises(SystemExit) as refused:
-        stage_models.stage([], staged, tmp_path / "bundle")
-    assert unnamed in refused.value.code and "fast-deep" not in refused.value.code
-    assert not (tmp_path / "bundle").exists()
+        stage_models.require_licences(models)
+    assert WEIGHTS in refused.value.code and "light" not in refused.value.code
 
 
-def test_a_bundle_holds_only_the_pinned_weights_and_what_ships_with_them(staged: Path, tmp_path: Path) -> None:
-    for stray in ("legacy/model.onnx", "light-3.3/an-earlier-export.onnx", "heavy-3.3/d2dense8.onnx", "notes.txt", "backups/check.onnx", "standard/backup.onnx"):
-        (staged / stray).parent.mkdir(exist_ok=True)
-        (staged / stray).write_bytes(b"not for packaging")
-    bundle = tmp_path / "build" / "models"
-    stage_models.stage([], staged, bundle)
-    assert not (bundle / "legacy").exists()
-    bundled = {path.relative_to(bundle).as_posix() for path in bundle.rglob("*") if path.is_file()}
-    pinned = {pinned["file"] for model in ("light-3.3", "standard-3.3") for stage in MODELS[model]["stages"] for pinned in stage["files"]}
-    assert bundled == {*stage_models.NOTICES, "catalogue.json", *stage_models.EARLIER_FILES, *pinned}
-    assert all((bundle / file).read_bytes() == (staged / file).read_bytes() for file in bundled)
-    with pytest.raises(FileExistsError):
-        stage_models.stage([], staged, bundle)
+@pytest.fixture
+def published(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The models release as GitHub's API describes it, holding every asset."""
+    names = {asset_name(file): data for file, data in CONTENTS.items()} | {
+        name: name.encode() for name in (*stage_models.NOTICES, "THIRD_PARTY_NOTICES.md")
+    }
+    assets = [{"name": name, "size": len(data), "digest": f"sha256:{hashlib.sha256(data).hexdigest()}", "state": "uploaded"} for name, data in names.items()]
+    release = {"status": 200, "draft": False, "prerelease": True, "assets": assets}
+    repin(monkeypatch, CONTENTS)
+    monkeypatch.setattr(httpx, "get", lambda url, **_: httpx.Response(release["status"], json=release))
+    return release
+
+
+def test_an_app_release_is_allowed_once_every_model_is_published(published: dict[str, Any]) -> None:
+    stage_models.require_published()
+
+
+def test_an_app_release_waits_for_the_models_release(published: dict[str, Any]) -> None:
+    published["status"] = 404
+    with pytest.raises(SystemExit, match="404"):
+        stage_models.require_published()
+
+
+def test_a_draft_models_release_stops_the_app_release(published: dict[str, Any]) -> None:
+    published["draft"] = True
+    with pytest.raises(SystemExit, match="Publish the models release before releasing the app"):
+        stage_models.require_published()
+
+
+def test_the_models_release_must_never_be_the_latest(published: dict[str, Any]) -> None:
+    published["prerelease"] = False
+    with pytest.raises(SystemExit, match="pre-release"):
+        stage_models.require_published()
+
+
+@pytest.mark.parametrize(
+    ("asset", "change"),
+    [
+        *((asset_name(WEIGHTS), change) for change in ({"digest": "sha256:0"}, {"size": 1}, {"state": "starter"}, {"name": "renamed"})),
+        *(("LICENSE.md", change) for change in ({"state": "starter"}, {"name": "renamed"})),
+    ],
+)
+def test_a_wrong_or_missing_asset_stops_the_app_release(published: dict[str, Any], asset: str, change: dict[str, Any]) -> None:
+    next(item for item in published["assets"] if item["name"] == asset).update(change)
+    with pytest.raises(SystemExit) as refused:
+        stage_models.require_published()
+    assert asset in refused.value.code
+
+
+@pytest.mark.skipif("PRINTGUARD_TEST_WEIGHTS" not in os.environ, reason="needs a folder of the real release assets")
+@pytest.mark.parametrize("model", [*MODELS, *PREVIOUS_FILES])
+async def test_the_real_model_downloads_loads_and_scores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+    monkeypatch.setenv("PRINTGUARD_MODEL_FEED", os.environ["PRINTGUARD_TEST_WEIGHTS"])
+    await ModelStore(tmp_path).install(model, lambda _: None)
+    loads = (
+        [partial(Inference, tmp_path, model, runtime) for runtime in ("onnx", "litert")]
+        if model in PREVIOUS_FILES
+        else [partial(DetectorInference, tmp_path, model, default_config() | {"profile": profile}) for profile in MODELS[model]["profiles"]]
+    )
+    for load in loads:
+        running = await asyncio.to_thread(load)
+        try:
+            assert 0 <= (await running.infer(synthetic(0)))["defect_score"] <= 1
+        finally:
+            running.close()

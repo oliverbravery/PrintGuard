@@ -85,8 +85,8 @@ Checks on the same print start at least 30 seconds apart. A monitor set to pause
 | Notice | Trigger | What's inside |
 |---|---|---|
 | Defect alert | The monitor's [alert rule](monitoring.md#how-a-defect-becomes-an-alert) is met | Snapshot, risk score and whether PrintGuard paused, cancelled or left the print running. You'll see if the printer action failed |
-| Fault warning | A camera disconnects or freezes, a watching monitor has no camera, or a printer stops responding while being watched | Which component failed and whether monitoring stopped or auto-pause is unavailable |
-| Recovery | A faulted camera or printer stays healthy again | Sent quietly on channels that support quiet notices (see [Channels](#channels)) |
+| Fault warning | A camera or printer stops responding, the feed freezes or a monitor needs a camera or detection model | What went wrong and whether PrintGuard can still check or pause the print |
+| Recovery | The fault clears | Sent quietly on channels that support quiet notices (see [Channels](#channels)) |
 | Plugin notice | Sent by a [plugin](plugins.md) with `alert:send` permission | The plugin's title and message, no snapshot, sent quietly like a recovery |
 
 If the monitor is set to Alert only, the notification says the print is still running. For a pause or cancellation, PrintGuard makes up to three attempts over 45 seconds. Elegoo printers get up to 135 seconds because a Centauri Carbon 2 finishes its current move before replying.
@@ -110,6 +110,8 @@ Use the full topic or webhook URL, including `http://` or `https://`. If it redi
 
 ## Faults and the grace period
 
+If a monitor needs to check a print and no model is running, PrintGuard warns you. A missing model won't trigger a pause for camera loss.
+
 If your Wi-Fi camera drops out for a few seconds, you probably don't need a notification. Set the fault grace period in Alerts to choose how long PrintGuard waits before warning you.
 
 | Rule | Value |
@@ -121,7 +123,7 @@ If your Wi-Fi camera drops out for a few seconds, you probably don't need a noti
 
 The grace period also applies to dashboard warnings. Until it expires, the camera's status shows it's offline. You can't turn the grace period off.
 
-A monitor with **Pause if the camera drops out** switched on also pauses its printer when the warning goes out, and you get a second notice saying it was paused. If the camera went offline you get a recovery once it's been back for a minute, telling you the print can be resumed. A frozen feed can't be checked while the print is paused, so there's no notice for that one.
+With **Pause if the camera drops out** on, a camera loss warning also pauses the printer. You get a second notice when it pauses. If the camera went offline you get a recovery once it's been back for a minute, telling you the print can be resumed. A frozen feed can't be checked while the print is paused, so there's no notice for that one.
 
 If a camera is offline for more than 10% of the last 10 minutes, PrintGuard sends one warning even if each dropout was shorter than the grace period. It shows how much time you lost and sends a recovery notice when the feed settles. Check the camera's Wi-Fi signal and power supply.
 

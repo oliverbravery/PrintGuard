@@ -1,28 +1,49 @@
-"""The Heavy model, which is downloaded into the data directory only when asked for."""
+"""Downloads and verifies detection models on request."""
 
 from __future__ import annotations
 
 import asyncio
 import errno
-import gzip
 import hashlib
-import json
+import itertools
 import logging
 import os
 import shutil
 import threading
-import zlib
 from contextlib import asynccontextmanager, contextmanager, suppress
 from pathlib import Path
-from typing import Any, AsyncIterator, BinaryIO, Callable, Iterator
+from typing import Any, AsyncIterator, BinaryIO, Callable, Iterable, Iterator
 
 import httpx
 
 from ..engine import logs
-from ..engine.detector import HEAVY, MODELS
+from ..engine.detector import HEAVY, MODELS, STANDARD
+
+RELEASE_URL = "https://github.com/oliverbravery/PrintGuard/releases/download/models-3.3"
+PREVIOUS_FILES: dict[str, list[dict[str, Any]]] = {
+    "light": [
+        {"file": "light/metadata.json", "bytes": 745, "sha256": "5b485cada7ee37d6a97895d48c1924a705437943948f8d3af1481722304346e4"},
+        {"file": "light/model.onnx", "bytes": 9954360, "sha256": "068811f1e929406669c514fe4793c54f816ba6eaafb3f082185d463bab893a42"},
+        {"file": "light/model.tflite", "bytes": 10061200, "sha256": "52a5c726d47a07e57e3d8baf9bd29cbe901e74dbbdcefa5aa2e376dc093a6ef7"},
+    ],
+    "standard": [
+        {"file": "standard/metadata.json", "bytes": 1002, "sha256": "53370a830a77b81428b9da54c11f46508421f2f4fd61855bb347167cf22ed7f6"},
+        {"file": "standard/model.onnx", "bytes": 20779219, "sha256": "6a6c64c4179fdb6c4a9d451ccefceed09925554c3571368786b8fa5cfa30817b"},
+        {"file": "standard/model.tflite", "bytes": 25426256, "sha256": "8327f7f187e915d57cafe2622f5abe887f009fe2fe3fe7b202ede82e89ca5644"},
+        {"file": "standard/screen.onnx", "bytes": 9959841, "sha256": "7386a1cc9d506a7e2d37a6dddc1a50a95aa0d2cb947f1701ff35461d105367b2"},
+        {"file": "standard/screen.tflite", "bytes": 10078116, "sha256": "462bfb0e3bdca6781253696724d51409c640430b3c0c089f85a2c6e4871243be"},
+        {"file": "standard/verify.onnx", "bytes": 20779219, "sha256": "794155073c7229f656cb9875f3f556f58f3ae4a290f9e5cee7504808ecc153a3"},
+        {"file": "standard/verify.tflite", "bytes": 25426256, "sha256": "c47a39e2e14f6b9444dbd58fe3221d65fa84c37ae3e4c1028f2d822d51ebeaf7"},
+    ],
+}
+"""File sizes and SHA-256 hashes from the 3.2 release."""
+
+ESTIMATED_FPS = {"Raspberry Pi 5": {HEAVY: 1.1}}
+"""Measured checks per second with one camera on each board."""
 
 CHUNK_BYTES = 1024 * 1024
 DOWNLOAD_TIMEOUT_S = 30.0
+PROGRESS_STEP = 0.01
 SPARE_BYTES = 64 * 1024 * 1024
 """Space an install leaves free, so the hub can still save its settings."""
 
@@ -37,6 +58,30 @@ def _board() -> str:
         return ""
     models = (line.partition(":")[2].strip() for line in CPU_INFO.read_text().splitlines() if line.startswith("Model\t"))
     return next(models, "")
+
+
+def model_files(model: str) -> list[dict[str, Any]]:
+    """Lists the files needed to run a model, including shared stages.
+
+    Args:
+        model: One of the 3.3 detectors or a 3.2 model.
+
+    Returns:
+        Each file's path under the models folder with its size and SHA-256.
+    """
+    if model in PREVIOUS_FILES:
+        return PREVIOUS_FILES[model]
+    return [pinned for stage in MODELS[model]["stages"] for pinned in stage["files"]]
+
+
+def inventory() -> dict[str, dict[str, Any]]:
+    """Indexes the model files by path, counting shared files once."""
+    return {pinned["file"]: pinned for model in (*MODELS, *PREVIOUS_FILES) for pinned in model_files(model)}
+
+
+def asset_name(file: str) -> str:
+    """Converts a model path to its filename on GitHub Releases."""
+    return file.replace("/", "-")
 
 
 async def _read_chunks(handle: BinaryIO) -> AsyncIterator[bytes]:
@@ -87,107 +132,120 @@ async def _until_stopped(work: Callable[[threading.Event], Any]) -> Any:
 
 
 class ModelStore:
-    """Installs Heavy from its pinned release asset, a local feed or a file the user put there.
+    """Installs models from GitHub Releases or a local folder.
 
-    A file counts as installed only once its SHA-256 matches the one in
-    ``detector.MODELS``, and only while it stays the file that was checked.
-    ``status`` answers from memory, so a file changed behind the hub's back is
-    noticed by ``refresh``, ``rescan`` or ``install``. ``PRINTGUARD_MODEL_FEED``
-    points downloads at a folder holding the release asset instead of GitHub.
+    A file counts as installed only once its SHA-256 matches its pin, and only
+    while it stays the file that was checked. ``status`` answers from memory,
+    so a file changed behind the hub's back is noticed by ``refresh``,
+    ``rescan`` or ``install``. ``PRINTGUARD_MODEL_FEED`` points downloads at a
+    folder holding the release assets instead of GitHub.
 
     Args:
-        model_dir: The folder of bundled models, holding ``catalogue.json``.
-        data_dir: The hub's data directory, whose ``models`` folder keeps the download.
+        data_dir: The hub's data directory.
     """
 
-    def __init__(self, model_dir: Path, data_dir: Path) -> None:
-        entry = json.loads((model_dir / "catalogue.json").read_text())[HEAVY]
-        self._download: dict[str, Any] = entry["download"]
-        screen, weights = MODELS[HEAVY]["stages"]
-        self._screen = {model_dir / pinned["file"]: pinned for pinned in screen["files"]}
-        (self._weights_pin,) = weights["files"]
-        self._weights = data_dir / "models" / self._weights_pin["file"]
-        self._archive = self._weights.with_name(self._download["asset"])
-        self._partial = self._weights.with_name(f"{self._download['asset']}.part")
+    def __init__(self, data_dir: Path) -> None:
+        self._root = data_dir / "models"
+        self._inventory = inventory()
         self._feed = os.environ.get("PRINTGUARD_MODEL_FEED")
         self._verified: dict[Path, tuple[int, int, int]] = {}
         self._busy = threading.Lock()
         board = _board()
-        self._estimated_fps = next((fps for name, fps in entry["estimated_fps"].items() if board.startswith(name)), None)
-        try:
-            self._verify()
-        except ValueError as exc:
-            logger.warning("%s", exc)
+        self._estimated_fps = next((rates for name, rates in ESTIMATED_FPS.items() if board.startswith(name)), {})
+        if damaged := self._verify():
+            logger.warning("these model files aren't the ones PrintGuard expects: %s", ", ".join(damaged))
         self.refresh()
 
-    def status(self) -> dict[str, Any]:
-        """Describes Heavy as it was when last looked at, without touching the disk.
+    def status(self) -> dict[str, dict[str, Any]]:
+        """Returns the cached download status for each model.
 
         Returns:
-            Whether it can run, the size of the download, the space an install
-            still needs, the space free, why it can't be installed and the
-            checks per second to expect, where hardware like this was measured.
+            Availability, remaining bytes and free space for each model,
+            with a speed estimate on hardware I've tested.
         """
-        return dict(self._status)
+        return {model: dict(described) for model, described in self._status.items()}
 
-    def refresh(self) -> None:
-        """Looks at the files and the free space again, without reading either model."""
-        installed = all(map(self._is_verified, (self._weights, *self._screen)))
-        required = 0 if installed else self._required_bytes()
-        free = self._free_bytes()
-        self._status = {
-            "installed": installed,
-            "download_bytes": self._download["bytes"],
-            "required_bytes": required,
-            "free_bytes": free,
-            "blocked": None if installed else self._blocked(required, free),
-            "estimated_fps": self._estimated_fps,
-        }
+    def benchmark_downloads(self) -> dict[str, Any]:
+        """Returns download sizes for the benchmark picker.
 
-    def rescan(self) -> None:
-        """Checks the models on disk again and unpacks a release asset the user put beside them.
-
-        Raises:
-            ValueError: A file there isn't the one PrintGuard expects.
-            RuntimeError: An install is running, or there's no space to unpack.
+        Returns:
+            Extra bytes per model and total space for each selection. The
+            benchmark counts the shared files towards Standard.
         """
-        with self._exclusive():
-            if self._archive.is_file() and not self._weights.is_file():
-                self._require_space()
-                self._unpack(threading.Event())
-            self._verify()
+        return self._benchmark_downloads
 
-    async def install(self, progress: Callable[[dict[str, Any]], None]) -> None:
-        """Downloads, checks and unpacks Heavy, doing nothing if it's already installed.
-
-        A download that is cancelled or cut off is kept, and the next install
-        carries on from there.
+    def fits(self, models: Iterable[str]) -> bool:
+        """Checks whether the requested models fit in the available space.
 
         Args:
-            progress: Called with the status and the fraction downloaded so far.
+            models: IDs selected for download.
+
+        Returns:
+            Whether the last space check allows the full download."""
+        return self._size(models)[1] <= self._free
+
+    def installed(self, model: str) -> bool:
+        """Whether all the model's files passed the last check."""
+        return self._status[model]["installed"]
+
+    def refresh(self) -> None:
+        """Refreshes file sizes and free space without hashing the weights again."""
+        self._free = self._free_bytes()
+        self._status = {model: self._describe(model) for model in (*MODELS, *PREVIOUS_FILES)}
+        self._benchmark_downloads = self._describe_benchmark()
+
+    def rescan(self) -> None:
+        """Verifies new or changed files in the model folder.
+
+        Raises:
+            ValueError: A file failed verification.
+            RuntimeError: An install is running.
+        """
+        with self._exclusive():
+            if damaged := self._verify():
+                raise ValueError(f"These model files are damaged or from another version: {', '.join(damaged)}")
+
+    async def install(self, model: str, progress: Callable[[float], None]) -> None:
+        """Downloads the files a model still needs, doing nothing if it's already installed.
+
+        A download that is cancelled or cut off is kept, and the next install
+        carries on from there. A damaged file is replaced.
+
+        Args:
+            model: The model to install.
+            progress: Called with the fraction downloaded so far.
 
         Raises:
             ValueError: What was downloaded isn't the file PrintGuard expects.
-            RuntimeError: There isn't enough space, the download was cut off,
-                Standard's screen is missing or an install is already running.
+            RuntimeError: There isn't enough space, the download was cut off
+                or an install is already running.
         """
         with self._exclusive():
-            try:
-                await _until_stopped(self._verify)
-            except ValueError as exc:
-                logger.warning("%s, so it is being replaced", exc)
+            await _until_stopped(self._verify)
             self.refresh()
-            if self._status["installed"]:
+            if self.installed(model):
                 return
-            self._require_space()
-            if not self._archive.is_file() or not await _until_stopped(lambda stop: matches(self._archive, self._download, stop)):
-                await self._fetch(progress)
-            await _until_stopped(self._unpack)
+            if blocked := self._status[model]["blocked"]:
+                raise RuntimeError(blocked)
+            missing = self._missing([model])
+            total = sum(pinned["bytes"] for pinned in missing)
+            finished, reported = 0, -1.0
+
+            def report(received: int) -> None:
+                nonlocal reported
+                fraction = (finished + received) / total
+                if fraction == 1 or fraction - reported >= PROGRESS_STEP:
+                    reported = fraction
+                    progress(fraction)
+
+            for pinned in missing:
+                await self._fetch(pinned, report)
+                finished += pinned["bytes"]
 
     @contextmanager
     def _exclusive(self) -> Iterator[None]:
         if not self._busy.acquire(blocking=False):
-            raise RuntimeError("Heavy is already being installed")
+            raise RuntimeError("A model is already being installed")
         try:
             yield
         finally:
@@ -201,141 +259,148 @@ class ModelStore:
         described = path.stat()
         return described.st_ino, described.st_size, described.st_mtime_ns
 
-    def _is_verified(self, path: Path) -> bool:
+    def _is_verified(self, file: str) -> bool:
+        path = self._root / file
         return path.is_file() and self._verified.get(path) == self._signature(path)
 
-    def _verify(self, stop: threading.Event | None = None) -> None:
-        """Hashes each model that has changed since it was last checked.
+    def _verify(self, stop: threading.Event | None = None) -> list[str]:
+        """Hashes each file that has changed since it was last checked.
 
-        Raises:
-            ValueError: One of them isn't the file PrintGuard expects.
+        Returns:
+            The files that aren't the ones PrintGuard expects.
         """
         stop = stop or threading.Event()
-        for path, pinned in {**self._screen, self._weights: self._weights_pin}.items():
-            if not path.is_file() or self._is_verified(path):
+        damaged = []
+        for file, pinned in self._inventory.items():
+            path = self._root / file
+            if stop.is_set() or not path.is_file() or self._is_verified(file):
                 continue
             signature = self._signature(path)
             if matches(path, pinned, stop):
                 self._verified[path] = signature
-            elif not stop.is_set():
-                raise ValueError(f"{path} isn't the model PrintGuard expects")
+            else:
+                damaged.append(file)
+        return damaged
 
-    def _downloaded_bytes(self) -> int:
-        kept = self._archive if self._archive.is_file() else self._partial
-        size = kept.stat().st_size if kept.is_file() else 0
-        return size if size <= self._download["bytes"] else 0
+    def _missing(self, models: Iterable[str]) -> list[dict[str, Any]]:
+        """Lists the files these models still need, with one they share listed once."""
+        needed = {pinned["file"]: pinned for model in models for pinned in model_files(model)}
+        return [pinned for file, pinned in needed.items() if not self._is_verified(file)]
 
-    def _required_bytes(self) -> int:
-        return self._download["bytes"] - self._downloaded_bytes() + self._weights_pin["bytes"] + SPARE_BYTES
+    def _partial(self, file: str) -> Path:
+        path = self._root / file
+        return path.with_name(f"{path.name}.part")
 
-    def _blocked(self, required: int, free: int) -> str | None:
-        if not all(map(self._is_verified, self._screen)):
-            return "Heavy needs the Standard model, which is missing or damaged"
-        if free < required:
-            return f"Heavy needs {required / 1e6:.0f} MB of free space. You have {free / 1e6:.0f} MB"
-        return None
+    def _received(self, pinned: dict[str, Any]) -> int:
+        """Returns the resume offset, ignoring oversized partial files."""
+        partial = self._partial(pinned["file"])
+        size = partial.stat().st_size if partial.is_file() else 0
+        return size if size <= pinned["bytes"] else 0
+
+    def _size(self, models: Iterable[str]) -> tuple[int, int]:
+        """Returns the remaining download size and the space needed to install it."""
+        missing = self._missing(models)
+        remaining = sum(pinned["bytes"] - self._received(pinned) for pinned in missing)
+        return remaining, remaining + SPARE_BYTES if missing else 0
+
+    def _describe_benchmark(self) -> dict[str, Any]:
+        missing = [model for model in MODELS if not self.installed(model)]
+
+        def added(model: str) -> int:
+            return self._size([STANDARD, HEAVY])[0] - self._size([STANDARD])[0] if model == HEAVY else self._size([model])[0]
+
+        def described(models: tuple[str, ...]) -> dict[str, Any]:
+            remaining, required = self._size(models)
+            return {"models": list(models), "download_bytes": remaining, "required_bytes": required, "fits": required <= self._free}
+
+        choices = itertools.chain.from_iterable(itertools.combinations(missing, count) for count in range(1, len(missing) + 1))
+        return {
+            "added_bytes": {model: added(model) for model in missing},
+            "choices": [described(models) for models in choices if HEAVY not in models or STANDARD in models or self.installed(STANDARD)],
+        }
+
+    def _describe(self, model: str) -> dict[str, Any]:
+        missing = self._missing([model])
+        remaining, required = self._size([model])
+        free = self._free
+        return {
+            "installed": not missing,
+            "download_bytes": remaining,
+            "resumable": any(map(self._received, missing)),
+            "required_bytes": required,
+            "free_bytes": free,
+            "blocked": f"This model needs {required / 1e6:.0f} MB of free space. You have {free / 1e6:.0f} MB" if free < required else None,
+            "estimated_fps": self._estimated_fps.get(model),
+        }
 
     def _free_bytes(self) -> int:
-        self._weights.parent.mkdir(parents=True, exist_ok=True)
-        return shutil.disk_usage(self._weights.parent).free
-
-    def _require_space(self) -> None:
-        if blocked := self._blocked(self._required_bytes(), self._free_bytes()):
-            raise RuntimeError(blocked)
+        self._root.mkdir(parents=True, exist_ok=True)
+        return shutil.disk_usage(self._root).free
 
     @asynccontextmanager
-    async def _source(self, offset: int) -> AsyncIterator[tuple[int, AsyncIterator[bytes]]]:
-        """Opens the release asset part way through.
+    async def _source(self, asset: str, offset: int) -> AsyncIterator[tuple[int, AsyncIterator[bytes]]]:
+        """Opens a release asset part way through.
 
         Args:
+            asset: The asset's name.
             offset: The bytes already downloaded.
 
         Yields:
             Where the bytes begin, which is 0 if the server ignored the offset, and the bytes.
         """
         if self._feed:
-            with (Path(self._feed) / self._download["asset"]).open("rb") as handle:
+            with (Path(self._feed) / asset).open("rb") as handle:
                 handle.seek(offset)
                 yield offset, _read_chunks(handle)
             return
         headers = {"Accept-Encoding": "identity"} | ({"Range": f"bytes={offset}-"} if offset else {})
         async with (
             httpx.AsyncClient(follow_redirects=True, timeout=DOWNLOAD_TIMEOUT_S) as client,
-            client.stream("GET", self._download["url"], headers=headers) as response,
+            client.stream("GET", f"{RELEASE_URL}/{asset}", headers=headers) as response,
         ):
             response.raise_for_status()
             yield offset if response.status_code == httpx.codes.PARTIAL_CONTENT else 0, response.aiter_raw(CHUNK_BYTES)
 
-    async def _fetch(self, progress: Callable[[dict[str, Any]], None]) -> None:
-        """Downloads the release asset, moving it into place once it matches the catalogue."""
-        total = self._download["bytes"]
-        offset = self._partial.stat().st_size if self._partial.is_file() else 0
-        if offset > total:
-            offset = 0
+    async def _fetch(self, pinned: dict[str, Any], progress: Callable[[int], None]) -> None:
+        """Downloads one file, moving it into place once it's checked and synced.
+
+        Sync before renaming so a power cut can't leave an empty model file.
+
+        Args:
+            pinned: The file, with its size and hash.
+            progress: Called with the bytes received so far.
+        """
+        total = pinned["bytes"]
+        partial = self._partial(pinned["file"])
+        partial.parent.mkdir(exist_ok=True)
+        offset = self._received(pinned)
         try:
             if offset < total:
-                async with self._source(offset) as (received, chunks):
-                    reported = received / total
-                    progress({"status": "downloading", "progress": reported})
-                    with self._partial.open("ab" if received else "wb") as handle:
+                async with self._source(asset_name(pinned["file"]), offset) as (received, chunks):
+                    progress(received)
+                    with partial.open("ab" if received else "wb") as handle:
                         async for chunk in chunks:
                             received += len(chunk)
                             if received > total:
                                 break
                             await asyncio.to_thread(handle.write, chunk)
-                            if received == total or received / total - reported >= 0.01:
-                                reported = received / total
-                                progress({"status": "downloading", "progress": reported})
+                            progress(received)
                 if received < total:
-                    raise RuntimeError("Heavy's download was cut off. Try again to resume the download")
+                    raise RuntimeError("The connection was cut off. Resume the download to try again.")
         except httpx.HTTPError as exc:
-            raise RuntimeError(f"Heavy couldn't be downloaded ({logs.describe(exc)}). Try again to resume the download") from exc
+            raise RuntimeError(f"{logs.describe(exc)}. Try again to resume the download.") from exc
         except OSError as exc:
             if exc.errno != errno.ENOSPC:
                 raise
-            self._partial.unlink(missing_ok=True)
-            raise RuntimeError("The disk filled up while Heavy was downloading") from exc
-        if not await _until_stopped(lambda stop: matches(self._partial, self._download, stop)):
-            self._partial.unlink()
-            raise ValueError("Heavy's download was damaged. Download it again")
-        self._partial.replace(self._archive)
+            partial.unlink(missing_ok=True)
+            raise RuntimeError("The disk filled up. Free some space and try again.") from exc
+        if not await _until_stopped(lambda stop: matches(partial, pinned, stop)):
+            partial.unlink()
+            raise ValueError("The file was damaged. Download it again.")
+        await _until_stopped(lambda _: self._place(partial, self._root / pinned["file"]))
 
-    def _unpack(self, stop: threading.Event) -> None:
-        """Unpacks the release asset and moves the model into place once its hash matches.
-
-        It is synced before the rename, or a power cut can leave the model's
-        name on a file with nothing in it.
-
-        Args:
-            stop: Set to give up, which leaves the asset to unpack next time.
-
-        Raises:
-            ValueError: It doesn't hold the model PrintGuard expects.
-            RuntimeError: The disk filled up.
-        """
-        unpacked = self._weights.with_name(f"{self._weights.name}.tmp")
-        digest = hashlib.sha256()
-        size = 0
-        try:
-            with gzip.open(self._archive, "rb") as packed, unpacked.open("wb") as handle:
-                while size <= self._weights_pin["bytes"] and (chunk := packed.read(CHUNK_BYTES)):
-                    if stop.is_set():
-                        return
-                    handle.write(chunk)
-                    digest.update(chunk)
-                    size += len(chunk)
-                handle.flush()
-                os.fsync(handle.fileno())
-            if digest.hexdigest() != self._weights_pin["sha256"]:
-                raise ValueError(f"{self._archive} doesn't hold the model PrintGuard expects")
-            unpacked.replace(self._weights)
-            self._verified[self._weights] = self._signature(self._weights)
-            self._archive.unlink()
-        except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
-            raise ValueError(f"{self._archive} is damaged") from exc
-        except OSError as exc:
-            if exc.errno != errno.ENOSPC:
-                raise
-            raise RuntimeError("The disk filled up while Heavy was being unpacked") from exc
-        finally:
-            unpacked.unlink(missing_ok=True)
+    def _place(self, partial: Path, path: Path) -> None:
+        with partial.open("rb+") as handle:
+            os.fsync(handle.fileno())
+        partial.replace(path)
+        self._verified[path] = self._signature(path)

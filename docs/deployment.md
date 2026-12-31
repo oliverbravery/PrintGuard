@@ -17,6 +17,7 @@ PrintGuard has no built-in login. Anyone who can reach the dashboard on port `80
 - [Plugins](#plugins)
 - [Hardening checklist](#hardening-checklist)
 - [What the hub reaches out to](#what-the-hub-reaches-out-to)
+- [Installing models offline](#installing-models-offline)
 - [Environment variables](#environment-variables)
 - [Your data and backups](#your-data-and-backups)
 - [Running the container as your own user](#running-the-container-as-your-own-user)
@@ -209,13 +210,35 @@ Which services the hub contacts depends on your settings.
 | Host | When |
 |---|---|
 | `api.github.com` | Startup and once daily for update checks (retrying after 15 minutes on failure, or on demand via **Check now**), plus resolving commits when installing/updating GitHub plugins |
-| `github.com` and GitHub's release download servers | Desktop updates. Heavy also uses GitHub unless you set a local model feed |
+| `github.com` and GitHub's release download servers | Desktop updates and [model downloads](hardware.md#detection-models) you request |
 | `raw.githubusercontent.com` | Fetching the plugin catalogue and plugin source files when browsing or installing plugins |
 | `*.ingest.de.sentry.io` | Only when you manually submit a bug report |
 | `printguard-feedback.oliverbravery.uk` | Only when you manually [send training frames](feedback.md) |
 | Your printers, cameras, alert channels and MQTT broker | Whatever you configure |
 | Microsoft (Windows ML) | Only on the Windows desktop app (Windows 11 24H2+), first launch, if Windows needs to fetch your GPU's execution provider |
 | Plugin manifest URLs / OAuth providers | Only for enabled plugins you granted [`net`, `net:local` or `oauth`](plugins.md#permissions). Redirects are never followed, and without `net:local`, DNS results pointing to private/local IPs are blocked |
+
+## Installing models offline
+
+If you're updating the 3.2 Docker container, you can keep your current model. Before replacing the container, copy its files into the volume you mount at `/data`. For Standard on a container called `printguard`, run
+
+```bash
+docker exec printguard sh -c 'mkdir -p /data/models/standard && cp /app/models/standard/* /data/models/standard/'
+```
+
+For Light, change `standard` to `light` throughout. On a 3.2 desktop install, copy the `light` or `standard` folder from the app's `models` folder into `models` under [your data directory](#your-data-and-backups). Check the model is running under Detection in Settings after updating.
+
+For a new install, download the files you need from the [models release](https://github.com/oliverbravery/PrintGuard/releases/tag/models-3.3) on a machine with internet access. Keep the [licences](../models/LICENSE.md) with them. Choose files by the start of each filename.
+
+| Model | Files to copy |
+|---|---|
+| Light | `light-3.3-*` |
+| Standard | `standard-3.3-*` |
+| Heavy | `heavy-3.3-*` and `standard-3.3-check-*` |
+| Light 3.2 | `light-model.*` and `light-metadata.json` |
+| Standard 3.2 | `standard-model.*`, `standard-screen.*`, `standard-verify.*` and `standard-metadata.json` |
+
+Copy them into one folder on the hub and set `PRINTGUARD_MODEL_FEED` to its path. In Docker, mount the folder read-only and use the path inside the container. Restart the hub and download the model under Detection in Settings. PrintGuard reads the files from that folder and checks their hashes.
 
 ## Environment variables
 
@@ -229,7 +252,7 @@ Most configuration lives in the dashboard. These are the deployment-level enviro
 | `MEDIAMTX_API` | `http://localhost:9997` | MediaMTX control API URL. Note: if you run your own external MediaMTX and restart it, restart PrintGuard too so it re-registers camera paths. Using the shipped `mediamtx.yml` requires credentials in `MEDIAMTX_API`, `MEDIAMTX_RTSP` and `MEDIAMTX_HLS` (see [Architecture](architecture.md#configuration)) |
 | `PORT` | `8000` | Port the hub listens on |
 | `DATA_DIR` | `/data` (in Docker) | Settings, prints, benchmark results and downloaded models |
-| `PRINTGUARD_MODEL_FEED` | Unset | [Local folder for the Heavy download](../CONTRIBUTING.md#development-setup). The 3.3 weights aren't public yet |
+| `PRINTGUARD_MODEL_FEED` | Unset | Read [model files from a local folder](#installing-models-offline) instead of GitHub |
 | `LOG_LEVEL` | `INFO` | Set to `DEBUG` for command traces, printer state changes and full tracebacks |
 | `LOG_FILE` | Unset (in Docker) | Optional log file path (rotates at 2 MB, keeping `.1` and `.2`). Set automatically by the desktop app |
 | `NVIDIA_VISIBLE_DEVICES` | All GPUs | Restrict [`latest-nvidia`](hardware.md#nvidia-gpu) to a specific GPU UUID or index |
@@ -246,7 +269,7 @@ Almost everything PrintGuard stores lives in a single data directory (the only e
 | `state.json` | Cameras, printers, monitors, settings, themes, layout, installed plugins, print library metadata, review metadata, saved credentials (printer passwords, notifier keys, MQTT password, camera URL logins, Bambu access codes, plugin secrets), API token hashes and your training-inbox token. Written with owner-only permissions |
 | `state.tmp` | Temporary file used for atomic writes to `state.json` |
 | `state.json.corrupt` | Created if `state.json` is damaged on startup so you can [recover it](troubleshooting.md#starting-up). Subsequent corrupt files are saved as `.1` through `.4` without overwriting the first |
-| `models/` | Back up this folder to keep Heavy available offline |
+| `models/` | Installed models. Keep this folder to avoid downloading them again |
 | `benchmarks.json` | Last completed benchmark. Run it again if you move to another machine |
 | `prints/` | Uploaded [print library files](printers.md#sending-prints) plus [kept print frames and recordings](feedback.md#whats-kept-on-your-hub). Incomplete uploads and unreferenced files are pruned on startup (skipped if `state.json.corrupt` exists or `state.json` is missing so restores stay intact; folders like NAS `@eaDir` are untouched). Files are written owner-only (pre-2.6.0 files keep their existing permissions) |
 

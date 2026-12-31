@@ -764,7 +764,6 @@ class ServerPlatform:
 
     def __init__(
         self,
-        model_dir: Path,
         data_dir: Path,
         mediamtx_api: str,
         mediamtx_rtsp: str,
@@ -780,14 +779,13 @@ class ServerPlatform:
         prepare_data_directory(data_dir)
         prepare_data_directory(data_dir / "prints")
         self.files = DiskFileStore(data_dir / "prints")
-        self._model_dir = model_dir
         self._data_dir = data_dir
-        self._model_store = ModelStore(self._model_dir, data_dir)
-        self._benchmark = Benchmark(self._model_dir, data_dir, self._model_store)
+        self._model_store = ModelStore(data_dir)
+        self._benchmark = Benchmark(data_dir, self._model_store)
         self._inference: Inference | DetectorInference | None = None
         self.workers = 1
-        self.inference_device = "Initialising"
-        self.inference_runtime = "Initialising"
+        self.inference_device = ""
+        self.inference_runtime = ""
         self._client = httpx.AsyncClient(follow_redirects=True)
         self._public_client = httpx.AsyncClient(transport=PublicOnlyTransport())
         self._mediamtx_client = httpx.AsyncClient(trust_env=False)
@@ -822,8 +820,7 @@ class ServerPlatform:
         try:
             inference = await asyncio.to_thread(self._load, settings)
         except Exception:
-            if settings["model"] == detector.HEAVY:
-                await asyncio.to_thread(self._model_store.refresh)
+            await asyncio.to_thread(self._model_store.refresh)
             raise
         try:
             async with swapping:
@@ -855,8 +852,8 @@ class ServerPlatform:
         """Loads the model the settings name, on exactly the configuration they give if there is one."""
         model = settings["model"]
         if model not in detector.MODELS:
-            return Inference(self._model_dir / model, settings["inference_runtime"])
-        return DetectorInference(self._model_dir, self._data_dir, model, settings.get("inference") or default_config())
+            return Inference(self._data_dir, model, settings["inference_runtime"])
+        return DetectorInference(self._data_dir, model, settings.get("inference") or default_config())
 
     async def close(self) -> None:
         """Writes any state still queued, then releases the HTTP clients and the inference workers once a runtime is up."""
@@ -897,28 +894,44 @@ class ServerPlatform:
         return await self._inference.run_stage(index, rgb)
 
     def detection_info(self) -> dict[str, Any]:
-        """Describes the downloadable model and the last benchmark."""
-        return {"heavy": self._model_store.status(), "benchmark": self._benchmark.snapshot()}
+        """Returns model availability, remaining download sizes and the last benchmark."""
+        return {
+            "downloads": self._model_store.status(),
+            "benchmark_downloads": self._model_store.benchmark_downloads(),
+            "benchmark": self._benchmark.snapshot(),
+        }
+
+    async def install_model(self, model: str, progress: Callable[[float], None]) -> None:
+        """Downloads and verifies missing files. A cancelled download can resume.
+
+        Args:
+            model: The model to install.
+            progress: Called with the fraction downloaded so far.
+        """
+        await self._model_store.install(model, progress)
 
     async def benchmark(
-        self, camera_count: int, include_heavy: bool, cameras: list[dict[str, Any]], progress: Callable[[dict[str, Any]], None]
+        self, camera_count: int, install: list[str], cameras: list[dict[str, Any]], progress: Callable[[dict[str, Any]], None]
     ) -> dict[str, Any]:
         """Measures the detectors on this hardware, ending cleanly if it is cancelled.
 
         Args:
             camera_count: How many cameras to measure for.
-            include_heavy: Whether to measure Heavy, downloading it first if it is missing.
+            install: The models to download first if they are missing.
             cameras: The registered cameras' sizes, rates and adjustments.
             progress: Called with each partial result.
 
         Returns:
             The finished benchmark.
         """
-        return await self._benchmark.run(camera_count, include_heavy, cameras, progress)
+        return await self._benchmark.run(camera_count, install, cameras, progress)
 
     def rescan_models(self) -> None:
-        """Looks again for models dropped into the data directory."""
-        self._model_store.rescan()
+        """Checks the files again and drops results for models removed from disk."""
+        try:
+            self._model_store.rescan()
+        finally:
+            self._benchmark.drop_missing()
 
     async def discover_cameras(self) -> list[dict[str, Any]]:
         """Lists the host's video devices and active MediaMTX paths as attachable sources.

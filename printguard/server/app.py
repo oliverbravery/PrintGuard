@@ -416,7 +416,6 @@ def create_app(updater: Updater | None = None) -> FastAPI:
             where they are installed outside the app.
     """
     logs.setup_from_env()
-    model_dir = Path(os.environ.get("MODEL_DIR", REPO_ROOT / "models"))
     data_dir = Path(os.environ.get("DATA_DIR", REPO_ROOT / "data"))
     static_dir = Path(os.environ.get("STATIC_DIR", REPO_ROOT / "web" / "dist"))
     mediamtx_api = os.environ.get("MEDIAMTX_API", "http://localhost:9997")
@@ -453,11 +452,11 @@ def create_app(updater: Updater | None = None) -> FastAPI:
         or the streaming server outlives the hub and keeps its ports from the next
         one. A stack releases them in reverse, on that path as on a clean stop.
         """
-        logger.info("hub starting (data=%s, models=%s, static=%s)", data_dir, model_dir, static_dir)
+        logger.info("hub starting (data=%s, static=%s)", data_dir, static_dir)
         async with AsyncExitStack() as resources:
             bundled = bool(mediamtx_binary) and Path(mediamtx_binary).exists()
             mediamtx_login = ("printguard", secrets.token_urlsafe(32)) if bundled else None
-            platform = ServerPlatform(model_dir, data_dir, mediamtx_api, mediamtx_rtsp, update_asset, mediamtx_login, mediamtx_hls, updater)
+            platform = ServerPlatform(data_dir, mediamtx_api, mediamtx_rtsp, update_asset, mediamtx_login, mediamtx_hls, updater)
             resources.push_async_callback(platform.close)
             if bundled:
                 streamer = EmbeddedMediaMTX(

@@ -92,7 +92,7 @@ the graphics card. This window opens the dashboard as soon as it answers.</p>
 def _configure_environment() -> None:
     """Points the hub at a per-user data directory and bundled read-only assets.
 
-    The data directory is always a writable per-user location; the model, UI and
+    The data directory is always a writable per-user location; the UI and
     MediaMTX assets come from the bundle when frozen and from the repository when
     running from source. The update asset names this platform's installer on each
     release, so the update dialog can offer it for download. ``setdefault`` leaves
@@ -108,7 +108,6 @@ def _configure_environment() -> None:
     if not getattr(sys, "frozen", False):
         return
     bundle = Path(sys._MEIPASS)  # type: ignore[attr-defined]
-    os.environ.setdefault("MODEL_DIR", str(bundle / "models"))
     os.environ.setdefault("STATIC_DIR", str(bundle / "static"))
     os.environ.setdefault("MEDIAMTX_CONFIG", str(bundle / "mediamtx.yml"))
     os.environ.setdefault("MEDIAMTX_BINARY", str(bundle / ("mediamtx.exe" if os.name == "nt" else "mediamtx")))

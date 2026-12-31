@@ -328,18 +328,29 @@ class Platform(Scorer, Protocol):
         ...
 
     def detection_info(self) -> dict[str, Any]:
-        """Describes the downloadable model under ``heavy`` and the last or running ``benchmark``.
+        """Returns model availability and benchmark results from memory.
 
-        It is read for every state event, so it answers from memory.
+        ``downloads`` reports the remaining bytes and free space for each
+        model. ``benchmark_downloads`` counts shared files once per selection.
+        The running benchmark names the model it's downloading.
         """
         ...
 
-    async def benchmark(self, camera_count: int, include_heavy: bool, cameras: list[dict[str, Any]], progress: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+    async def install_model(self, model: str, progress: Callable[[float], None]) -> None:
+        """Downloads missing files on request. Cancelling keeps the partial download.
+
+        Args:
+            model: The model to install.
+            progress: Called with the fraction downloaded so far.
+        """
+        ...
+
+    async def benchmark(self, camera_count: int, install: list[str], cameras: list[dict[str, Any]], progress: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         """Measures the detectors on this hardware, stopping when its task is cancelled.
 
         Args:
             camera_count: How many cameras to measure for.
-            include_heavy: Whether to download the optional model first if it is missing.
+            install: Model IDs the user authorised the hub to download.
             cameras: Each registered camera's frame size, rate and view, in registry order.
             progress: Called with what has changed as the benchmark goes on.
 
@@ -349,7 +360,7 @@ class Platform(Scorer, Protocol):
         ...
 
     def rescan_models(self) -> None:
-        """Looks for models put in the data directory by hand, which blocks while it checks them."""
+        """Checks for changes to the model files on disk. Run this off the event loop."""
         ...
 
     def take_notices(self) -> list[Notice]:

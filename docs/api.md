@@ -187,6 +187,8 @@ Like the dashboard, `/api/v1` and `/mcp` enforce [host and origin checking](depl
 | `POST` | `/prints?filename=` | Upload a sliced file (up to 512 MB raw body). Optional query params: `name`, comma-separated `printer_ids`, first-layer `nozzle` and `bed`. Rejects empty files or `.3mf` files with unsupported compression |
 | `PATCH` | `/prints/{id}` | Rename a print or update its `printer_ids` tags |
 | `DELETE` | `/prints/{id}` | Delete a print file |
+| `POST` | `/models/install` | `{"model":"standard-3.3"}` downloads and checks the files without switching models |
+| `POST` | `/models/cancel` | `{"run_id":"..."}` stops that download. Asking for the same model again resumes it |
 | `PATCH` | `/settings` | Update `notifiers`, `mqtt`, `model`, `inference_runtime`, `preheat`, `fault_grace_s`, `update_check` or `feedback`. Each field replaces its stored value while [keeping omitted secrets](#the-resource-model). Wrong types return `422`. Dashboard-only settings (theme, layout, plugin catalogue) aren't exposed here |
 | `POST` | `/notifiers/test` | `{"provider", "config"}` sends a test alert (fills blank secrets from the saved channel [for the same address](#the-resource-model)) |
 
@@ -201,9 +203,11 @@ Payload shapes for manage routes (every field is optional on `PATCH`):
 | Camera update | `name`, `brightness`, `contrast`, `sharpness`, `rotation` (`0`, `90`, `180` or `270`), `detect_fps`, `crop` (`{"x", "y", "w", "h"}` as fractions 0 to 1; full frame clears it) |
 | Printer | `name`, `provider`, `model`, `config` |
 | Print file update | `name`, `printer_ids` |
-| Settings | `notifiers` (keyed by channel ID), [`mqtt`](#home-assistant), `model` (`standard-3.3` on a new hub, `light-3.3`, `heavy-3.3` when installed, `standard` or `light` for 3.2), `inference_runtime` (`auto`, `litert`, `onnx`), `preheat` (list of `{"name", "nozzle", "bed"}`), `fault_grace_s` (30 to 900, clamped), `update_check` (boolean), `feedback` (`ask` or `off`) |
+| Settings | `notifiers` (keyed by channel ID), [`mqtt`](#home-assistant), `model` (an installed `standard-3.3`, `light-3.3` or `heavy-3.3`, or `standard` or `light` for 3.2), `inference_runtime` (`auto`, `litert`, `onnx`), `preheat` (list of `{"name", "nozzle", "bed"}`), `fault_grace_s` (30 to 900, clamped), `update_check` (boolean), `feedback` (`ask` or `off`) |
 
 Monitor thresholds/streaks/cooldown and camera brightness/contrast/sharpness/detect_fps/crop clamp out-of-range numbers and still return `200`; invalid `rotation` and out-of-range heater targets are rejected.
+
+Both model routes return the `detection` section of [the hub state](#reading-detection-state). Wait for `downloads["standard-3.3"].installed` before sending `{"model":"standard-3.3"}` to `PATCH /settings`. You can start the first model during a print. To switch a running model, wait until the print finishes or stop the monitor.
 
 For 3.3 models, `sensitivity_by_model` maps each model ID to a level from 0 (Quietest) to 4 (Most sensitive). For example, `{"sensitivity_by_model":{"standard-3.3":2,"heavy-3.3":3}}` selects Balanced for Standard and More sensitive for Heavy. A `PATCH` leaves other models alone. Models without a saved level use the recommended one. Read `effective_threshold` for the current cut-off.
 
@@ -254,6 +258,7 @@ Arguments containing `NaN` or `Infinity` return a tool error, as do any REST err
 | `read` | `get_camera_frame`, `get_monitor_snapshot` (return native image content an AI agent can view directly; fail wherever their REST route returns `404`) |
 | `read` | `classify_frame` (scores a base64 JPEG/PNG up to 32 MB / 50 MP with no registered camera needed) |
 | `control` | `control_printer`, `heat_printer`, `set_detection`, `start_print` |
+| `manage` | `install_model`, `cancel_model_install`. Use `get_state` to check progress and `update_settings` to select the model |
 | `manage` | `add_monitor`, `update_monitor`, `remove_monitor`, `add_printer`, `update_printer`, `remove_printer`, `test_printer`, `add_camera`, `update_camera`, `remove_camera`, `discover_cameras`, `refresh_printer_cameras`, `update_print`, `remove_print`, `update_settings`, `test_notifier` |
 
 Uploading and downloading print files stay REST-only because of their raw binary bodies.
@@ -384,6 +389,15 @@ Every printer integration normalises to the same schema:
 
 ## Reading detection state
 
+In `GET /state`, `settings.model` is the saved choice. Check `detection.loaded` to see which model is running. If it's `null`, the hub can't spot failures and `POST /classify` returns `400`.
+
+| Field | What it tells you |
+|---|---|
+| `detection.downloads` | For each model ID, `installed`, `download_bytes` remaining, whether the download is `resumable`, `required_bytes` and `free_bytes`. A reason in `blocked` means you need more space |
+| `detection.install` | The last download you requested outside the benchmark, or `null`. Includes `model`, `run_id`, `progress` from 0 to 1, `status` (`downloading`, `done`, `cancelled` or `error`) and any `error` message |
+| `detection.benchmark_downloads` | `added_bytes` shows what each missing model adds to the test. Each entry in `choices` lists the `models`, their combined `download_bytes` and `required_bytes`, and whether the selection `fits` |
+| `detection.benchmark.downloading` | Model ID while the benchmark downloads a model, otherwise `null` |
+
 Read `last_result` on the camera for the model's prediction. Read the monitor for alerts at your chosen sensitivity.
 
 Camera object (`GET /cameras` and `GET /cameras/{id}`):
@@ -428,7 +442,7 @@ Monitor object (`GET /monitors` and `GET /monitors/{id}`):
   "on_defect": "pause",        // "none" | "pause" | "cancel"
   "notify": true,
   "pause_on_camera_loss": false, // pause the printer once a camera fault is announced
-  "detecting": true,           // switched on and its printer printing
+  "detecting": true,           // a model is running and the monitor should check this print
   "watching": true,            // detecting with a registered camera, so inferring right now
   "result": {                  // latest score, or null before first inference
     "score": 0.42, "ts": 1720000000.0

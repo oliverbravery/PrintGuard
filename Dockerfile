@@ -54,7 +54,6 @@ COPY --from=web /build/web/dist static/
 ENV PATH="/app/.venv/bin:$PATH" \
     PRINTGUARD_VARIANT=$VARIANT \
     PRINTGUARD_CAMERAS=auto \
-    MODEL_DIR=/app/models \
     DATA_DIR=/data \
     STATIC_DIR=/app/static \
     MEDIAMTX_BINARY=/usr/local/bin/mediamtx \

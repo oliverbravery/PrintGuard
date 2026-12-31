@@ -1,31 +1,32 @@
-"""Stand-ins for the detector weights that aren't in git: small ONNX files with the real inputs and outputs."""
+"""Small test models with the same inputs and outputs as the real ones."""
 
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
+import json
 from typing import Any
 
+import flatbuffers
+import numpy as np
 import pytest
+from ai_edge_litert import schema_py_generated as tflite
 
 from printguard.engine.detector import MODELS
+from printguard.server.model_store import PREVIOUS_FILES
 
-REPO_MODELS = Path(__file__).resolve().parent.parent / "models"
 FLOAT, UINT8, INT64 = 1, 2, 7
-
-
-def needs_weights(model: str) -> Any:
-    """Parametrises a test with a model, skipping it where the real weights haven't been staged."""
-    staged = all((REPO_MODELS / pinned["file"]).is_file() for stage in MODELS[model]["stages"] for pinned in stage["files"])
-    return pytest.param(model, marks=pytest.mark.skipif(not staged, reason="run scripts/stage_models.py to test the weights"))
+SIDES = {"light": 256, "standard": 224}
+SCREEN_SIDE = 256
 
 
 def repin(monkeypatch: pytest.MonkeyPatch, contents: dict[str, bytes]) -> None:
-    """Has every detector expect these contents in the files they name."""
+    """Pins the test files in place of the release weights."""
     pins = {file: {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()} for file, data in contents.items()}
     for model, spec in MODELS.items():
         stages = [{**stage, "files": [{**pinned, **pins.get(pinned["file"], {})} for pinned in stage["files"]]} for stage in spec["stages"]]
         monkeypatch.setitem(MODELS, model, {**spec, "stages": stages})
+    for model, files in PREVIOUS_FILES.items():
+        monkeypatch.setitem(PREVIOUS_FILES, model, [{**pinned, **pins.get(pinned["file"], {})} for pinned in files])
 
 
 def _varint(value: int) -> bytes:
@@ -79,3 +80,81 @@ def tiny_files(stage: dict[str, Any]) -> dict[str, bytes]:
     files = [pinned["file"] for pinned in stage["files"]]
     models = [_model(frame, output, *encoder, *classifier)] if len(files) == 1 else [_model(frame, mean, *encoder), _model(mean, output, *classifier)]
     return dict(zip(files, models, strict=True))
+
+
+def _previous_onnx(side: int, axes: tuple[int, ...], returned: tuple[int, ...]) -> bytes:
+    mean = _message((1, "axes"), *((8, axis) for axis in axes), (20, 7))
+    return _model(
+        _tensor("frame", FLOAT, (1, 3, side, side)),
+        _tensor("output", FLOAT, returned),
+        (1, _message((1, "frame"), (2, "mean"), (4, "ReduceMean"), (5, mean), (5, _message((1, "keepdims"), (3, 0), (20, 2))))),
+        (1, _message((1, "mean"), (2, "output"), (4, "Sigmoid"))),
+    )
+
+
+def _previous_tflite(side: int, axes: tuple[int, ...], returned: tuple[int, ...]) -> bytes:
+    def tensor(name: str, shape: tuple[int, ...], kind: int = tflite.TensorType.FLOAT32, buffer: int = 0) -> Any:
+        made = tflite.TensorT()
+        made.name, made.shape, made.type, made.buffer = name.encode(), list(shape), kind, buffer
+        return made
+
+    def buffer(data: bytes | None = None) -> Any:
+        made = tflite.BufferT()
+        made.data = None if data is None else np.frombuffer(data, np.uint8)
+        return made
+
+    def code(operator: int) -> Any:
+        made = tflite.OperatorCodeT()
+        made.builtinCode = made.deprecatedBuiltinCode = operator
+        made.version = 1
+        return made
+
+    def operation(index: int, inputs: list[int], output: int) -> Any:
+        made = tflite.OperatorT()
+        made.opcodeIndex, made.inputs, made.outputs = index, inputs, [output]
+        return made
+
+    reduce = operation(0, [0, 1], 2)
+    reduce.builtinOptionsType, reduce.builtinOptions = tflite.BuiltinOptions.ReducerOptions, tflite.ReducerOptionsT()
+    graph = tflite.SubGraphT()
+    graph.tensors = [
+        tensor("frame", (1, 3, side, side)),
+        tensor("axes", (len(axes),), tflite.TensorType.INT32, 1),
+        tensor("mean", returned),
+        tensor("output", returned),
+    ]
+    graph.inputs, graph.outputs = [0], [3]
+    graph.operators = [reduce, operation(1, [2], 3)]
+    model = tflite.ModelT()
+    model.version, model.subgraphs = 3, [graph]
+    model.operatorCodes = [code(tflite.BuiltinOperator.MEAN), code(tflite.BuiltinOperator.LOGISTIC)]
+    model.buffers = [buffer(), buffer(np.array(axes, np.int32).tobytes())]
+    builder = flatbuffers.Builder(1024)
+    builder.Finish(model.Pack(builder), b"TFL3")
+    return bytes(builder.Output())
+
+
+def previous_files(model: str) -> dict[str, bytes]:
+    """Builds a 3.2 model whose score follows a frame's mean brightness, for both runtimes."""
+
+    def preprocessing(side: int) -> dict[str, Any]:
+        return {"resize_shortest_edge_px": side, "center_crop_px": side, "normalise_mean": [0.5] * 3, "normalise_std": [0.25] * 3}
+
+    metadata = {
+        "name": model.capitalize(),
+        "preprocessing": preprocessing(SIDES[model]),
+        "screen": {**preprocessing(SCREEN_SIDE), "margin": 0.0},
+        "verify": {"threshold": 0.75},
+    }
+    files = {f"{model}/metadata.json": json.dumps(metadata).encode()}
+    for stage in ("model", "screen", "verify") if model == "standard" else ("model",):
+        shape = (SCREEN_SIDE, (2, 3), (1, 3)) if stage == "screen" else (SIDES[model], (1, 2, 3), (1,))
+        files[f"{model}/{stage}.onnx"] = _previous_onnx(*shape)
+        files[f"{model}/{stage}.tflite"] = _previous_tflite(*shape)
+    return files
+
+
+def every_tiny_file() -> dict[str, bytes]:
+    """Builds the test files keyed by model path."""
+    detectors = {file: data for spec in MODELS.values() for stage in spec["stages"] for file, data in tiny_files(stage).items()}
+    return detectors | previous_files("light") | previous_files("standard")

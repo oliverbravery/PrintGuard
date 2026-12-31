@@ -60,6 +60,7 @@ class Rig:
         registry = SimpleNamespace(schedulable=lambda: self.cameras)
         platform = SimpleNamespace(workers=1, inference_device="fake")
         self.scheduler = Scheduler(platform, registry, lambda camera: {}, evaluate, record, self.errors.append)
+        self.scheduler.model = "standard-3.3"
         self.scheduler.capacity_share = share
 
     async def run(self, seconds: float) -> None:

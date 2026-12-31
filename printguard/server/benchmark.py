@@ -25,13 +25,12 @@ import numpy as np
 from PIL import Image
 
 from ..engine import benchmark, logs, vision
-from ..engine.detector import MODELS, Detector, synthetic, validate
+from ..engine.detector import HEAVY, MODELS, STANDARD, Detector, synthetic, validate
 from .inference import CPU, DetectorSession, cpu_allowance, providers
-from .model_store import HEAVY, ModelStore, _board
+from .model_store import ModelStore, _board
 
 Progress = Callable[[dict[str, Any]], None]
 
-BUNDLED = tuple(model for model in MODELS if model != HEAVY)
 TIMING_REVISION = 2
 """Raise when timings or the rates worked out from them change meaning, so older results are dropped."""
 
@@ -48,6 +47,8 @@ QUIET_CHECKS = 4
 LOAD_MEMORY = 4.0
 COPY_MEMORY = 1.5
 """Memory a model needs while it loads, and for each further copy of it, as multiples of its files."""
+
+NEEDS_STANDARD = "Heavy's test needs Standard's timings. Install Standard to test it"
 
 STOP_WAIT_S = 2.0
 SYNTHETIC_FRAMES = 6
@@ -66,6 +67,10 @@ PI_SLOWS_AT_C = 80.0
 CONDITION_INTERVAL_S = 0.5
 
 logger = logging.getLogger(__name__)
+
+
+class NothingTested(RuntimeError):
+    """No model was available to time."""
 
 
 class ProbeStopped(RuntimeError):
@@ -172,8 +177,8 @@ def device_shapes(cameras: int) -> Iterator[tuple[int, int]]:
 class Probe:
     """Loads one model at a time and times whole checks on it, from the camera's frame to the decision."""
 
-    def __init__(self, model_dir: Path, data_dir: Path) -> None:
-        self._folders = model_dir, data_dir
+    def __init__(self, data_dir: Path) -> None:
+        self._data_dir = data_dir
         self._session: DetectorSession | None = None
         self._model = ""
         self._provider = ""
@@ -190,7 +195,7 @@ class Probe:
             self._session.close()
             self._session = None
         self._warm.clear()
-        self._session = DetectorSession(*self._folders, model, config)
+        self._session = DetectorSession(self._data_dir, model, config)
         self._model, self._provider = model, config["provider"]
 
     def _run(self, stage: int, rgb: np.ndarray) -> np.ndarray:
@@ -275,12 +280,12 @@ class Probe:
         }
 
 
-def _serve(connection: Connection, model_dir: Path, data_dir: Path) -> None:
+def _serve(connection: Connection, data_dir: Path) -> None:
     """Answers the hub's calls until it hangs up. Should memory run out, this process goes before the hub."""
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     if OOM_SCORE.exists():
         OOM_SCORE.write_text("1000")
-    probe = Probe(model_dir, data_dir)
+    probe = Probe(data_dir)
     while True:
         try:
             name, arguments = connection.recv()
@@ -296,10 +301,10 @@ def _serve(connection: Connection, model_dir: Path, data_dir: Path) -> None:
 class ProbeProcess:
     """A ``Probe`` in a spawned process."""
 
-    def __init__(self, model_dir: Path, data_dir: Path) -> None:
+    def __init__(self, data_dir: Path) -> None:
         context = multiprocessing.get_context("spawn")
         self._connection, served = context.Pipe()
-        self._process = context.Process(target=_serve, args=(served, model_dir, data_dir), name="benchmark", daemon=True)
+        self._process = context.Process(target=_serve, args=(served, data_dir), name="benchmark", daemon=True)
         self._process.start()
         served.close()
 
@@ -329,13 +334,12 @@ class Benchmark:
     """Runs the hardware test and keeps its last result.
 
     Args:
-        model_dir: The folder of bundled models.
-        data_dir: The hub's data directory, where the result is saved.
-        store: Installs Heavy when the test includes it.
+        data_dir: The hub's data directory, where the models are and the result is saved.
+        store: Installs the models a test asks for.
     """
 
-    def __init__(self, model_dir: Path, data_dir: Path, store: ModelStore) -> None:
-        self._folders = model_dir, data_dir
+    def __init__(self, data_dir: Path, store: ModelStore) -> None:
+        self._data_dir = data_dir
         self._store = store
         self._path = data_dir / "benchmarks.json"
         self._probe: ProbeProcess | None = None
@@ -349,6 +353,7 @@ class Benchmark:
             "run_id": run_id,
             "camera_count": camera_count,
             "progress": 0.0,
+            "downloading": None,
             "candidates": [],
             "recommendations": dict.fromkeys(benchmark.PRIORITIES),
             "skipped": [],
@@ -357,19 +362,26 @@ class Benchmark:
         }
 
     def _restore(self) -> dict[str, Any] | None:
-        """Reads the saved result, unless the models, runtime or hardware have changed since."""
+        """Restores results if the hardware, runtime and tested models still match."""
         try:
             saved = json.loads(self._path.read_text())
             result = saved["result"]
-            if saved["identity"] != _identity():
-                return None
-            uses_heavy = any(item["model"] == HEAVY for item in result["candidates"])
+            usable = saved["identity"] == _identity() and self._still_installed(result)
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError) as exc:
             logger.warning("the last hardware test could not be read: %s", exc)
             return None
-        return None if uses_heavy and not self._store.status()["installed"] else result
+        return result if usable else None
+
+    def _still_installed(self, result: dict[str, Any]) -> bool:
+        return all(self._store.installed(item["model"]) for item in result["candidates"])
+
+    def drop_missing(self) -> None:
+        """Drops the last result if any model it tested is missing."""
+        if self._completed and not self._still_installed(self._completed):
+            self._completed = None
+            self._state = self._blank("idle", "", 0)
 
     def _save(self, identity: str, diagnostics: dict[str, Any]) -> None:
         partial = self._path.with_suffix(".tmp")
@@ -387,15 +399,16 @@ class Benchmark:
         """
         return dict(self._state)
 
-    async def run(self, camera_count: int, include_heavy: bool, cameras: list[dict[str, Any]], progress: Progress) -> dict[str, Any]:
+    async def run(self, camera_count: int, install: list[str], cameras: list[dict[str, Any]], progress: Progress) -> dict[str, Any]:
         """Tests each model on each device and recommends one for every priority.
 
-        Heavy is only downloaded when asked for, but it's tested whenever it's
-        already installed. Cancelling the task stops the test at once.
+        Every installed 3.3 model is tested, and one that's missing is only
+        downloaded if it's in ``install``. Cancelling the task stops the test
+        at once.
 
         Args:
             camera_count: How many cameras to test for.
-            include_heavy: Whether to install Heavy first if it's missing.
+            install: The models to install first if they're missing.
             cameras: The registered cameras, in registry order.
             progress: Called with the whole benchmark state each time it changes.
 
@@ -409,12 +422,12 @@ class Benchmark:
             progress(self.snapshot())
 
         def stopped(status: str, error: str | None = None, **results: Any) -> None:
-            report(**{**results, **(self._completed or {}), "status": status, "error": error})
+            report(**{**results, **(self._completed or {}), "status": status, "downloading": None, "error": error})
 
         report()
         try:
             identity = await asyncio.to_thread(_identity)
-            results, diagnostics = await self._test(benchmark.workload(camera_count, cameras), include_heavy, report)
+            results, diagnostics = await self._test(benchmark.workload(camera_count, cameras), install, report)
             if results["candidates"]:
                 self._completed = {**self._state, **results, "status": "done", "progress": 1.0, "cameras": cameras}
                 report(**self._completed)
@@ -423,6 +436,8 @@ class Benchmark:
         except asyncio.CancelledError:
             stopped("cancelled")
             raise
+        except NothingTested as exc:
+            stopped("error", str(exc))
         except Exception as exc:
             logger.exception("the hardware test failed")
             stopped("error", logs.describe(exc))
@@ -440,26 +455,43 @@ class Benchmark:
     async def _call(self, name: str, *arguments: Any) -> Any:
         """Calls the test process, starting one if there isn't one or the last one crashed."""
         if self._probe is None:
-            self._probe = ProbeProcess(*self._folders)
+            self._probe = ProbeProcess(self._data_dir)
         try:
             return await self._probe.call(name, *arguments)
         except ProbeStopped:
             await self._stop_probe()
             raise
 
-    async def _models(self, include_heavy: bool, report: Callable[..., None]) -> tuple[list[str], list[dict[str, str]]]:
-        """Installs Heavy if it was asked for, and lists the models to test and any left out."""
+    async def _models(self, install: list[str], report: Callable[..., None]) -> tuple[list[str], list[dict[str, str]]]:
+        """Installs the requested models and reports which ones the hub can test.
+
+        Skip Heavy if Standard failed to install. Its test needs Standard's timings.
+
+        Raises:
+            NothingTested: The download needs more space or no model can run.
+        """
         skipped = []
         await asyncio.to_thread(self._store.refresh)
-        if include_heavy and not self._store.status()["installed"]:
-            report(status="downloading")
+        if not self._store.fits(install):
+            raise NothingTested("Free up space on the hub or choose fewer models")
+        for model in install:
+            if self._store.installed(model) or (model == HEAVY and not self._store.installed(STANDARD)):
+                continue
+            report(status="downloading", downloading=model, progress=0.0)
             try:
-                await self._store.install(lambda update: report(progress=update["progress"]))
+                await self._store.install(model, lambda fraction: report(progress=fraction))
             except Exception as exc:
-                logger.warning("Heavy could not be installed for the hardware test: %s", logs.describe(exc))
-                skipped.append({"model": HEAVY, "reason": logs.describe(exc)})
-            report(status="running", progress=0.0)
-        return [*BUNDLED, *([HEAVY] if self._store.status()["installed"] else [])], skipped
+                logger.warning("%s could not be installed for the hardware test: %s", model, logs.describe(exc))
+                skipped.append({"model": model, "reason": logs.describe(exc)})
+        installed = [model for model in MODELS if self._store.installed(model)]
+        failures = dict.fromkeys(item["reason"] for item in skipped)
+        if STANDARD not in installed and HEAVY in (*installed, *install):
+            installed = [model for model in installed if model != HEAVY]
+            skipped.append({"model": HEAVY, "reason": NEEDS_STANDARD})
+        if not installed:
+            raise NothingTested(". ".join(failures or [item["reason"] for item in skipped]) or "Choose at least one model to download and test")
+        report(status="running", downloading=None, progress=0.0)
+        return installed, skipped
 
     async def _devices(self, models: list[str], skipped: list[dict[str, str]]) -> list[str]:
         """Lists the devices to test, leaving the CPU if a driver stops the others being found."""
@@ -471,14 +503,14 @@ class Benchmark:
             return [CPU.id]
 
     async def _test(
-        self, cameras: list[dict[str, Any]], include_heavy: bool, report: Callable[..., None]
+        self, cameras: list[dict[str, Any]], install: list[str], report: Callable[..., None]
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Times every model on every device, leaving out what fails with its reason.
 
         Returns:
             What the dashboard is told, and the raw readings kept in the file.
         """
-        models, skipped = await self._models(include_heavy, report)
+        models, skipped = await self._models(install, report)
         measurements: list[dict[str, Any]] = []
         conditions = [await asyncio.to_thread(condition)]
         watching = asyncio.create_task(_watch(conditions))
@@ -536,7 +568,7 @@ class Benchmark:
                 views.append(_view(camera))
         shapes = cpu_shapes(cpu_allowance(), len(cameras)) if device == CPU.id else device_shapes(len(cameras))
         if model == HEAVY:
-            screened = [item for item in measurements if item["model"] == BUNDLED[-1]]
+            screened = [item for item in measurements if item["model"] == STANDARD]
             here = [item for item in screened if item["config"]["provider"] == device]
             if not here:
                 raise ValueError("Heavy needs Standard, which couldn't run here")

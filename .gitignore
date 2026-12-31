@@ -15,6 +15,7 @@ plugins/*.zip
 .claude/settings.local.json
 auto.key
 auto.crt
-/models/*-3.3/
+/models/*/
 *.onnx
 *.onnx.gz
+*.tflite

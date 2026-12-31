@@ -228,17 +228,22 @@ class FakePlatform:
         self.model = "standard"
         self.inference: dict[str, Any] | None = None
         self.stages: list[int] = []
-        self.heavy_installed = False
-        self.rescans = 0
+        self.installed = {"light", "standard", "light-3.3", "standard-3.3"}
+        self.on_disk: set[str] | None = None
+        self.installs: list[str] = []
+        self.install_finishes = asyncio.Event()
+        self.install_error: Exception | None = None
         self.benchmark_state: dict[str, Any] = {"status": "idle"}
         self.benchmark_candidates: list[dict[str, Any]] = []
-        self.benchmark_calls: list[tuple[int, bool, list[dict[str, Any]]]] = []
+        self.benchmark_calls: list[tuple[int, list[str], list[dict[str, Any]]]] = []
         self.benchmark_finishes = asyncio.Event()
         self.files = FakeFileStore()
         self.notices: list[Notice] = []
 
     async def configure(self, settings: dict[str, Any], *, swapping: AbstractAsyncContextManager[None] = nullcontext()) -> None:
         """Records the selected model, its configuration and the runtime it runs on, ONNX for ``auto``."""
+        if settings["model"] not in self.installed:
+            raise FileNotFoundError(settings["model"])
         async with swapping:
             self.inference = settings["inference"]
             self.model = settings["model"]
@@ -279,12 +284,32 @@ class FakePlatform:
         return detector_vector(self.model, index, self.failing)
 
     def detection_info(self) -> dict[str, Any]:
-        heavy = {"installed": self.heavy_installed, "download_bytes": 1, "required_bytes": 1, "free_bytes": 1, "blocked": None, "estimated_fps": None}
-        return {"heavy": heavy, "benchmark": dict(self.benchmark_state)}
+        downloads = {
+            model: {
+                "installed": model in self.installed,
+                "download_bytes": 0 if model in self.installed else 1_000_000,
+                "resumable": False,
+                "required_bytes": 0 if model in self.installed else 2_000_000,
+                "free_bytes": 3_000_000,
+                "blocked": None,
+                "estimated_fps": None,
+            }
+            for model in ("light-3.3", "standard-3.3", "heavy-3.3", "light", "standard")
+        }
+        return {"downloads": downloads, "benchmark_downloads": {"added_bytes": {}, "choices": []}, "benchmark": dict(self.benchmark_state)}
 
-    async def benchmark(self, camera_count: int, include_heavy: bool, cameras: list[dict[str, Any]], progress: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+    async def install_model(self, model: str, progress: Callable[[float], None]) -> None:
+        """Gets half way, then waits for ``install_finishes`` before it installs the model or raises ``install_error``."""
+        self.installs.append(model)
+        progress(0.5)
+        await self.install_finishes.wait()
+        if self.install_error:
+            raise self.install_error
+        self.installed.add(model)
+
+    async def benchmark(self, camera_count: int, install: list[str], cameras: list[dict[str, Any]], progress: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         """Runs until ``benchmark_finishes`` is set, then finds ``benchmark_candidates``."""
-        self.benchmark_calls.append((camera_count, include_heavy, cameras))
+        self.benchmark_calls.append((camera_count, install, cameras))
 
         def report(**changes: Any) -> None:
             self.benchmark_state = {**self.benchmark_state, **changes}
@@ -300,8 +325,9 @@ class FakePlatform:
         return dict(self.benchmark_state)
 
     def rescan_models(self) -> None:
-        self.rescans += 1
-        self.heavy_installed = True
+        """Finds what is ``on_disk``."""
+        if self.on_disk is not None:
+            self.installed = set(self.on_disk)
 
     async def discover_cameras(self) -> list[dict[str, Any]]:
         return list(self.devices)

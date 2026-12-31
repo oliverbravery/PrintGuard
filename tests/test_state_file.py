@@ -231,7 +231,7 @@ def test_a_data_directory_the_hub_may_not_write_stops_the_hub_with_the_owner_nam
     tmp_path.chmod(0o500)
     try:
         with pytest.raises(RuntimeError, match="could not be created .*belongs to .*belong to the user the hub runs as"):
-            ServerPlatform(Path("models"), tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
+            ServerPlatform(tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
     finally:
         tmp_path.chmod(0o700)
 
@@ -244,7 +244,7 @@ def test_a_data_directory_that_already_holds_prints_but_cannot_be_written_stops_
     tmp_path.chmod(0o500)
     try:
         with pytest.raises(RuntimeError, match="could not be created .*belongs to .*belong to the user the hub runs as") as raised:
-            ServerPlatform(Path("models"), tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
+            ServerPlatform(tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
     finally:
         tmp_path.chmod(0o700)
 
@@ -259,7 +259,7 @@ def test_a_data_directory_that_cannot_be_created_names_the_owner_of_the_parent_t
     tmp_path.chmod(0o500)
     try:
         with pytest.raises(RuntimeError, match=f"{tmp_path / 'data'} does not exist and {tmp_path} belongs to .*belong to the user the hub runs as"):
-            ServerPlatform(Path("models"), tmp_path / "data", "http://localhost:9997", "rtsp://localhost:8554")
+            ServerPlatform(tmp_path / "data", "http://localhost:9997", "rtsp://localhost:8554")
     finally:
         tmp_path.chmod(0o700)
 
@@ -285,7 +285,7 @@ def test_a_state_file_holding_numbers_that_are_not_finite_loads_without_them_and
 async def test_stopping_the_hub_writes_the_state_still_queued(tmp_path, monkeypatch) -> None:
     """A save is queued behind the one being written, and the process ending must not drop it."""
     monkeypatch.setenv("PRINTGUARD_PLUGINS", "off")
-    platform = ServerPlatform(Path("models"), tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
+    platform = ServerPlatform(tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
     platform.save_state({"settings": {"theme": "dark"}})
     await platform.close()
 

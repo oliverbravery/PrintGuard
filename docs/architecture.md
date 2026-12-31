@@ -89,9 +89,10 @@ All routes enforce [host and origin checking](deployment.md#host-and-origin-chec
 | `default_inference(profile)` | Returns the CPU settings for a detector profile |
 | `pinned()` | Keeps one runtime for the whole `/classify` request |
 | `run_stage(index, rgb)` | Runs one stage of a 3.3 detector and returns its score and patch map |
-| `detection_info()` | Returns the Heavy download status and the last benchmark |
-| `benchmark(camera_count, include_heavy, cameras, progress)` | Times synthetic images with the hub's camera settings and reports progress |
-| `rescan_models()` | Checks an offline Heavy installation |
+| `detection_info()` | Returns the installed models, download sizes and last benchmark |
+| `install_model(model, progress)` | Downloads and checks the files the model still needs |
+| `benchmark(camera_count, install, cameras, progress)` | Installs the requested models and times synthetic images with the hub's camera settings |
+| `rescan_models()` | Checks files copied into the hub's model folder |
 | `take_notices()` | Drains `Notice` events raised by background hub threads (e.g. skipped GPU accelerator, unavailable/recovered live view). Polled by the engine ticker as `warning` events and read at boot into `startup_warnings` |
 | `screen(rgb)` | Decides whether to run Standard 3.2's main detector on this view |
 | `confirm(rgb)` | Checks the whole view for Standard 3.2 and returns the highest alert threshold it supports |
@@ -145,7 +146,7 @@ Every command accepted by `Engine._handlers`:
 | Printers | `printer.add`, `printer.update`, `printer.remove`, `printer.action`, `printer.heat`, `printer.test`, `printer.cameras.refresh` |
 | Prints | `print.add`, `print.update`, `print.remove`, `print.start` |
 | Monitors | `monitor.add`, `monitor.update`, `monitor.verification`, `monitor.remove` |
-| Detection | `benchmark.start`, `benchmark.cancel`, `benchmark.apply`, `models.rescan` |
+| Detection | `benchmark.start`, `benchmark.cancel`, `benchmark.apply`, `models.install`, `models.cancel`, `models.rescan` |
 | History | `history.get`, `snapshot.get`, `review.get`, `review.add`, `review.bed`, `review.send`, `review.retry`, `review.dismiss`, `review.delete`, `recording.frame`, `recording.delete` |
 | Plugins | `plugin.install`, `plugin.remove`, `plugin.update`, `plugin.code`, `plugin.catalogue`, `plugin.page`, `plugin.http`, `plugin.socket`, `plugin.call`, `plugin.answer`, `plugin.publish`, `plugin.secrets`, `plugin.oauth`, `plugin.effect` |
 | System | `settings.update`, `notify.test`, `notify.send`, `token.create`, `token.remove`, `update.check`, `update.releases`, `update.install`, `report.send`, `report.bundle` |
@@ -185,8 +186,8 @@ Fields inside `state_event()` ([`engine/engine.py`](../printguard/engine/engine.
 |---|---|
 | `host`, `version`, `update`, `installs_updates` | Deployment target, package version, release check status (`null` until checked, with `ready` naming a downloaded release) and whether the hub installs its own updates |
 | `cameras`, `printers`, `prints`, `tokens`, `plugins` | Public registry views (no token hashes, no plugin code/secret values, no adapter secrets, no Bambu access codes, URLs redacted) |
-| `monitors` | Monitor settings, `effective_threshold`, `detecting` (switched on and its printer printing), `watching` (detecting with a registered camera), latest `result` and active `alert` |
-| `detection` | Model settings and saved print results, Heavy installation status and [benchmark results](#running-a-benchmark) |
+| `monitors` | Monitor settings, `effective_threshold`, `detecting` (the monitor needs to check a print and a model is running), `watching` (detecting with a registered camera), latest `result` and active `alert` |
+| `detection` | Model settings and saved print results, the running model, downloads and [benchmark results](#running-a-benchmark) |
 | `reviews`, `feedback_hub` | Per-print frame/recording summaries and review statuses, plus the public half of the hub's training token |
 | `startup_warnings` | Boot-time warnings (skipped GPU, reset setting, dropped record) retained until restart and toasted once per page load |
 | `settings` | Public settings (notifier configs without secrets, MQTT without password, theme/custom themes/glass/layout, model, runtime, catalogue URL, grace period, preheat presets, update check and automatic installs, skipped release, the last release whose highlights were shown, feedback/recording settings) |
@@ -354,17 +355,23 @@ Each stage keeps its previous two readings and the lowest value so far for each 
 
 The dashboard gets a score from 0 to 1. At the recommended sensitivity the threshold is 0.5. Before an automatic pause or cancellation, [another frame must confirm the fault](monitoring.md#how-a-defect-becomes-an-alert) 2 to 20 seconds later. [Second opinion](notifications.md#checking-an-alert) can still dismiss the alert.
 
+### Installing a model
+
+`settings.model` is the saved choice. `detection.loaded` is the model checking prints, or `null` if none is running. A hub can still show the camera and follow a print without a model. If a monitor needs to watch the print, the watchdog reports the gap. A missing model doesn't count as camera loss.
+
+`models.install` asks the hub to fetch the files from GitHub Releases or a [local folder](deployment.md#installing-models-offline). The hub can resume interrupted downloads. It checks each file's size and SHA-256 before moving it into place under `DATA_DIR/models/`. Heavy and Standard share two files.
+
+Use `models.cancel` to stop a download and `models.rescan` to check files copied into place. Use `settings.update` to select an installed model. You can start detection during a print if no model is running.
+
 ### Running a benchmark
 
-`benchmark.start` takes `camera_count` and `include_heavy`. It simulates that many cameras using synthetic images and each camera's adjustments and detection rate. Starting detection cancels the test. To cancel it yourself, send `benchmark.cancel` with the current `run_id`.
+`benchmark.start` takes `camera_count` and an optional `install` list of model IDs. An empty list tests the installed 3.3 models without downloading anything. The hub simulates each camera using synthetic images with that camera's adjustments and detection rate. Starting detection cancels the test. To cancel it yourself, send `benchmark.cancel` with the current `run_id`.
 
 Each worker times at least three full checks unless the round times out. The [rate estimate](hardware.md#benchmarking-your-hub) accounts for missed checks and how often the second stage ran on saved prints. Changing the timing calculation invalidates older results.
 
 The dashboard reads `detection.benchmark` from the `state` event. A completed run includes estimates per camera and recommendations for `speed`, `balanced` and `accuracy`. Changing priority reuses the timings. `benchmark.apply` takes `run_id`, `candidate_id` and `priority`. The hub checks the cameras again before applying the result.
 
 If the test stops, the last completed results keep their original `run_id`. The dashboard hides results marked `stale` and warns if the hub reports `slowed`.
-
-`models.rescan` checks the size and SHA-256 of a manually installed copy of Heavy before making it available.
 
 ### How Standard 3.2 checks a frame
 
@@ -499,7 +506,7 @@ The Worker enforces all limits via a single Durable Object. Failed/rate-limited 
 
 ## Failing safely
 
-Inference gating lives in [`monitors.monitor_watching`](../printguard/engine/monitors.py):
+[`monitors.monitor_watching`](../printguard/engine/monitors.py) decides whether a monitor should check a print. A missing model stops inference, but the print still holds up automatic updates.
 
 | Linked printer state | Watched? | Reasoning |
 |---|---|---|
@@ -532,7 +539,9 @@ stateDiagram-v2
     end note
 ```
 
-The watchdog monitors four conditions: missing/offline watched camera, stalled camera (online with no completed inference for `STALL_GRACE_S` = 30 s), low coverage (<90% frame delivery over the last 10 minutes), and unreadable printer state while watching. Standby monitors forget prior camera faults so the next print gets a fresh grace period, and so does a print swapped in while the camera is down. A monitor with `pause_on_camera_loss` pauses its printer when an offline, stalled or missing camera is first announced, through the same retries as a defect pause. It never resumes the print, and after an outage it keeps the camera capturing, though nothing is inferred on it, and sends a recovery once the camera has held online for `RECOVER_HOLD_S`.
+The watchdog warns if a model isn't running, a camera is missing or offline, or a printer stops reporting. While a model is running it also checks for stalls (no completed inference for 30 seconds) and low coverage (under 90% frame delivery over 10 minutes).
+
+Standby monitors forget prior camera faults so the next print gets a fresh grace period, and so does a print swapped in while the camera is down. A monitor with `pause_on_camera_loss` pauses its printer when an offline, stalled or missing camera is first announced, through the same retries as a defect pause. It never resumes the print, and after an outage it keeps the camera capturing, though nothing is inferred on it, and sends a recovery once the camera has held online for `RECOVER_HOLD_S`.
 
 Fault warnings (both dashboard toasts and push notifications) wait for `settings.fault_grace_s` (default 120 s, clamped 30 to 900 s), repeat every 30 minutes while unresolved, and suppress flapping by doubling recovery hold times from 1 minute up to 15 minutes. Camera re-attach runs on its own timer so longer grace periods never slow down recovery. A stall that transitions into a disconnect consolidates into one fault. Nothing in the alert path uses silent `except: pass`.
 
@@ -648,7 +657,6 @@ User settings live in `state.json`, and deployment variables are in [Deployment]
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `MODEL_DIR` | Directory containing per-model subfolders | `models/` |
 | `STATIC_DIR` | Built frontend directory | `web/dist` |
 | `MEDIAMTX_BINARY` | MediaMTX binary (`>= 1.19.0`) supervised by the hub with random per-boot API/read credentials (unset = use external MediaMTX) | Unset |
 | `MEDIAMTX_CONFIG` | MediaMTX config file (hub appends its login as the 2nd `authInternalUsers` entry, so custom configs must define exactly 1 entry there) | `mediamtx.yml` |
@@ -707,7 +715,7 @@ printguard/
     platform.py      hub Platform implementation
     public_network.py DNS-pinning public-only client for plugins without net:local
     benchmark.py     isolated hardware tests and saved results
-    model_store.py   optional model downloads and verification
+    model_store.py   model downloads and verification
     inference.py     model loading, runtime selection and worker benchmarking
     events.py        per-WebSocket event queue with state/result conflation
     publish.py       RTSP publisher for browser, MJPEG, USB and Bambu feeds
@@ -730,8 +738,8 @@ web/                 React + Tailwind dashboard (presentation only)
   scripts/           static plugin permission linter
 feedback-worker/     Cloudflare Worker + R2 training inbox and pull script
 plugins/             official plugins, catalogue.json, plugin.d.ts, schema.py and pin.py
-models/              bundled models, Heavy download details and the model licences
-scripts/             prepare and check detector files and package the Heavy download
+models/              model licences and notices
+scripts/             check detector files and prepare the model release
 tests/               pytest suite (engine simulation, adapters, hub, plugin sandbox) and saved_states/ from earlier releases
 packaging/           PyInstaller spec, build.sh (PyInstaller, then Velopack's vpk), notarise.sh, macOS entitlements, Windows config and the SignPath artifact configuration
 templates/           Unraid Community Applications template

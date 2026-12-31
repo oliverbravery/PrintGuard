@@ -81,7 +81,6 @@ UPDATE_INSTALL_GRACE_S = 3600.0
 RUNTIME_DRAIN_TIMEOUT_S = 10.0
 INFERENCE_SETTINGS = ("model", "inference_runtime")
 """The settings a user can change that the platform loads detection with, so changing one reloads it."""
-FRESH_MODEL = "standard-3.3"
 BENCHMARK_CAMERAS_MAX = 64
 DETECTOR_MODELS = {
     model: {
@@ -136,6 +135,8 @@ UNSAVED_COMMANDS = frozenset(
         "report.bundle",
         "benchmark.start",
         "benchmark.cancel",
+        "models.install",
+        "models.cancel",
         "plugin.code",
         "plugin.catalogue",
         "plugin.page",
@@ -216,6 +217,8 @@ class Engine:
         self._send_requests: dict[str, list[Any]] = {}
         self._detections: dict[str, _Detection] = {}
         self._benchmark: asyncio.Task[None] | None = None
+        self._install: asyncio.Task[None] | None = None
+        self._install_state: dict[str, Any] | None = None
         self._results: dict[str, dict[str, float]] = {}
         self._result_emitted_at: dict[str, float] = {}
         self.tokens = TokenRegistry()
@@ -294,6 +297,8 @@ class Engine:
             "benchmark.start": self._cmd_benchmark_start,
             "benchmark.cancel": self._cmd_benchmark_cancel,
             "benchmark.apply": self._cmd_benchmark_apply,
+            "models.install": self._cmd_models_install,
+            "models.cancel": self._cmd_models_cancel,
             "models.rescan": self._cmd_models_rescan,
             "token.create": self._cmd_token_create,
             "token.remove": self._cmd_token_remove,
@@ -331,8 +336,9 @@ class Engine:
         from, and any other would refuse every edit after it. A hub with no
         saved state installs its updates automatically, while one saved before
         that setting existed keeps installing them by hand until it is turned on.
-        New hubs start on Standard 3.3. Hubs saved before the model picker
+        New hubs have Standard 3.3 selected. Hubs saved before the model picker
         keep Standard 3.2. Light 3.2 keeps Legacy's threshold and streak rule.
+        A missing model stays selected until the user chooses another.
         A hub with no saved state has also seen its own version's highlights, so
         only a hub that was updated is shown what's new.
         """
@@ -341,14 +347,14 @@ class Engine:
             **SETTINGS_DEFAULTS,
             "auto_update": not persisted,
             "whats_new_seen": "" if persisted else self.platform.version,
-            **({} if persisted else {"model": FRESH_MODEL}),
+            **({} if persisted else {"model": detector.STANDARD}),
         }
         self.settings.update({k: v for k, v in persisted.get("settings", {}).items() if k in SETTINGS_DEFAULTS})
         warnings = []
         replacing_legacy = self.settings["model"] == "legacy"
         if replacing_legacy:
             self.settings["model"] = "light"
-            warnings.append("Legacy has been removed. You're now using Light 3.2 with your saved alert settings.")
+            warnings.append("I removed Legacy. Your alert settings now apply to Light 3.2.")
         for key, check in CHECKS.items():
             try:
                 self.settings[key] = check(self.settings[key])
@@ -367,7 +373,6 @@ class Engine:
         await self._load_detection()
         for notice in self.platform.take_notices():
             self._warn_at_start(notice.message)
-        self.scheduler.reset()
         self.feedback_token = persisted.get("feedback_token")
         restorers: dict[str, Callable[[dict[str, Any]], None]] = {
             "tokens": lambda record: self.tokens.add(Token(**stored_token(record))),
@@ -436,33 +441,42 @@ class Engine:
         return config is None or (model in detector.MODELS and config["profile"] in detector.MODELS[model]["profiles"])
 
     async def _load_detection(self) -> None:
-        """Loads the saved setup, falling back so the hub still starts watching.
-
-        A benchmarked setup can name a graphics card that has gone, and Heavy's
-        download can be missing. The settings follow each fallback, so they
-        always name what is running. A profile other than the normal one is
-        kept, since the alert thresholds go with it.
-        """
-        fallbacks = []
-        if self.settings["inference"]:
-            inference = None if self._profile == "normal" else self.platform.default_inference(self._profile)
-            fallbacks.append(({"inference": inference}, "PrintGuard is using the default CPU settings"))
-        if self.settings["model"] == detector.HEAVY:
-            fallbacks.append(({"model": FRESH_MODEL, "inference": None}, "Heavy could not be loaded. PrintGuard is using Standard"))
-        warning = None
-        while True:
-            try:
-                await self.platform.configure(self.settings)
-                break
-            except Exception as exc:
-                if not fallbacks:
-                    raise
-                changes, explanation = fallbacks.pop(0)
-                self.settings.update(changes)
-                warning = f"{explanation}: {logs.describe(exc)}"
+        """Starts the hub even if the selected model is missing or fails to load."""
+        if not self._installed(self.settings["model"]):
+            logger.warning("%s isn't installed. Detection is off", self.settings["model"])
+            return
+        try:
+            warning = await self._activate({})
+        except Exception as exc:
+            warning = f"PrintGuard couldn't load the model. Detection is off. {logs.describe(exc)}"
         if warning:
             self._warn_at_start(warning)
-        self._share_capacity()
+
+    def _installed(self, model: str) -> bool:
+        return self.platform.detection_info()["downloads"][model]["installed"]
+
+    async def _activate(self, chosen: dict[str, Any], still_applies: Callable[[], object] = lambda: None) -> str | None:
+        """Loads a model with the requested settings before switching to it.
+
+        If the benchmark used hardware that's no longer available, the first
+        load can retry on the CPU. Keep the profile for its alert thresholds.
+
+        Args:
+            chosen: The inference settings to change.
+            still_applies: Raises once the choice should no longer be made.
+
+        Returns:
+            A warning if the hub had to switch to the CPU, otherwise None.
+        """
+        try:
+            await self.platform.configure({**self.settings, **chosen}, swapping=self._swapping(chosen, still_applies))
+            return None
+        except Exception as exc:
+            if self.scheduler.model or "inference" in chosen or not self.settings["inference"]:
+                raise
+            chosen = {**chosen, "inference": None if self._profile == "normal" else self.platform.default_inference(self._profile)}
+            await self.platform.configure({**self.settings, **chosen}, swapping=self._swapping(chosen, still_applies))
+            return f"PrintGuard is using the default CPU settings: {logs.describe(exc)}"
 
     def _share_capacity(self) -> None:
         """Has the scheduler keep back what a benchmark did when it worked out the rates of the setup in use."""
@@ -654,7 +668,7 @@ class Engine:
                 {
                     **monitor,
                     "effective_threshold": self.alert_threshold(monitor),
-                    "detecting": monitor_watching(monitor, self.printers),
+                    "detecting": self.scheduler.model is not None and monitor_watching(monitor, self.printers),
                     "watching": self._watching(monitor),
                     "result": self._results.get(monitor["id"]),
                 }
@@ -677,11 +691,15 @@ class Engine:
         }
 
     def _detection(self) -> dict[str, Any]:
-        """Describes the detectors and the last benchmark, which is ``stale`` once its results are for other cameras than these."""
+        """Describes the detectors, their files and the last benchmark.
+
+        ``loaded`` is the running model ID or None. ``install`` tracks the last
+        manual download. Changing the camera setup marks the benchmark stale.
+        """
         info = self.platform.detection_info()
         result = info["benchmark"]
         stale = bool(result.get("candidates")) and not benchmark.valid_for(result, self._camera_workloads())
-        return {**info, "benchmark": {**result, "stale": stale}, "models": DETECTOR_MODELS}
+        return {**info, "loaded": self.scheduler.model, "install": self._install_state, "benchmark": {**result, "stale": stale}, "models": DETECTOR_MODELS}
 
     def recent_events(self) -> list[dict[str, Any]]:
         """Returns the retained tail of alert, warning and error events."""
@@ -898,7 +916,12 @@ class Engine:
         is scored square by square, or whole by a detector, which gives it no
         history and adds nothing to a camera's. Every square goes through the
         model in use when the first did, whatever is switched to meanwhile.
+
+        Raises:
+            RuntimeError: If no model is running or the image can't be read.
         """
+        if self.scheduler.model is None:
+            raise RuntimeError("No detection model is running. Choose one under Detection in Settings")
         rgb = await self.platform.decode_jpeg(data)
         if rgb is None:
             raise RuntimeError("could not decode image")
@@ -1099,14 +1122,18 @@ class Engine:
         """The version downloaded and waiting to be installed, unless the user skipped it."""
         return self.downloaded_update if self.downloaded_update != self.settings["skipped_version"] else None
 
-    def _watching(self, monitor: dict[str, Any]) -> bool:
-        """Whether a monitor is scoring frames right now."""
+    def _should_watch(self, monitor: dict[str, Any]) -> bool:
+        """Whether the monitor needs camera frames, even without a model."""
         return monitor_watching(monitor, self.printers) and self.cameras.get(monitor["camera_id"]) is not None
 
+    def _watching(self, monitor: dict[str, Any]) -> bool:
+        """Whether a monitor is scoring frames right now."""
+        return self.scheduler.model is not None and self._should_watch(monitor)
+
     def _holds_a_print(self, monitor: dict[str, Any]) -> bool:
-        """Whether a monitor is watching a print, or its printer holds one paused, perhaps by this hub after a defect, or still preparing."""
+        """Whether a monitor has a print to watch, or its printer holds one paused, perhaps by this hub after a defect, or still preparing."""
         printer = self.printers.get(monitor["printer_id"] or "")
-        return self._watching(monitor) or (monitor_on(monitor) and printer is not None and printer.reported_status in ("paused", "preparing"))
+        return self._should_watch(monitor) or (monitor_on(monitor) and printer is not None and printer.reported_status in ("paused", "preparing"))
 
     async def _install_update_when_idle(self) -> None:
         """Restarts into a downloaded update while the hub installs its own, once no monitor holds a print.
@@ -2426,11 +2453,12 @@ class Engine:
 
         One switch runs at a time and starts from what the last one left.
 
-        Nothing is switched under a print. The new model can take a while to
-        load, so that and ``still_applies`` are asked again right before it
-        takes over. The load itself is never cut short, and
-        ``settings.update`` is a finishing command so that holds when its
-        issuer goes away.
+        Nothing is switched under a print. With no model running there's
+        nothing to switch from, so one can be started at any time, though only
+        by naming it. The new model can take a while to load, so the print and
+        ``still_applies`` are asked about again right before it takes over. The
+        load itself is never cut short, and ``settings.update`` is a finishing
+        command so that holds when its issuer goes away.
 
         Args:
             chosen: The inference settings to change.
@@ -2438,22 +2466,28 @@ class Engine:
 
         Raises:
             RuntimeError: If a monitored print is under way or about to be, a
-                benchmark is running, Heavy is not installed or an inference
+                benchmark is running, the model is not installed or an inference
                 did not finish, so nothing was switched.
         """
         async with self._switching:
             still_applies()
-            if all(self.settings[key] == value for key, value in chosen.items()):
+            running = self.scheduler.model
+            if running:
+                nothing_to_do = all(self.settings[key] == value for key, value in chosen.items())
+            else:
+                nothing_to_do = "model" not in chosen
+            if nothing_to_do:
                 return
             if "model" in chosen and chosen["model"] != self.settings["model"]:
                 chosen = {"inference": None, **chosen}
-            if printer := self._monitored_print():
+            if running and (printer := self._monitored_print()):
                 raise RuntimeError(f"{printer.name} may still be printing. Wait for the print to finish or stop its monitor before switching.")
             if self._benchmarking:
                 raise RuntimeError("A benchmark is running. Wait for it to finish before switching.")
-            if chosen.get("model") == detector.HEAVY and not self.platform.detection_info()["heavy"]["installed"]:
-                raise RuntimeError("Heavy is not installed. Run the benchmark with Heavy selected to download it.")
-            await self.platform.configure({**self.settings, **chosen}, swapping=self._swapping(chosen, still_applies))
+            if not self._installed(chosen.get("model", self.settings["model"])):
+                raise RuntimeError("Download this model before using it.")
+            if warning := await self._activate(chosen, still_applies):
+                self.emit({"event": "warning", "message": warning, "recovered": False})
 
     @asynccontextmanager
     async def _swapping(self, chosen: dict[str, Any], still_applies: Callable[[], object]) -> AsyncIterator[None]:
@@ -2477,11 +2511,12 @@ class Engine:
         try:
             async with self.scheduler.drained(RUNTIME_DRAIN_TIMEOUT_S):
                 still_applies()
-                if self._monitored_print():
+                if self.scheduler.model and self._monitored_print():
                     raise RuntimeError("A print started while the model was loading. Try again when it finishes.")
                 yield
                 scored_by = self.settings["model"], self._profile
                 self.settings = {**self.settings, **chosen}
+                self.scheduler.model = self.settings["model"]
                 self._share_capacity()
                 self._detections.clear()
                 if (self.settings["model"], self._profile) != scored_by:
@@ -2522,25 +2557,30 @@ class Engine:
         Its progress is in ``detection.benchmark`` of the state event.
 
         Raises:
-            ValueError: If the camera count or the Heavy choice is not one.
-            RuntimeError: If one is running already, the model is being
-                switched or a monitor is watching or about to.
+            ValueError: The camera count or model list is invalid, there's
+                nothing to test or Heavy needs Standard's timings.
+            RuntimeError: Another model task is running or a monitor needs
+                to check a print.
         """
-        camera_count, include_heavy = message.get("camera_count"), message.get("include_heavy", False)
+        camera_count, install = message.get("camera_count"), message.get("install", [])
         if type(camera_count) is not int or not 1 <= camera_count <= BENCHMARK_CAMERAS_MAX:
             raise ValueError(f"camera_count is a whole number from 1 to {BENCHMARK_CAMERAS_MAX}")
-        if not isinstance(include_heavy, bool):
-            raise ValueError("include_heavy is true or false")
-        if self._benchmarking:
-            raise RuntimeError("A benchmark is already running")
+        if not isinstance(install, list) or not all(isinstance(model, str) and model in detector.MODELS for model in install):
+            raise ValueError(f"install is a list of {', '.join(detector.MODELS)}")
+        tested = {model for model in detector.MODELS if model in install or self._installed(model)}
+        if not tested:
+            raise ValueError("Choose at least one model to download and test.")
+        if detector.STANDARD not in tested and (detector.HEAVY in install or tested == {detector.HEAVY}):
+            raise ValueError("Heavy's test needs Standard's timings. Include Standard too.")
+        self._require_no_model_task()
         if self._switching.locked():
             raise RuntimeError("Wait for the new model to load before running the benchmark.")
         if self._monitoring_wanted():
             raise RuntimeError("Wait for the print to finish or stop monitoring before running the benchmark.")
-        self._benchmark = self._hold("the benchmark", self._run_benchmark(camera_count, include_heavy))
+        self._benchmark = self._hold("the benchmark", self._run_benchmark(camera_count, [model for model in detector.MODELS if model in install]))
         await asyncio.sleep(0)
 
-    async def _run_benchmark(self, camera_count: int, include_heavy: bool) -> None:
+    async def _run_benchmark(self, camera_count: int, install: list[str]) -> None:
         """Runs a benchmark, telling every dashboard when it moves on. The state refresh carries its progress in between."""
         status = None
 
@@ -2550,7 +2590,7 @@ class Engine:
                 status = update["status"]
                 self._broadcast(self.state_event())
 
-        await self.platform.benchmark(camera_count, include_heavy, self._camera_workloads(), progress)
+        await self.platform.benchmark(camera_count, install, self._camera_workloads(), progress)
 
     def _camera_workloads(self) -> list[dict[str, Any]]:
         return [camera.workload() for camera in self.cameras.values()]
@@ -2599,8 +2639,79 @@ class Engine:
         await self._switch_inference({"model": candidate["model"], "inference": config}, still_applies=measured)
         self.settings = {**self.settings, "detection_priority": priority}
 
+    @property
+    def _installing(self) -> bool:
+        return self._install is not None and not self._install.done()
+
+    def _require_no_model_task(self) -> None:
+        """Prevents two tasks from changing the same model files.
+
+        Raises:
+            RuntimeError: If a benchmark or a download is running.
+        """
+        if self._benchmarking:
+            raise RuntimeError("A benchmark is already running")
+        if self._installing:
+            raise RuntimeError("A model is already being downloaded")
+
+    async def _cmd_models_install(self, message: dict[str, Any]) -> None:
+        """Starts downloading a model in the background, without switching to it.
+
+        Follow the download in ``detection.install``.
+
+        Raises:
+            ValueError: If there is no such model.
+            RuntimeError: If a benchmark or another download is running.
+        """
+        model = message.get("model")
+        if not isinstance(model, str) or model not in self.platform.detection_info()["downloads"]:
+            raise ValueError(f"there is no {model!r} model")
+        self._require_no_model_task()
+        self._install_state = {"model": model, "run_id": uuid.uuid4().hex, "status": "downloading", "progress": 0.0, "error": None}
+        self._install = self._hold("the model download", self._run_install(model))
+        await asyncio.sleep(0)
+
+    async def _run_install(self, model: str) -> None:
+        """Reports download progress with each state update and broadcasts the outcome."""
+
+        def update(**changes: Any) -> None:
+            self._install_state = {**self._install_state, **changes}
+
+        try:
+            await self.platform.install_model(model, lambda fraction: update(progress=fraction))
+            update(status="done", progress=1.0)
+        except asyncio.CancelledError:
+            update(status="cancelled")
+            raise
+        except Exception as exc:
+            logger.warning("the %s model could not be installed: %s", model, logs.describe(exc))
+            update(status="error", error=self._scrubbed(logs.describe(exc)))
+        finally:
+            self._broadcast(self.state_event())
+
+    async def _cmd_models_cancel(self, message: dict[str, Any]) -> None:
+        """Cancels the current download and keeps partial files for the next attempt.
+
+        Raises:
+            LookupError: If a later download has replaced it, or there has been none.
+            RuntimeError: If it has already ended.
+        """
+        run_id = message.get("run_id")
+        if not self._install_state or self._install_state["run_id"] != run_id:
+            raise LookupError(f"no model download {run_id}")
+        if not self._installing:
+            raise RuntimeError("That download has already ended")
+        self._install.cancel()
+        await asyncio.wait({self._install})
+
     async def _cmd_models_rescan(self, message: dict[str, Any]) -> None:
-        """Looks for a model put in the data directory by hand."""
+        """Checks for models added to or removed from the data directory.
+
+        Raises:
+            ValueError: If a file there is not the one PrintGuard expects.
+            RuntimeError: If a benchmark or a download is running.
+        """
+        self._require_no_model_task()
         await asyncio.to_thread(self.platform.rescan_models)
 
     async def _cmd_token_create(self, message: dict[str, Any]) -> None:

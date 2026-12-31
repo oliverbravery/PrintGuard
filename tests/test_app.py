@@ -570,14 +570,13 @@ async def test_failed_startup_stops_the_streaming_server(monkeypatch, tmp_path) 
     streamer.stop.assert_awaited_once()
 
 
-async def test_a_proxy_in_the_environment_is_never_sent_the_hubs_calls_to_its_own_streaming_server(tmp_path, monkeypatch, tiny_models, unvalidated) -> None:
+async def test_a_proxy_in_the_environment_is_never_sent_the_hubs_calls_to_its_own_streaming_server(tmp_path, monkeypatch) -> None:
     """With HTTP_PROXY set and no NO_PROXY, the proxy was sent the login the bundled server answers to."""
     proxy = socket.create_server(("127.0.0.1", 0))
     proxy.setblocking(False)
     with socket.create_server(("127.0.0.1", 0)) as unused:
         streaming_server = f"http://127.0.0.1:{unused.getsockname()[1]}"
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("MODEL_DIR", str(tiny_models))
     monkeypatch.setenv("PRINTGUARD_PLUGINS", "off")
     monkeypatch.setenv("MEDIAMTX_API", streaming_server)
     monkeypatch.setenv("MEDIAMTX_HLS", streaming_server)
@@ -1261,12 +1260,11 @@ async def test_a_plugin_route_answering_without_a_status_or_headers_is_served() 
     assert response.status_code == 200 and not failed
 
 
-async def test_a_start_that_finds_no_state_file_keeps_what_the_print_store_holds(tmp_path, monkeypatch, tiny_models, unvalidated) -> None:
+async def test_a_start_that_finds_no_state_file_keeps_what_the_print_store_holds(tmp_path, monkeypatch) -> None:
     """With state.json gone, nothing was named, so the library, the review frames and the alert pictures were all deleted."""
     with socket.create_server(("127.0.0.1", 0)) as unused:
         streaming_server = f"http://127.0.0.1:{unused.getsockname()[1]}"
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("MODEL_DIR", str(tiny_models))
     monkeypatch.setenv("PRINTGUARD_PLUGINS", "off")
     monkeypatch.setenv("MEDIAMTX_API", streaming_server)
     store = tmp_path / "prints"

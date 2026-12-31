@@ -27,6 +27,7 @@ import onnxruntime as ort
 from ai_edge_litert.interpreter import Interpreter
 
 from ..engine import detector, vision
+from .model_store import model_files
 
 InferenceRuntime = Literal["auto", "litert", "onnx"]
 Model = Callable[[np.ndarray], np.ndarray]
@@ -185,7 +186,7 @@ class Accelerator:
     providers: list[str | tuple[str, dict[str, str]]] | None = None
     skipped_optimizers: list[str] | None = None
 
-    def open(self, model: str | bytes, options: ort.SessionOptions) -> ort.InferenceSession:
+    def open(self, model: bytes, options: ort.SessionOptions) -> ort.InferenceSession:
         """Builds a session here, or fails: nothing is retried on the CPU."""
         if self.devices:
             options.add_provider_for_devices(self.devices, {})
@@ -279,11 +280,6 @@ def _measure_concurrency(model: Model, shape: tuple[int, ...]) -> tuple[int, flo
         workers = min(workers * 2, ceiling)
 
 
-def _model_paths(path: Path) -> dict[str, Path]:
-    stages = ("model", "screen", "verify") if path.parent.name == "standard" else ("model",)
-    return {stage: path.with_stem(stage) for stage in stages}
-
-
 def _benchmark_stages(run: Callable[[np.ndarray, str], np.ndarray], shapes: dict[str, tuple[int, ...]]) -> tuple[int, float]:
     for stage, shape in shapes.items():
         if stage != "model" and not np.isfinite(run(np.zeros(shape, dtype=np.float32), stage)).all():
@@ -317,10 +313,10 @@ class OnnxInference:
 
     runtime = "onnx"
 
-    def __init__(self, model_path: Path) -> None:
+    def __init__(self, models: dict[str, bytes]) -> None:
         self.skipped: list[str] = []
         self._resources = ExitStack()
-        self._paths = _model_paths(model_path)
+        self._models = models
         accelerators = _accelerators(self._resources)
         if accelerators:
             logger.info("execution providers offer: %s", ", ".join(accelerator.label for accelerator in accelerators))
@@ -336,10 +332,10 @@ class OnnxInference:
 
     def _sessions_on(self, accelerator: Accelerator) -> dict[str, ort.InferenceSession]:
         sessions = {}
-        for stage, path in self._paths.items():
+        for stage, model in self._models.items():
             options = ort.SessionOptions()
             options.intra_op_num_threads = 1
-            sessions[stage] = accelerator.open(str(path), options)
+            sessions[stage] = accelerator.open(model, options)
         return sessions
 
     def _benchmark(self, sessions: dict[str, ort.InferenceSession]) -> None:
@@ -366,10 +362,6 @@ class LiteRtInference:
     genuinely in parallel; the `CompiledModel` API does not, and serialises every
     caller onto one core no matter how many workers are given to it.
 
-    The model is handed over as bytes: given a path, LiteRT opens it through
-    the ANSI code page on Windows and can fail under a user folder whose name
-    is outside it.
-
     Attributes:
         measured: Worker count the processor sustains, and its throughput there.
     """
@@ -378,8 +370,8 @@ class LiteRtInference:
     device = "LiteRT CPU"
     skipped: list[str] = []
 
-    def __init__(self, model_path: Path) -> None:
-        self._models = {stage: path.read_bytes() for stage, path in _model_paths(model_path).items()}
+    def __init__(self, models: dict[str, bytes]) -> None:
+        self._models = models
         self._interpreters = threading.local()
         shapes = {}
         for stage, model in self._models.items():
@@ -420,12 +412,11 @@ class DetectorSession:
         workers: Calls that run at once. Any more wait their turn.
     """
 
-    def __init__(self, model_dir: Path, data_dir: Path, model: str, config: dict[str, Any]) -> None:
+    def __init__(self, data_dir: Path, model: str, config: dict[str, Any]) -> None:
         """Loads both stages.
 
         Args:
-            model_dir: The folder holding the models PrintGuard comes with.
-            data_dir: The hub's data directory, whose ``models`` folder holds downloaded ones.
+            data_dir: The hub's data directory.
             model: A detector's ID, as ``detector.MODELS`` names it.
             config: The ``provider`` ID, ``threads`` per call and ``workers``.
 
@@ -444,7 +435,7 @@ class DetectorSession:
             accelerator = CPU if config["provider"] == CPU.id else self._accelerator(config["provider"])
             self.device = accelerator.label
             copies = self.workers if accelerator is CPU and threads > 1 else 1
-            loaded = [_open_stage(model_dir, data_dir, stage, accelerator, threads, copies) for stage in self._stages]
+            loaded = [_open_stage(data_dir, stage, accelerator, threads, copies) for stage in self._stages]
         except BaseException:
             self._resources.close()
             raise
@@ -498,12 +489,8 @@ def _count(config: dict[str, Any], name: str, most: int) -> int:
     return value
 
 
-def _stage_path(model_dir: Path, data_dir: Path, pinned: dict[str, Any]) -> Path:
-    root = data_dir / "models" if pinned["file"].startswith(f"{detector.HEAVY}/") else model_dir
-    return root / pinned["file"]
-
-
-def _verified_bytes(path: Path, pinned: dict[str, Any]) -> bytes:
+def _verified_bytes(data_dir: Path, pinned: dict[str, Any]) -> bytes:
+    path = data_dir / "models" / pinned["file"]
     if path.exists() and not path.is_file():
         raise ValueError(f"{pinned['file']} is not a file")
     with path.open("rb") as file:
@@ -528,9 +515,7 @@ def _session(model: bytes, accelerator: Accelerator, threads: int) -> ort.Infere
     return session
 
 
-def _open_stage(
-    model_dir: Path, data_dir: Path, stage: dict[str, Any], accelerator: Accelerator, threads: int, copies: int
-) -> list[Chain]:
+def _open_stage(data_dir: Path, stage: dict[str, Any], accelerator: Accelerator, threads: int, copies: int) -> list[Chain]:
     """Opens the sessions one stage runs, once for each copy its workers need.
 
     The first file holds the network that does the work, so it alone goes to
@@ -539,7 +524,7 @@ def _open_stage(
     kilobytes and stays on the CPU. It takes the same threads as the first
     file, because the last bit of Light's scores changes with the thread count.
     """
-    verified = [(pinned, _verified_bytes(_stage_path(model_dir, data_dir, pinned), pinned)) for pinned in stage["files"]]
+    verified = [(pinned, _verified_bytes(data_dir, pinned)) for pinned in stage["files"]]
     (first, network), *classifiers = verified
     chains = []
     for _ in range(copies):
@@ -604,11 +589,10 @@ class DetectorInference(_Runtime):
 
     runtime = "onnx"
 
-    def __init__(self, model_dir: Path, data_dir: Path, model: str, config: dict[str, Any]) -> None:
+    def __init__(self, data_dir: Path, model: str, config: dict[str, Any]) -> None:
         """Loads the detector and checks it on this hardware.
 
         Args:
-            model_dir: The folder holding the models PrintGuard comes with.
             data_dir: The hub's data directory.
             model: A detector's ID, as ``detector.MODELS`` names it.
             config: The ``provider``, ``threads``, ``workers`` and ``profile``.
@@ -621,7 +605,7 @@ class DetectorInference(_Runtime):
         self.name, self._profile = model, config["profile"]
         if self._profile not in detector.MODELS[model]["profiles"]:
             raise ValueError(f"{model} has no {self._profile} profile")
-        self._session = DetectorSession(model_dir, data_dir, model, config)
+        self._session = DetectorSession(data_dir, model, config)
         try:
             detector.validate(model, self._profile, self._session.run_stage)
         except BaseException:
@@ -661,20 +645,33 @@ class Inference(_Runtime):
             over, whichever runtime was chosen in the end.
     """
 
-    def __init__(self, model_dir: Path, runtime: InferenceRuntime) -> None:
-        meta = json.loads((model_dir / "metadata.json").read_text())
+    def __init__(self, data_dir: Path, model: str, runtime: InferenceRuntime) -> None:
+        """Loads a 3.2 model and measures it.
+
+        Args:
+            data_dir: The hub's data directory.
+            model: ``light`` or ``standard``.
+            runtime: Use ``auto`` to time both runtimes and pick the faster one.
+
+        Raises:
+            ValueError: A file failed verification or neither runtime could load the model.
+            OSError: If a file cannot be read.
+        """
+        files = {Path(pinned["file"]).name: _verified_bytes(data_dir, pinned) for pinned in model_files(model)}
+        weights = {suffix: {Path(name).stem: data for name, data in files.items() if name.endswith(suffix)} for suffix in (".onnx", ".tflite")}
+        meta = json.loads(files["metadata.json"])
         self.name = meta["name"]
         self.assets = vision.assets_from_metadata(meta)
-        if model_dir.name == "standard":
+        if model == "standard":
             screen = meta["screen"]
             self._screen_assets = replace(self.assets, size=screen["center_crop_px"], resize_shortest=screen["resize_shortest_edge_px"])
             self._margin = screen["margin"]
             self._verify_threshold = meta["verify"]["threshold"]
         candidates: list[OnnxInference | LiteRtInference] = []
         if runtime in ("auto", "onnx"):
-            candidates.append(OnnxInference(model_dir / "model.onnx"))
+            candidates.append(OnnxInference(weights[".onnx"]))
         if runtime in ("auto", "litert"):
-            candidates.append(LiteRtInference(model_dir / "model.tflite"))
+            candidates.append(LiteRtInference(weights[".tflite"]))
         logger.info(
             "inference benchmark of the %s model: %s",
             self.name,

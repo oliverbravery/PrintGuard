@@ -1,84 +1,116 @@
-"""Stages the bundled detector weights, which aren't in git, and writes the models folder a build ships.
+"""Checks model licences and prepares files for builds and GitHub Releases.
 
-With no folder it only checks the weights in ``models/`` and their licences. Every package build
-bundles, so nothing else that is in ``models/`` reaches an image or an installer:
+Run without arguments to check the licences in ``models/``.
 
-    uv run --locked scripts/stage_models.py [folders holding the .onnx files] [--bundle folder]
+    uv run --locked scripts/stage_models.py [exports --feed folder] [--bundle folder] [--published]
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sys
 from pathlib import Path
 
-from printguard.engine.detector import HEAVY, MODELS
-from printguard.server.model_store import matches
+import httpx
+
+from printguard.server.model_store import asset_name, inventory, matches
 
 ROOT = Path(__file__).resolve().parent.parent / "models"
 NOTICES = ("LICENSE.md", "AGPL-3.0.txt", "Apache-2.0.txt", "DINOv3-LICENSE.md")
-"""The licences that go wherever the weights go."""
+"""Licences included with the app and the model files."""
 
-EARLIER_FILES = (
-    *(f"{folder}/{file}" for folder in ("light", "standard") for file in ("metadata.json", "model.onnx", "model.tflite")),
-    "standard/screen.onnx",
-    "standard/screen.tflite",
-    "standard/verify.onnx",
-    "standard/verify.tflite",
-)
-"""The files needed to keep running each earlier model after an update."""
+UPSTREAM_NOTICES = ROOT.parent / "THIRD_PARTY_NOTICES.md"
+"""The notices ``LICENSE.md`` points to for the 3.2 models. Builds already carry it at their root."""
+
+RELEASE_API = "https://api.github.com/repos/oliverbravery/PrintGuard/releases/tags/models-3.3"
 
 
 def require_licences(root: Path) -> None:
     """Stops unless the licences are in a models folder and its ``LICENSE.md`` sets out terms for every pinned file.
 
     Args:
-        root: The folder of bundled models.
+        root: The folder of licences.
 
     Raises:
-        SystemExit: A licence is missing or empty, or a weight file isn't named in ``LICENSE.md``.
+        SystemExit: A licence is missing or empty, or neither a pinned file nor its folder is named in ``LICENSE.md``.
     """
     texts = {name: (root / name).read_text(encoding="utf-8").strip() for name in NOTICES if (root / name).is_file()}
     if missing := [name for name in NOTICES if not texts.get(name)]:
-        sys.exit(f"{root} needs {', '.join(missing)} before any weights are packaged")
+        sys.exit(f"{root} needs {', '.join(missing)}")
     scope = texts["LICENSE.md"]
-    pinned = {pinned["file"] for spec in MODELS.values() for stage in spec["stages"] for pinned in stage["files"]}
-    if unnamed := sorted(file for file in pinned if f"`{file}`" not in scope):
-        sys.exit("\n  ".join([f"{root / 'LICENSE.md'} sets out no terms for these files, so they can't be packaged:", *unnamed]))
+    if unnamed := sorted(file for file in inventory() if f"`{file}`" not in scope and f"`{file.partition('/')[0]}/`" not in scope):
+        sys.exit("\n  ".join([f"{root / 'LICENSE.md'} sets out no terms for these files:", *unnamed]))
 
 
-def stage(sources: list[Path], root: Path, bundle: Path | None = None) -> None:
-    """Checks the licences and every bundled file's pinned size and hash, copying the weights in first if they're from elsewhere.
+def bundle(root: Path, target: Path) -> None:
+    """Copies the licences into the build.
 
     Args:
-        sources: Folders to copy the weights from, each file from the first that holds it, or none to check the ones in ``root``.
-        root: The folder of bundled models.
-        bundle: Where to write the folder a build ships, which mustn't exist yet.
+        root: The folder of licences.
+        target: The folder to write, which mustn't exist yet.
+    """
+    target.mkdir(parents=True)
+    for notice in NOTICES:
+        shutil.copyfile(root / notice, target / notice)
+
+
+def write_feed(root: Path, exports: Path, feed: Path) -> None:
+    """Checks the exports and writes the model files and notices for GitHub Releases.
+
+    Args:
+        root: The folder of licences.
+        exports: The folder holding each pinned file at its path.
+        feed: The folder the assets are written to, which mustn't exist yet.
 
     Raises:
-        SystemExit: A licence is missing, or a file is missing or isn't the pinned one.
+        SystemExit: An export is missing or isn't the pinned file.
     """
-    require_licences(root)
-    pins = {pinned["file"]: pinned for spec in MODELS.values() for stage in spec["stages"] for pinned in stage["files"] if not pinned["file"].startswith(f"{HEAVY}/")}
-    found = {file: next((folder / Path(file).name for folder in sources if (folder / Path(file).name).is_file()), root / file) for file in pins}
-    if wrong := [str(path) for file, path in found.items() if not path.is_file() or not matches(path, pins[file])]:
+    pins = inventory()
+    if wrong := [str(exports / file) for file, pinned in pins.items() if not (exports / file).is_file() or not matches(exports / file, pinned)]:
         sys.exit("\n  ".join(["These model files are missing or don't match their pinned hashes:", *wrong]))
-    for file, path in found.items():
-        if path != root / file:
-            (root / file).parent.mkdir(exist_ok=True)
-            shutil.copyfile(path, root / file)
-            print(root / file)
-    if bundle:
-        bundle.mkdir(parents=True)
-        for file in (*NOTICES, "catalogue.json", *EARLIER_FILES, *pins):
-            (bundle / file).parent.mkdir(exist_ok=True)
-            shutil.copyfile(root / file, bundle / file)
+    bundle(root, feed)
+    shutil.copyfile(UPSTREAM_NOTICES, feed / UPSTREAM_NOTICES.name)
+    for file in pins:
+        shutil.copyfile(exports / file, feed / asset_name(file))
+
+
+def require_published() -> None:
+    """Checks the published pre-release against the pinned model files.
+
+    Raises:
+        SystemExit: The pre-release is unavailable, incomplete or has a mismatched file.
+    """
+    token = os.environ.get("GITHUB_TOKEN")
+    response = httpx.get(RELEASE_API, headers={"Authorization": f"Bearer {token}"} if token else {}, timeout=30, follow_redirects=True)
+    if response.status_code != httpx.codes.OK:
+        sys.exit(f"{RELEASE_API} answered {response.status_code}, so the app can't be released before its models")
+    release = response.json()
+    if release["draft"]:
+        sys.exit("Publish the models release before releasing the app")
+    if not release["prerelease"]:
+        sys.exit("The models release must be marked as a pre-release")
+    published = {asset["name"]: (asset["size"], asset["digest"]) for asset in release["assets"] if asset["state"] == "uploaded"}
+    wrong = [name for file, pinned in inventory().items() if published.get(name := asset_name(file)) != (pinned["bytes"], f"sha256:{pinned['sha256']}")]
+    wrong += [name for name in (*NOTICES, UPSTREAM_NOTICES.name) if name not in published]
+    if wrong:
+        sys.exit("\n  ".join(["These release assets are missing or don't match their pinned hashes:", *wrong]))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("sources", type=Path, nargs="*")
+    parser.add_argument("exports", type=Path, nargs="?")
+    parser.add_argument("--feed", type=Path)
     parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--published", action="store_true")
     arguments = parser.parse_args()
-    stage(arguments.sources, ROOT, arguments.bundle)
+    if bool(arguments.exports) != bool(arguments.feed):
+        parser.error("exports and --feed go together")
+    require_licences(ROOT)
+    if arguments.feed:
+        write_feed(ROOT, arguments.exports, arguments.feed)
+    if arguments.bundle:
+        bundle(ROOT, arguments.bundle)
+    if arguments.published:
+        require_published()

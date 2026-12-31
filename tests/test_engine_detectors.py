@@ -29,9 +29,14 @@ CANDIDATES = [
 def on_model(model: str = "standard-3.3", infer_s: float = 0.01, **state: Any) -> FakePlatform:
     """A platform whose hub was saved with this model."""
     platform = FakePlatform(infer_s=infer_s)
-    platform.heavy_installed = True
+    platform.installed.add("heavy-3.3")
     platform.state = {"settings": {"model": model}, **state}
     return platform
+
+
+def loaded(engine: Engine) -> str | None:
+    """The model the state event says is running."""
+    return engine.state_event()["detection"]["loaded"]
 
 
 @pytest.fixture
@@ -501,27 +506,17 @@ async def test_a_model_that_will_not_load_leaves_the_working_one(monkeypatch) ->
         await until(lambda: len(_of(events, "result")) > scored)
 
 
-async def test_heavy_is_refused_until_it_is_installed_and_replaced_when_it_goes_missing(monkeypatch) -> None:
+async def test_a_model_is_refused_until_it_is_installed() -> None:
     platform = on_model()
-    platform.heavy_installed = False
+    platform.installed.remove("heavy-3.3")
     async with running_engine(platform, []) as (engine, _):
-        with pytest.raises(RuntimeError, match="not installed"):
+        with pytest.raises(RuntimeError, match="Download this model"):
             await engine.request({"cmd": "settings.update", "patch": {"model": "heavy-3.3"}})
+        assert not platform.installs, "asking for a model never downloads it"
+        platform.on_disk = {*platform.installed, "heavy-3.3"}
         await engine.request({"cmd": "models.rescan"})
         await engine.request({"cmd": "settings.update", "patch": {"model": "heavy-3.3"}})
-        assert engine.settings["model"] == platform.model == "heavy-3.3"
-
-    configure = platform.configure
-
-    async def missing(settings: dict, **asked: Any) -> None:
-        if settings["model"] == "heavy-3.3":
-            raise FileNotFoundError("d2dense8.onnx")
-        await configure(settings, **asked)
-
-    platform.configure = missing
-    async with running_engine(platform, []) as (engine, _):
-        assert engine.settings["model"] == platform.model == "standard-3.3"
-        assert any("Heavy could not be loaded" in warning for warning in engine.startup_warnings)
+        assert engine.settings["model"] == platform.model == loaded(engine) == "heavy-3.3"
 
 
 async def test_the_inference_setup_only_comes_from_a_benchmark_and_a_model_picked_by_hand_resets_it() -> None:
@@ -540,25 +535,34 @@ async def test_the_inference_setup_only_comes_from_a_benchmark_and_a_model_picke
         assert engine.scheduler.capacity_share == 1.0 and engine.settings["detection_priority"] == "speed"
 
 
-@pytest.mark.parametrize(("model", "runs", "warning"), [("light-3.3", "light-3.3", "using the default CPU settings"), ("heavy-3.3", "standard-3.3", "using Standard")])
-async def test_the_settings_name_what_a_hub_fell_back_to(model: str, runs: str, warning: str) -> None:
-    """A graphics card can go, and Heavy's download with it, so its rates no longer apply."""
-    platform = on_model(model)
+async def test_a_saved_setup_whose_hardware_has_gone_falls_back_to_the_processor() -> None:
+    platform = on_model("light-3.3")
     platform.state["settings"]["inference"] = {**CPU, "provider": "gone"}
     configure = platform.configure
 
     async def missing(settings: dict, **asked: Any) -> None:
-        if settings["inference"] or settings["model"] == "heavy-3.3":
+        if settings["inference"]:
             raise ValueError("it is not there")
         await configure(settings, **asked)
 
     platform.configure = missing
     async with running_engine(platform, []) as (engine, _):
         shown = engine.state_event()["settings"]
-        assert (shown["model"], shown["inference"]) == (platform.model, platform.inference) == (runs, None)
-        assert engine.scheduler.capacity_share == 1.0
+        assert (shown["model"], shown["inference"]) == (platform.model, platform.inference) == ("light-3.3", None)
+        assert loaded(engine) == "light-3.3" and engine.scheduler.capacity_share == 1.0
         [told] = engine.startup_warnings
-        assert warning in told and "it is not there" in told
+        assert "using the default CPU settings" in told and "it is not there" in told
+
+
+@pytest.mark.parametrize("model", ["heavy-3.3", "standard"])
+async def test_a_model_that_will_not_load_at_start_is_warned_of_and_never_replaced(model: str) -> None:
+    platform = on_model(model)
+    platform.configure = AsyncMock(side_effect=ValueError("it is damaged"))
+    async with running_engine(platform, []) as (engine, _):
+        assert engine.settings["model"] == model and loaded(engine) is None
+        [told] = engine.startup_warnings
+        assert "it is damaged" in told
+    assert {call.args[0]["model"] for call in platform.configure.call_args_list} == {model}
 
 
 async def test_heavy_keeps_its_profile_and_threshold_when_its_saved_provider_is_gone() -> None:
@@ -606,7 +610,7 @@ async def test_a_benchmarked_setup_keeps_its_reserve_free_even_for_one_camera() 
 async def _finished_benchmark(engine: Engine, platform: FakePlatform) -> str:
     platform.benchmark_candidates = CANDIDATES
     platform.benchmark_finishes.set()
-    await engine.request({"cmd": "benchmark.start", "camera_count": 1, "include_heavy": False})
+    await engine.request({"cmd": "benchmark.start", "camera_count": 1})
     await until(lambda: engine.state_event()["detection"]["benchmark"]["status"] == "done")
     return platform.benchmark_state["run_id"]
 
@@ -617,7 +621,7 @@ async def test_a_benchmark_reports_its_progress_to_every_dashboard() -> None:
         await engine.request({"cmd": "camera.add", "source": {"kind": "fake", "fps": 30.0}})
         camera = engine.cameras.values()[0]
         assert await engine.snapshot(camera.id)
-        answer = (await engine.request({"cmd": "benchmark.start", "camera_count": 3, "include_heavy": True}))[-1]
+        answer = (await engine.request({"cmd": "benchmark.start", "camera_count": 3, "install": ["heavy-3.3", "light-3.3", "heavy-3.3"]}))[-1]
         assert answer["detection"]["benchmark"]["status"] == "running"
         with pytest.raises(RuntimeError, match="already running"):
             await engine.request({"cmd": "benchmark.start", "camera_count": 1})
@@ -625,10 +629,10 @@ async def test_a_benchmark_reports_its_progress_to_every_dashboard() -> None:
             await engine.request({"cmd": "settings.update", "patch": {"model": "light-3.3"}})
         platform.benchmark_finishes.set()
         await until(lambda: _of(events, "state")[-1]["detection"]["benchmark"]["status"] == "done")
-        assert set(answer["detection"]["models"]) == set(MODELS) and "heavy" in answer["detection"]
+        assert set(answer["detection"]["models"]) == set(MODELS) and "heavy-3.3" in answer["detection"]["downloads"]
         assert engine.settings["model"] == "standard-3.3", "a benchmark changes nothing by itself"
-    [(count, heavy, [described])] = platform.benchmark_calls
-    assert (count, heavy) == (3, True)
+    [(count, install, [described])] = platform.benchmark_calls
+    assert (count, install) == (3, ["light-3.3", "heavy-3.3"])
     assert described == {
         "width": 64, "height": 48, "effective_fps": 30.0, "brightness": 1.0, "contrast": 1.0, "sharpness": 0.0, "rotation": 0, "crop": None,
     }
@@ -658,11 +662,11 @@ async def test_a_benchmark_can_be_cancelled_by_name_and_run_again() -> None:
         assert await _finished_benchmark(engine, platform) == "run2"
 
 
-@pytest.mark.parametrize("wrong", [{}, {"camera_count": 0}, {"camera_count": True}, {"camera_count": 1.5}, {"camera_count": 1000}, {"camera_count": 1, "include_heavy": 1}])
+@pytest.mark.parametrize("wrong", [{}, {"camera_count": 0}, {"camera_count": True}, {"camera_count": 1.5}, {"camera_count": 1000}, {"camera_count": 1, "install": "light-3.3"}, {"camera_count": 1, "install": ["light"]}, {"camera_count": 1, "install": [{}]}])
 async def test_a_benchmark_that_makes_no_sense_is_refused(wrong: dict) -> None:
     platform = on_model()
     async with running_engine(platform, []) as (engine, _):
-        with pytest.raises(RuntimeError, match="camera_count|include_heavy"):
+        with pytest.raises(RuntimeError, match="camera_count|install"):
             await engine.request({"cmd": "benchmark.start", **wrong})
     assert not platform.benchmark_calls
 
@@ -793,3 +797,206 @@ async def test_a_saved_frame_size_that_cannot_be_read_never_drops_its_camera(sav
     platform.open_camera = AsyncMock(side_effect=OSError("unplugged"))
     async with running_engine(platform, []) as (engine, _):
         assert engine.cameras.get("c").frame_size is None and not engine.startup_warnings
+
+
+def without_models(model: str = "standard-3.3", **state: Any) -> FakePlatform:
+    """Simulates a 3.2 upgrade with a saved model choice and no weights on disk."""
+    platform = on_model(model, **state)
+    platform.installed.clear()
+    return platform
+
+
+def install_state(engine: Engine) -> dict[str, Any]:
+    return engine.state_event()["detection"]["install"]
+
+
+@pytest.mark.parametrize("saved", ["legacy", "light", "standard", "heavy-3.3"])
+async def test_a_hub_with_no_model_starts_clean_and_keeps_its_choice(saved: str) -> None:
+    platform = without_models(saved)
+    async with running_engine(platform, [15.0]) as (engine, events):
+        kept = "light" if saved == "legacy" else saved
+        assert engine.settings["model"] == kept and loaded(engine) is None
+        assert [warning for warning in engine.startup_warnings if "Legacy" not in warning] == []
+        [monitor] = engine.state_event()["monitors"]
+        assert (monitor["detecting"], monitor["watching"]) == (False, False)
+        camera = engine.cameras.values()[0]
+        assert await engine.snapshot(camera.id), "the camera can still be seen"
+        with pytest.raises(RuntimeError, match="No detection model"):
+            await engine.classify(b"jpeg")
+        await engine.request({"cmd": "settings.update", "patch": {"theme": "dark", "inference_runtime": "onnx"}})
+        await engine.request({"cmd": "models.rescan"})
+        await asyncio.sleep(0.1)
+        assert not platform.installs and not platform.stages and not _of(events, "result")
+        assert loaded(engine) is None and engine.settings["inference_runtime"] == "onnx"
+
+
+async def test_a_new_hub_has_standard_selected_and_downloads_nothing() -> None:
+    platform = without_models()
+    platform.state = {}
+    async with running_engine(platform, []) as (engine, _):
+        assert engine.settings["model"] == "standard-3.3" and loaded(engine) is None and not platform.installs
+
+
+async def test_downloading_a_model_does_not_start_it_and_using_it_does() -> None:
+    platform = without_models()
+    async with running_engine(platform, [15.0]) as (engine, events):
+        answer = (await engine.request({"cmd": "models.install", "model": "standard-3.3"}))[-1]
+        started = answer["detection"]["install"]
+        assert (started["model"], started["status"], started["progress"], started["error"]) == ("standard-3.3", "downloading", 0.5, None)
+        for command in ({"cmd": "models.install", "model": "light"}, {"cmd": "models.rescan"}, {"cmd": "benchmark.start", "camera_count": 1, "install": ["light-3.3"]}):
+            with pytest.raises(RuntimeError, match="already being downloaded"):
+                await engine.request(command)
+        platform.install_finishes.set()
+        await until(lambda: _of(events, "state")[-1]["detection"]["install"]["status"] == "done")
+        assert loaded(engine) is None and not platform.stages
+        await engine.request({"cmd": "settings.update", "patch": {"model": "standard-3.3"}})
+        assert loaded(engine) == "standard-3.3"
+        await until(lambda: _of(events, "result"))
+        [monitor] = engine.state_event()["monitors"]
+        assert monitor["detecting"] and monitor["watching"]
+
+
+async def test_a_download_can_be_cancelled_by_name_and_a_failed_one_says_why() -> None:
+    platform = without_models()
+    async with running_engine(platform, []) as (engine, _):
+        with pytest.raises(RuntimeError, match="no model download"):
+            await engine.request({"cmd": "models.cancel", "run_id": "none"})
+        for unknown in (None, "legacy", ["light"]):
+            with pytest.raises(RuntimeError, match="there is no"):
+                await engine.request({"cmd": "models.install", "model": unknown})
+        await engine.request({"cmd": "models.install", "model": "light"})
+        first = install_state(engine)["run_id"]
+        await engine.request({"cmd": "models.cancel", "run_id": first})
+        assert install_state(engine)["status"] == "cancelled"
+        with pytest.raises(RuntimeError, match="already ended"):
+            await engine.request({"cmd": "models.cancel", "run_id": first})
+        platform.install_error = RuntimeError("no route to host")
+        platform.install_finishes.set()
+        await engine.request({"cmd": "models.install", "model": "light"})
+        await until(lambda: install_state(engine)["status"] == "error")
+        assert install_state(engine)["error"] == "no route to host" and install_state(engine)["run_id"] != first
+    assert platform.installs == ["light", "light"]
+
+
+async def test_stopping_the_hub_stops_its_download() -> None:
+    platform = without_models()
+    async with running_engine(platform, []) as (engine, _):
+        await engine.request({"cmd": "models.install", "model": "light"})
+    assert engine._install_state["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("status", ["Printing", "Offline"])
+async def test_a_first_model_can_be_started_while_the_printer_is_busy_or_unknown(quick, status: str) -> None:
+    platform = without_models()
+    async with running_engine(platform, [15.0]) as (engine, events):
+        await _linked_monitor(engine, platform, status)
+        platform.installed |= {"standard-3.3", "light-3.3"}
+        await engine.request({"cmd": "settings.update", "patch": {"model": "standard-3.3"}})
+        await until(lambda: _of(events, "result"))
+        with pytest.raises(RuntimeError, match="may still be printing"):
+            await engine.request({"cmd": "settings.update", "patch": {"model": "light-3.3"}})
+        assert loaded(engine) == "standard-3.3"
+
+
+async def test_a_first_model_whose_saved_hardware_has_gone_starts_on_the_processor() -> None:
+    platform = without_models("light-3.3")
+    platform.state["settings"]["inference"] = {**CPU, "provider": "gone"}
+    configure = platform.configure
+
+    async def missing(settings: dict, **asked: Any) -> None:
+        if settings["inference"]:
+            raise ValueError("it is not there")
+        await configure(settings, **asked)
+
+    platform.configure = missing
+    async with running_engine(platform, []) as (engine, events):
+        platform.installed.add("light-3.3")
+        await engine.request({"cmd": "settings.update", "patch": {"model": "light-3.3"}})
+        assert loaded(engine) == "light-3.3" and engine.settings["inference"] is None
+        assert any("default CPU settings" in event["message"] for event in _of(events, "warning"))
+
+
+async def test_a_running_model_keeps_going_once_its_files_are_gone() -> None:
+    platform = on_model()
+    async with running_engine(platform, [15.0]) as (engine, events):
+        platform.on_disk = set()
+        await engine.request({"cmd": "models.rescan"})
+        scored = len(_of(events, "result"))
+        await until(lambda: len(_of(events, "result")) > scored)
+        assert loaded(engine) == "standard-3.3"
+
+
+async def test_a_missing_model_is_warned_of_and_never_pauses_the_print_or_restarts_the_camera(quick, monkeypatch) -> None:
+    for name, value in (("GRACE_MIN_S", 0.1), ("WATCH_TICK_S", 0.02), ("STALL_GRACE_S", 0.1), ("RESTART_AFTER_S", 0.05), ("RESTART_COOLDOWN_S", 0.05), ("RECOVER_HOLD_S", 0.1)):
+        monkeypatch.setattr(watchdog, name, value)
+    platform = without_models()
+    platform.installed.add("light-3.3")
+    async with running_engine(platform, [15.0]) as (engine, events):
+        restarts = AsyncMock()
+        monkeypatch.setattr(engine, "restart_camera", restarts)
+        mid = await pausing(engine, platform, pause_on_camera_loss=True)
+        monkeypatch.setitem(engine.settings, "fault_grace_s", 0.2)
+
+        def told(text: str) -> list[dict[str, Any]]:
+            return [event for event in _of(events, "warning") if text in event["message"]]
+
+        await until(lambda: told("No detection model is running"))
+        await until(lambda: _pushes(platform))
+        await asyncio.sleep(0.5)
+        assert engine._holds_a_print(engine.monitors[mid]), "an update still waits for the print"
+        assert not actions(platform) and not restarts.called and not told("stalled") and not told("offline")
+        await engine.request({"cmd": "settings.update", "patch": {"model": "light-3.3"}})
+        monkeypatch.setitem(engine.settings, "fault_grace_s", 0.2)
+        await until(lambda: any(event["recovered"] for event in told("A detection model is running")))
+        assert not actions(platform) and not told("stalled")
+
+
+async def test_an_idle_monitor_says_nothing_about_a_missing_model(quick, monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "WATCH_TICK_S", 0.02)
+    platform = without_models()
+    async with running_engine(platform, [15.0]) as (engine, events):
+        monkeypatch.setitem(engine.settings, "fault_grace_s", 0.05)
+        await _linked_monitor(engine, platform, "Operational")
+        monkeypatch.setitem(engine.settings, "fault_grace_s", 0.05)
+        events.clear()
+        await asyncio.sleep(0.4)
+        assert not [event for event in _of(events, "warning") if "detection model" in event["message"]]
+
+
+async def test_a_benchmark_only_downloads_what_it_is_given_and_heavy_needs_standard() -> None:
+    platform = without_models()
+    async with running_engine(platform, []) as (engine, _):
+        for install, refusal in (([], "at least one model"), (["heavy-3.3"], "needs Standard")):
+            with pytest.raises(RuntimeError, match=refusal):
+                await engine.request({"cmd": "benchmark.start", "camera_count": 1, "install": install})
+        await engine.request({"cmd": "benchmark.start", "camera_count": 1, "install": ["heavy-3.3", "standard-3.3"]})
+        with pytest.raises(RuntimeError, match="benchmark is already running"):
+            await engine.request({"cmd": "models.install", "model": "light"})
+        with pytest.raises(RuntimeError, match="benchmark is already running"):
+            await engine.request({"cmd": "models.rescan"})
+        platform.benchmark_finishes.set()
+        await until(lambda: platform.benchmark_state["status"] == "done")
+        assert loaded(engine) is None
+    assert platform.benchmark_calls[0][1] == ["standard-3.3", "heavy-3.3"] and not platform.installs
+
+
+async def test_heavy_alone_is_not_benchmarked() -> None:
+    platform = without_models()
+    platform.installed = {"heavy-3.3"}
+    async with running_engine(platform, []) as (engine, _):
+        with pytest.raises(RuntimeError, match="Heavy's test needs Standard's timings"):
+            await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+        assert not platform.benchmark_calls
+        platform.installed.add("light-3.3")
+        await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+        assert len(platform.benchmark_calls) == 1
+
+
+async def test_a_recommendation_whose_model_has_gone_is_not_applied() -> None:
+    platform = on_model()
+    async with running_engine(platform, []) as (engine, _):
+        run_id = await _finished_benchmark(engine, platform)
+        platform.installed.remove("heavy-3.3")
+        with pytest.raises(RuntimeError, match="Download this model"):
+            await engine.request({"cmd": "benchmark.apply", "run_id": run_id, "candidate_id": "fewer", "priority": "accuracy"})
+        assert loaded(engine) == "standard-3.3" and not platform.installs

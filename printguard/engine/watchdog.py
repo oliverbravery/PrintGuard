@@ -361,7 +361,7 @@ class Watchdog:
         self.start_over(monitor_id)
         for held in (self._online_since, self._coverage, self._camera_back_since):
             held.pop(monitor_id, None)
-        for fault in ("device", "offline", "stalled", "unstable"):
+        for fault in ("device", "model", "offline", "stalled", "unstable"):
             self._forget(f"{fault}:{monitor_id}")
             self._flaps.pop(f"{fault}:{monitor_id}", None)
         for outcome in [outcome for outcome in self._last_notified if outcome[0] == monitor_id]:
@@ -446,7 +446,7 @@ class Watchdog:
                 watch.confirmation.withdraw()
 
     async def watch_health(self) -> float:
-        """Warns when a watched camera drops out or a printer stops reporting.
+        """Warns when a watched camera drops out, a printer stops reporting or no detection model is running.
 
         A fault has to hold for the configured grace period before it is
         announced, so the blips a wireless camera produces pass unremarked,
@@ -482,6 +482,9 @@ class Watchdog:
         so the grace period is all a print is left unwatched for. One paused
         for an outage or a missing camera says when the camera is back.
 
+        Report a missing model separately. With no scores to measure, the
+        stall check could restart a healthy camera or pause a print.
+
         Each monitor is read when its turn comes, and re-attaching its camera
         is the last thing done for it, since that is awaited and a monitor
         edited or removed meanwhile must not be warned about as it was.
@@ -510,6 +513,19 @@ class Watchdog:
                     f"Cannot tell whether the printer for '{monitor['name']}' is printing, so it keeps watching and a defect cannot pause the print",
                     f"Printer for '{monitor['name']}' is reporting its state again",
                 )
+            scoring = self._engine.scheduler.model is not None
+            if watching:
+                await self._edge(
+                    f"model:{mid}",
+                    scoring,
+                    now,
+                    grace,
+                    monitor,
+                    f"No detection model is running. To check prints on '{monitor['name']}', choose one under Detection in Settings.",
+                    f"A detection model is running again for '{monitor['name']}'.",
+                )
+            else:
+                self._forget(f"model:{mid}")
             camera = self._engine.cameras.get(monitor["camera_id"])
             self._offer_resume(monitor, camera, watching, now)
             offline_key = f"offline:{mid}"
@@ -545,18 +561,22 @@ class Watchdog:
                 grace,
                 monitor,
                 f"Camera '{camera.name}' is offline, so '{monitor['name']}' is NOT being monitored",
-                f"Camera '{camera.name}' is back, so '{monitor['name']}' is monitored again",
+                f"Camera '{camera.name}' is back" + (f", so '{monitor['name']}' is monitored again" if scoring else ""),
             )
             restart = not camera.online and self._due_restart(offline_key, camera, now)
-            if not camera.online and offline_key in self._warned:
+            if not scoring:
+                self._online_since.pop(mid, None)
+                self._coverage.pop(mid, None)
+                self._forget(f"unstable:{mid}")
+            if not scoring or (not camera.online and offline_key in self._warned):
                 self._forget(stall_key)
-            progressing = (
+            progressing = not scoring or (
                 camera.online and self._down_since[stall_key] < camera.last_done > now - STALL_GRACE_S
                 if stall_key in self._down_since
                 else not camera.online or now - max(camera.last_done, self._online_since.get(mid, now)) < STALL_GRACE_S
             )
             stalled = False
-            if camera.online or stall_key in self._warned:
+            if scoring and (camera.online or stall_key in self._warned):
                 stalled = await self._edge(
                     stall_key,
                     progressing,
@@ -570,7 +590,8 @@ class Watchdog:
             restart = restart or (camera.online and not progressing and self._due_restart(stall_key, camera, now))
             if not (camera.online and progressing):
                 self.discard_evidence(mid, keep_confirmed=True)
-            await self._cover(monitor, camera, offline_key in self._warned or stall_key in self._warned, camera.online and progressing, now)
+            if scoring:
+                await self._cover(monitor, camera, offline_key in self._warned or stall_key in self._warned, camera.online and progressing, now)
             if restart:
                 await self._engine.restart_camera(camera)
         return WATCH_TICK_S

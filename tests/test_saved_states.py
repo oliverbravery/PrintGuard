@@ -89,6 +89,26 @@ async def test_a_hub_updated_from_an_earlier_release_keeps_everything_it_saved(r
         await engine.stop()
 
 
+@pytest.mark.parametrize("release", sorted(path.name for path in SAVED_STATES.iterdir() if path.is_dir()))
+async def test_a_hub_updated_before_any_model_is_downloaded_keeps_its_choice_and_fetches_nothing(release: str) -> None:
+    platform = FakePlatform()
+    platform.state = json.loads((SAVED_STATES / release / "state.json").read_text())
+    platform.installed = platform.on_disk = set()
+    before = platform.state["settings"].get("model", "standard")
+    engine = Engine(platform)
+    await engine.start()
+    try:
+        chosen = engine.settings["model"]
+        assert chosen == before
+        detection = engine.state_event()["detection"]
+        assert detection["loaded"] is None and platform.installs == []
+        engine.save()
+        assert platform.state["settings"]["model"] == chosen
+        assert not any(monitor["watching"] for monitor in engine.state_event()["monitors"])
+    finally:
+        await engine.stop()
+
+
 def test_the_newest_release_has_saved_state_to_update_from() -> None:
     """Each release branch captures the release before it with capture.sh."""
     released = re.findall(r"^## \[(\d+\.\d+\.\d+)\]", (REPO_ROOT / "CHANGELOG.md").read_text(), re.M)

@@ -19,10 +19,11 @@ from PIL import Image, ImageDraw
 
 from .detector_data import GOLDEN, MODELS
 
-__all__ = ["HEAVY", "MODELS", "Detector", "preprocess", "synthetic", "threshold", "validate"]
+__all__ = ["HEAVY", "MODELS", "STANDARD", "Detector", "preprocess", "synthetic", "threshold", "validate"]
 
+STANDARD = "standard-3.3"
 HEAVY = "heavy-3.3"
-"""The one model that is downloaded, so its files are kept in the data directory."""
+"""Starts with Standard's second stage, so the two share its files."""
 
 BORDER_PENALTY = 0.4
 POOL_SHARPNESS = 2.5

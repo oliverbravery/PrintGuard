@@ -32,7 +32,6 @@ import pytest
 import websockets
 from fakes import model_assets, redirected_socket
 from test_state_file import needs_an_unprivileged_user
-from tiny_models import needs_weights
 
 from printguard.engine import detector, reports, vision
 from printguard.engine.engine import Engine
@@ -68,9 +67,9 @@ V4L2_CAPABILITY_FILLED = "16s32s32sIII12x"
 
 @pytest.mark.parametrize("runtime", ["auto", "litert", "onnx"])
 @pytest.mark.parametrize("model", ["light", "standard"])
-async def test_model_inference(tmp_path: Path, model: str, runtime: str) -> None:
-    """Every shipped model loads and scores on every selectable runtime."""
-    platform = ServerPlatform(Path("models"), tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
+async def test_model_inference(tiny_models: Path, model: str, runtime: str) -> None:
+    """Every 3.2 model loads and scores on every selectable runtime."""
+    platform = ServerPlatform(tiny_models, "http://localhost:9997", "rtsp://localhost:8554")
     await platform.configure({"model": model, "inference_runtime": runtime})
     image = np.arange(240 * 320 * 3, dtype=np.uint8).reshape(240, 320, 3)
 
@@ -86,8 +85,8 @@ async def test_model_inference(tmp_path: Path, model: str, runtime: str) -> None
     assert platform.workers > 0
 
 
-async def test_the_whole_view_supports_every_threshold_once_it_passes_and_its_own_score_below_that(tmp_path: Path, monkeypatch) -> None:
-    platform = ServerPlatform(Path("models"), tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
+async def test_the_whole_view_supports_every_threshold_once_it_passes_and_its_own_score_below_that(tiny_models: Path, monkeypatch) -> None:
+    platform = ServerPlatform(tiny_models, "http://localhost:9997", "rtsp://localhost:8554")
     await platform.configure({"model": "standard", "inference_runtime": "onnx"})
     image = np.zeros((240, 320, 3), dtype=np.uint8)
     supported = []
@@ -98,9 +97,9 @@ async def test_the_whole_view_supports_every_threshold_once_it_passes_and_its_ow
     assert supported == [1.0, 0.5]
 
 
-async def test_a_frame_in_flight_finishes_on_the_runtime_it_started_on_when_the_runtime_is_switched(tmp_path: Path) -> None:
+async def test_a_frame_in_flight_finishes_on_the_runtime_it_started_on_when_the_runtime_is_switched(tiny_models: Path) -> None:
     """A classify call is outside the scheduler's drain, and closing the ONNX session under it ended in an AttributeError."""
-    platform = ServerPlatform(Path("models"), tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
+    platform = ServerPlatform(tiny_models, "http://localhost:9997", "rtsp://localhost:8554")
     await platform.configure({"model": "light", "inference_runtime": "onnx"})
     selected = platform._inference._selected
     run = selected.run
@@ -129,16 +128,18 @@ async def test_a_frame_in_flight_finishes_on_the_runtime_it_started_on_when_the_
 CPU_CONFIG = {"provider": "cpu", "threads": 1, "workers": 1, "profile": "normal"}
 
 
-def _platform(tmp_path: Path, model_dir: Path = Path("models")) -> ServerPlatform:
-    return ServerPlatform(model_dir, tmp_path / "data", "http://localhost:9997", "rtsp://localhost:8554")
+def _platform(tmp_path: Path) -> ServerPlatform:
+    return ServerPlatform(tmp_path / "data", "http://localhost:9997", "rtsp://localhost:8554")
 
 
 def _detector_settings(model: str = "light-3.3", config: dict | None = CPU_CONFIG) -> dict:
     return {"model": model, "inference_runtime": "auto", "inference": config}
 
 
-@pytest.mark.parametrize("model", [needs_weights("light-3.3"), needs_weights("standard-3.3")])
-async def test_a_detector_scores_supplied_frames_apart_from_any_camera(tmp_path: Path, model: str) -> None:
+@pytest.mark.parametrize("model", ["light-3.3", "standard-3.3"])
+async def test_a_detector_scores_supplied_frames_apart_from_any_camera(
+    tmp_path: Path, tiny_models: Path, unvalidated: None, model: str
+) -> None:
     platform = _platform(tmp_path)
     await platform.configure(_detector_settings(model, {**CPU_CONFIG, "threads": 2, "workers": 2}))
     quiet, failing = detector.synthetic(0), detector.synthetic(5)
@@ -156,7 +157,7 @@ async def test_a_detector_scores_supplied_frames_apart_from_any_camera(tmp_path:
 
 
 async def test_a_detector_runs_on_the_default_setup_until_one_is_applied(tmp_path: Path, tiny_models: Path, unvalidated: None) -> None:
-    platform = _platform(tmp_path, tiny_models)
+    platform = _platform(tmp_path)
     await platform.configure({"model": "light-3.3", "inference_runtime": "litert"})
     await platform.close()
 
@@ -177,7 +178,7 @@ def test_each_worker_gets_the_threads_it_was_given(
         return real_session(model, sess_options=sess_options, **kwargs)
 
     monkeypatch.setattr(ort, "InferenceSession", session)
-    detecting = DetectorSession(tiny_models, tmp_path, "light-3.3", {**CPU_CONFIG, "threads": threads, "workers": workers})
+    detecting = DetectorSession(tiny_models, "light-3.3", {**CPU_CONFIG, "threads": threads, "workers": workers})
     detecting.close()
 
     assert len(opened) == copies * sum(len(stage["files"]) for stage in detector.MODELS["light-3.3"]["stages"])
@@ -192,7 +193,7 @@ def test_each_worker_gets_the_threads_it_was_given(
 def test_a_setup_that_does_not_suit_the_host_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: dict) -> None:
     monkeypatch.setattr(server_inference, "_accelerators", lambda resources: [])
     with pytest.raises(ValueError):
-        DetectorSession(Path("models"), tmp_path, "light-3.3", {**CPU_CONFIG, **change})
+        DetectorSession(tmp_path, "light-3.3", {**CPU_CONFIG, **change})
 
 
 def test_a_graphics_card_takes_a_worker_per_camera_however_few_cores_there_are(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -200,15 +201,15 @@ def test_a_graphics_card_takes_a_worker_per_camera_however_few_cores_there_are(t
     monkeypatch.setattr(server_inference, "_accelerators", lambda resources: [card])
     monkeypatch.setattr(server_inference, "_open_stage", lambda *_: [[(None, ["input"])]])
     monkeypatch.setattr(server_inference.os, "cpu_count", lambda: 2)
-    detecting = DetectorSession(Path("models"), tmp_path, "light-3.3", {**CPU_CONFIG, "provider": "card", "workers": 6})
+    detecting = DetectorSession(tmp_path, "light-3.3", {**CPU_CONFIG, "provider": "card", "workers": 6})
     detecting.close()
     assert detecting.workers == 6
     with pytest.raises(ValueError, match="workers must be a whole number from 1 to 2"):
-        DetectorSession(Path("models"), tmp_path, "light-3.3", {**CPU_CONFIG, "workers": 6})
+        DetectorSession(tmp_path, "light-3.3", {**CPU_CONFIG, "workers": 6})
 
 
 async def test_a_closed_detector_finishes_the_frame_in_flight_and_takes_no_more(tmp_path: Path, tiny_models: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    detecting = DetectorSession(tiny_models, tmp_path, "light-3.3", CPU_CONFIG)
+    detecting = DetectorSession(tiny_models, "light-3.3", CPU_CONFIG)
     entered, release = threading.Event(), threading.Event()
     replica = detecting._replicas.get()
     (session, names), *later = replica[0]
@@ -238,7 +239,7 @@ async def test_a_model_file_that_is_not_the_expected_one_never_loads_and_the_run
     tmp_path: Path, tiny_models: Path, monkeypatch: pytest.MonkeyPatch, unvalidated: None, fault: str, part: int
 ) -> None:
     """A stage's encoder and its classifier are each checked before either is opened."""
-    target = tiny_models / detector.MODELS["light-3.3"]["stages"][1]["files"][part]["file"]
+    target = tiny_models / "models" / detector.MODELS["light-3.3"]["stages"][1]["files"][part]["file"]
     content = bytearray(target.read_bytes())
     target.unlink()
     if fault == "changed":
@@ -249,7 +250,7 @@ async def test_a_model_file_that_is_not_the_expected_one_never_loads_and_the_run
     elif fault == "folder":
         target.mkdir()
 
-    platform = _platform(tmp_path, tiny_models)
+    platform = _platform(tmp_path)
     await platform.configure(_detector_settings("standard-3.3"))
     running = platform._inference
     sessions = []
@@ -262,20 +263,10 @@ async def test_a_model_file_that_is_not_the_expected_one_never_loads_and_the_run
     await platform.close()
 
 
-def test_only_the_downloaded_stage_is_read_from_the_data_directory() -> None:
-    paths = [
-        server_inference._stage_path(Path("models"), Path("data"), pinned)
-        for stage in detector.MODELS["heavy-3.3"]["stages"]
-        for pinned in stage["files"]
-    ]
-    assert [path.parts[:2] for path in paths[:-1]] == [("models", "standard-3.3")] * (len(paths) - 1)
-    assert paths[-1] == Path("data/models/heavy-3.3/d2dense8.onnx")
-
-
 @pytest.mark.parametrize("fault", ["refused", "drifted"])
 async def test_the_running_model_stays_when_the_new_one_cannot_take_over(tmp_path: Path, tiny_models: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
     """A print can start while a model loads, and hardware can load a model and still read it wrongly."""
-    platform = _platform(tmp_path, tiny_models)
+    platform = _platform(tmp_path)
     await platform.configure({"model": "light", "inference_runtime": "litert"})
     running = platform._inference
     closed = []
@@ -304,7 +295,7 @@ async def test_the_running_model_stays_when_the_new_one_cannot_take_over(tmp_pat
 async def test_both_stages_of_a_supplied_frame_run_on_the_model_it_started_on(
     tmp_path: Path, tiny_models: Path, monkeypatch: pytest.MonkeyPatch, unvalidated: None
 ) -> None:
-    platform = _platform(tmp_path, tiny_models)
+    platform = _platform(tmp_path)
     await platform.configure(_detector_settings())
     first = platform._inference
     monkeypatch.setattr(detector.Detector, "check", lambda self, vector, force=None: self.__dict__.setdefault("_first", np.zeros(13)) is not None)
@@ -341,8 +332,8 @@ async def test_a_setup_this_host_cannot_run_is_refused_and_never_swapped_for_ano
     await platform.close()
 
 
-@pytest.mark.parametrize("model", ["heavy-3.3", "light-3.3"])
-async def test_heavy_is_looked_for_again_when_it_will_not_load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str) -> None:
+@pytest.mark.parametrize("model", ["heavy-3.3", "light"])
+async def test_the_files_are_looked_for_again_when_a_model_will_not_load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str) -> None:
     """Its status is kept in memory, so a download deleted by hand would still read as installed."""
     platform = _platform(tmp_path)
     looked = []
@@ -350,7 +341,7 @@ async def test_heavy_is_looked_for_again_when_it_will_not_load(tmp_path: Path, m
     monkeypatch.setattr(platform, "_load", MagicMock(side_effect=FileNotFoundError("d2dense8.onnx")))
     with pytest.raises(FileNotFoundError):
         await platform.configure(_detector_settings(model))
-    assert bool(looked) is (model == "heavy-3.3")
+    assert looked == [True]
     await platform.close()
 
 
@@ -377,14 +368,15 @@ class FakeRuntime(server_inference._Runtime):
         super().close()
 
 
-async def test_a_wide_picture_is_scored_by_one_model_when_another_is_swapped_in_part_way(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_wide_picture_is_scored_by_one_model_when_another_is_swapped_in_part_way(
+    tmp_path: Path, tiny_models: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     platform = _platform(tmp_path)
     old, new = FakeRuntime("light", 0.1), FakeRuntime("standard-3.3", 0.9)
     new.go.set()
     monkeypatch.setattr(platform, "_load", lambda settings: old if settings["model"] == "light" else new)
     engine = Engine(platform)
-    engine.settings["model"] = "light"
-    await platform.configure(engine.settings)
+    await engine.request({"cmd": "settings.update", "patch": {"model": "light"}})
     picture = await platform.encode_jpeg(np.zeros((100, 400, 3), np.uint8))
 
     classifying = asyncio.ensure_future(engine.classify(picture))
@@ -417,7 +409,7 @@ def test_an_accelerator_that_leaves_every_operation_to_the_processor_is_refused(
     idle = server_inference.Accelerator("idle", "Idle GPU", providers=["CPUExecutionProvider"])
     monkeypatch.setattr(server_inference, "_accelerators", lambda resources: [idle])
     with pytest.raises(ValueError, match=f"Idle GPU runs none of {first}"):
-        DetectorSession(tiny_models, tmp_path, model, {**CPU_CONFIG, "provider": "idle"})
+        DetectorSession(tiny_models, model, {**CPU_CONFIG, "provider": "idle"})
 
 
 def test_a_classifier_stays_on_the_processor_when_its_encoder_runs_on_other_hardware(tmp_path: Path, tiny_models: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -431,7 +423,7 @@ def test_a_classifier_stays_on_the_processor_when_its_encoder_runs_on_other_hard
 
     monkeypatch.setattr(server_inference, "_session", session)
     encoder, classifier = detector.MODELS["light-3.3"]["stages"][1]["files"]
-    server_inference._open_stage(tiny_models, tmp_path, detector.MODELS["light-3.3"]["stages"][1], card, 3, 2)
+    server_inference._open_stage(tiny_models, detector.MODELS["light-3.3"]["stages"][1], card, 3, 2)
     assert opened == [(encoder["bytes"], card, 3), (classifier["bytes"], server_inference.CPU, 3)] * 2
 
 
@@ -455,28 +447,27 @@ async def test_the_benchmark_and_model_store_are_reached_through_the_platform(tm
     platform = _platform(tmp_path)
     progress, started, rescanned = [], asyncio.Event(), []
 
-    async def run(camera_count: int, include_heavy: bool, cameras: list[dict], report: object) -> dict:
-        report({"progress": 0.5, "asked": (camera_count, include_heavy, cameras)})
+    async def run(camera_count: int, install: list[str], cameras: list[dict], report: object) -> dict:
+        report({"progress": 0.5, "asked": (camera_count, install, cameras)})
         started.set()
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(platform, "_benchmark", SimpleNamespace(run=run, snapshot=lambda: {"status": "idle"}))
-    monkeypatch.setattr(platform, "_model_store", SimpleNamespace(status=lambda: {"installed": False}, rescan=lambda: rescanned.append(True)))
-    assert platform.detection_info() == {"heavy": {"installed": False}, "benchmark": {"status": "idle"}}
+    monkeypatch.setattr(platform, "_benchmark", SimpleNamespace(run=run, snapshot=lambda: {"status": "idle"}, drop_missing=lambda: rescanned.append("benchmark")))
+    monkeypatch.setattr(platform, "_model_store", SimpleNamespace(status=dict, benchmark_downloads=dict, rescan=lambda: rescanned.append("files")))
+    assert platform.detection_info() == {"downloads": {}, "benchmark_downloads": {}, "benchmark": {"status": "idle"}}
     platform.rescan_models()
-    running = asyncio.ensure_future(platform.benchmark(2, True, [{"width": 848}], progress.append))
+    running = asyncio.ensure_future(platform.benchmark(2, ["heavy-3.3"], [{"width": 848}], progress.append))
     await started.wait()
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
     await platform.close()
 
-    assert rescanned == [True] and progress == [{"progress": 0.5, "asked": (2, True, [{"width": 848}])}]
+    assert rescanned == ["files", "benchmark"] and progress == [{"progress": 0.5, "asked": (2, ["heavy-3.3"], [{"width": 848}])}]
 
 
 async def test_a_login_in_the_video_servers_addresses_is_one_the_engine_scrubs(tmp_path: Path) -> None:
     platform = ServerPlatform(
-        Path("models"),
         tmp_path,
         "http://pg:API-PASS-31@mediamtx:9997",
         "rtsp://hub:RTSP-PASS-77@mediamtx:8554",
@@ -489,7 +480,7 @@ async def test_a_login_in_the_video_servers_addresses_is_one_the_engine_scrubs(t
 
 async def test_the_login_the_bundled_server_is_given_is_one_the_engine_scrubs(tmp_path: Path) -> None:
     """Frames are read from an RTSP address that carries it, and an error from the reader can quote that."""
-    platform = ServerPlatform(Path("models"), tmp_path, "http://mediamtx:9997", "rtsp://mediamtx:8554", None, ("printguard", "per-launch-pass"))
+    platform = ServerPlatform(tmp_path, "http://mediamtx:9997", "rtsp://mediamtx:8554", None, ("printguard", "per-launch-pass"))
     await platform.close()
 
     assert "per-launch-pass" in platform.secrets
@@ -497,7 +488,7 @@ async def test_the_login_the_bundled_server_is_given_is_one_the_engine_scrubs(tm
 
 
 async def test_the_bundled_servers_user_name_is_not_scrubbed_from_a_log_line_naming_a_printguard_logger(tmp_path: Path) -> None:
-    platform = ServerPlatform(Path("models"), tmp_path, "http://mediamtx:9997", "rtsp://mediamtx:8554", None, ("printguard", "per-launch-pass"))
+    platform = ServerPlatform(tmp_path, "http://mediamtx:9997", "rtsp://mediamtx:8554", None, ("printguard", "per-launch-pass"))
     await platform.close()
     line = "INFO printguard.server.platform: rtsp://printguard:per-launch-pass@mediamtx:8554/cam"
 
@@ -507,7 +498,7 @@ async def test_the_bundled_servers_user_name_is_not_scrubbed_from_a_log_line_nam
 
 
 @pytest.mark.parametrize("model", ["light", "standard"])
-async def test_runtimes_agree_on_the_score(model: str) -> None:
+async def test_runtimes_agree_on_the_score(tiny_models: Path, model: str) -> None:
     """Both runtimes carry the same model, so they must score a frame alike.
 
     Execution providers pick kernels and precision for the hardware they land on,
@@ -517,7 +508,7 @@ async def test_runtimes_agree_on_the_score(model: str) -> None:
     image = np.random.default_rng(0).integers(0, 256, (480, 640, 3), dtype=np.uint8)
     scores = []
     for runtime in ("litert", "onnx"):
-        inference = Inference(Path("models") / model, runtime)
+        inference = Inference(tiny_models, model, runtime)
         scores.append((await inference.infer(image))["defect_score"])
         inference.close()
 
@@ -659,7 +650,7 @@ def test_provider_library_that_cannot_load_leaves_the_cpu(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize(("runtime", "fault"), [("auto", "build"), ("onnx", "build"), ("onnx", "run")])
 async def test_an_accelerator_that_cannot_run_the_model_loses_to_the_cpu(
-    monkeypatch: pytest.MonkeyPatch, runtime: str, fault: str
+    tiny_models: Path, monkeypatch: pytest.MonkeyPatch, runtime: str, fault: str
 ) -> None:
     """A GPU that is offered but cannot compile or run the model must not stop the hub starting.
 
@@ -673,9 +664,9 @@ async def test_an_accelerator_that_cannot_run_the_model_loses_to_the_cpu(
     def refuse(*_: object) -> None:
         raise RuntimeError("the GPU ran out of memory")
 
-    def session(path: str, sess_options: object = None, providers: object = None, **kwargs: object) -> object:
+    def session(model: bytes, sess_options: object = None, providers: object = None, **kwargs: object) -> object:
         if providers is not None:
-            return real_session(path, sess_options=sess_options, providers=providers, **kwargs)
+            return real_session(model, sess_options=sess_options, providers=providers, **kwargs)
         if fault == "build":
             raise RuntimeError("the GPU could not compile the model")
         return SimpleNamespace(get_inputs=lambda: [SimpleNamespace(name="input", shape=[1, 3, 224, 224])], run=refuse)
@@ -684,7 +675,7 @@ async def test_an_accelerator_that_cannot_run_the_model_loses_to_the_cpu(
     monkeypatch.setattr(ort.SessionOptions, "add_provider_for_devices", lambda *_: None)
     monkeypatch.setattr(ort, "InferenceSession", session)
 
-    inference = Inference(Path("models/light"), runtime)
+    inference = Inference(tiny_models, "light", runtime)
     result = await inference.infer(np.zeros((240, 320, 3), dtype=np.uint8))
     inference.close()
 
@@ -694,21 +685,21 @@ async def test_an_accelerator_that_cannot_run_the_model_loses_to_the_cpu(
     assert inference.skipped == [f"Intel GPU cannot run the model, so detection is not using it: the GPU {reason}"]
 
 
-def test_core_ml_builds_without_the_fusion_that_froze_the_hub(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_core_ml_builds_without_the_fusion_that_froze_the_hub(tiny_models: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fused, each of Standard's TinyViT models took Core ML 10s to compile with the whole hub stopped behind it."""
     skipped: dict[str, object] = {}
     real_session = ort.InferenceSession
 
-    def session(path: str, providers: list, disabled_optimizers: object, **kwargs: object) -> object:
+    def session(model: bytes, providers: list, disabled_optimizers: object, **kwargs: object) -> object:
         name = providers[0] if isinstance(providers[0], str) else providers[0][0]
         skipped[name] = disabled_optimizers
-        return real_session(path, providers=["CPUExecutionProvider"], **kwargs)
+        return real_session(model, providers=["CPUExecutionProvider"], **kwargs)
 
     monkeypatch.setattr(ort, "get_ep_devices", lambda: [])
     monkeypatch.setattr(ort, "get_available_providers", lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"])
     monkeypatch.setattr(ort, "InferenceSession", session)
 
-    assert OnnxInference(Path("models/standard/model.onnx")).device == "Apple Core ML"
+    assert OnnxInference({"model": (tiny_models / "models/standard/model.onnx").read_bytes()}).device == "Apple Core ML"
     assert skipped == {"CoreMLExecutionProvider": ["MatMulAddFusion"]}
 
 
@@ -1658,7 +1649,7 @@ def test_a_print_store_the_hub_may_not_write_stops_the_hub_with_the_owner_named(
     store.mkdir(mode=0o500)
     try:
         with pytest.raises(RuntimeError, match=f"could not be created .*{store} belongs to .*belong to the user the hub runs as"):
-            ServerPlatform(Path("models"), tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
+            ServerPlatform(tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
     finally:
         store.chmod(0o700)
 
@@ -1669,7 +1660,7 @@ def test_a_print_store_that_is_a_file_stops_the_hub_with_a_reason(tmp_path, monk
     (tmp_path / "prints").write_text("")
 
     with pytest.raises(RuntimeError, match="prints could not be created .*so the hub cannot start"):
-        ServerPlatform(Path("models"), tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
+        ServerPlatform(tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
 
 
 def test_a_browser_camera_push_to_a_listener_that_never_answers_gives_up(monkeypatch: pytest.MonkeyPatch) -> None:

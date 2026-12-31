@@ -8,9 +8,7 @@ import math
 from pathlib import Path
 
 import numpy as np
-import onnxruntime as ort
 import pytest
-from tiny_models import REPO_MODELS, needs_weights
 
 from printguard.engine.detector import MODELS, Detector, preprocess, synthetic, threshold, validate
 
@@ -129,22 +127,3 @@ def test_validate_stays_short(model, most):
     validate(model, "normal", counted)
     assert len(calls) == most
     assert calls.count(1) == (1 if model == "heavy-3.3" else 3)
-
-
-@pytest.mark.parametrize("model", [needs_weights("light-3.3"), needs_weights("standard-3.3")])
-def test_staged_weights_reach_the_reference_decisions(model):
-    stages = MODELS[model]["stages"]
-    chains = []
-    for stage in stages:
-        for pinned in stage["files"]:
-            path = REPO_MODELS / pinned["file"]
-            assert (path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest()) == (pinned["bytes"], pinned["sha256"])
-        chains.append([ort.InferenceSession(str(REPO_MODELS / pinned["file"]), providers=["CPUExecutionProvider"]) for pinned in stage["files"]])
-
-    def run(stage: int, rgb: np.ndarray) -> np.ndarray:
-        values = [preprocess(rgb, stages[stage])]
-        for session in chains[stage]:
-            values = session.run(None, {given.name: value for given, value in zip(session.get_inputs(), values, strict=True)})
-        return values[0].ravel()
-
-    validate(model, "normal", run)

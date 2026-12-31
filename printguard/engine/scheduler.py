@@ -75,7 +75,11 @@ def _ready_at(camera: Camera) -> float:
 
 
 class Scheduler:
-    """Allocates inference slots across registered cameras."""
+    """Allocates inference slots across registered cameras.
+
+    Attributes:
+        model: ID of the model scoring frames, or None to suspend scoring.
+    """
 
     def __init__(self, platform: Platform, registry: CameraRegistry, watching: Watching, evaluate: Evaluate, on_result: ResultSink, on_error: ErrorSink) -> None:
         self._platform = platform
@@ -92,6 +96,7 @@ class Scheduler:
         self._job_finished = asyncio.Event()
         self.infer_ms = 0.0
         self.capacity_share = 1.0
+        self.model: str | None = None
 
     def reset(self) -> None:
         """Resets concurrency and latency after the inference runtime changes."""
@@ -118,6 +123,9 @@ class Scheduler:
             yield
             self.reset()
 
+    def _schedulable(self) -> list[Camera]:
+        return self._registry.schedulable() if self.model else []
+
     def capacity_fps(self) -> float:
         """Total sustainable inferences per second given observed latency."""
         if self.infer_ms <= 0:
@@ -141,7 +149,7 @@ class Scheduler:
         observation exists, targets fall back to effective rates and
         the worker semaphore alone provides backpressure.
         """
-        cameras = self._registry.schedulable()
+        cameras = self._schedulable()
         if not cameras:
             return
         remaining = self.capacity_fps()
@@ -186,7 +194,7 @@ class Scheduler:
             self._job_finished.clear()
             self.allocate()
             now = time.monotonic()
-            idle = [c for c in self._registry.schedulable() if not c.inferring]
+            idle = [c for c in self._schedulable() if not c.inferring]
             for camera in idle:
                 camera.next_due = min(camera.next_due, now + _interval(camera))
             due = [c for c in idle if now >= _ready_at(c)]

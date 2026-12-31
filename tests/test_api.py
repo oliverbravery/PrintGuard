@@ -598,7 +598,7 @@ async def test_standard_can_switch_between_votes_and_streaks() -> None:
 
 
 @pytest.mark.parametrize("model", ["light", "standard", "light-3.3", "standard-3.3"])
-async def test_every_bundled_detection_model_can_be_chosen_over_rest(model: str) -> None:
+async def test_every_installed_detection_model_can_be_chosen_over_rest(model: str) -> None:
     async with api(("manage",), enabled=False) as (client, engine, _platform, _monitor, _printer, _camera, tokens):
         answer = await client.patch("/settings", json={"model": model}, headers={"Authorization": f"Bearer {tokens['manage']}"})
         assert answer.status_code == 200 and answer.json()["model"] == engine.settings["model"] == model
@@ -612,6 +612,22 @@ async def test_the_api_accepts_heavy_but_rejects_retired_or_unknown_models() -> 
             assert (await client.patch("/settings", json={"model": model}, headers=manage)).status_code == 422
         assert engine.settings["model"] == before
         assert (await client.patch("/settings", json={"model": "heavy-3.3"}, headers=manage)).status_code != 422
+
+
+async def test_a_model_is_only_downloaded_over_rest_by_a_manage_token() -> None:
+    async with api(("control", "manage"), enabled=False) as (client, engine, platform, _monitor, _printer, _camera, tokens):
+        control, manage = ({"Authorization": f"Bearer {tokens[scope]}"} for scope in ("control", "manage"))
+        assert (await client.post("/models/install", json={"model": "heavy-3.3"}, headers=control)).status_code == 403
+        assert (await client.post("/models/cancel", json={"run_id": "any"}, headers=control)).status_code == 403
+        assert (await client.post("/models/install", json={"model": "legacy"}, headers=manage)).status_code == 422
+        assert platform.installs == []
+        before = engine.settings["model"]
+        started = (await client.post("/models/install", json={"model": "heavy-3.3"}, headers=manage)).json()
+        assert (started["install"]["model"], started["install"]["status"]) == ("heavy-3.3", "downloading")
+        assert (await client.post("/models/cancel", json={"run_id": "another"}, headers=manage)).status_code == 400
+        cancelled = (await client.post("/models/cancel", json={"run_id": started["install"]["run_id"]}, headers=manage)).json()
+        assert cancelled["install"]["status"] == "cancelled"
+        assert engine.settings["model"] == before
 
 
 async def test_a_benchmarks_inference_config_cannot_be_written_over_rest() -> None:

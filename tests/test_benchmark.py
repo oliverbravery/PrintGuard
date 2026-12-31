@@ -25,27 +25,35 @@ PI = {LIGHT: (20.0, 180.0), STANDARD: (60.0, 200.0), HEAVY: (155.0, 2115.0)}
 
 
 class FakeStore:
-    """A model store that installs Heavy on request and only sees its disk change when refreshed."""
+    """A model store that installs what it's asked to and only sees its disk change when refreshed."""
 
-    def __init__(self, installed: bool = False, error: Exception | None = None) -> None:
-        self.installed = installed
-        self.blocked: str | None = None
+    def __init__(self, *on_disk: str, error: Exception | None = None) -> None:
+        self.on_disk = set(on_disk or (LIGHT, STANDARD))
         self.error = error
-        self.installs = 0
+        self.installs: list[str] = []
+        self.space = True
+        self.stalled = asyncio.Event()
+        self.stall = False
         self.refresh()
 
     def refresh(self) -> None:
-        self._status = {"installed": self.installed, "blocked": self.blocked}
+        self._seen = set(self.on_disk)
 
-    def status(self) -> dict[str, Any]:
-        return dict(self._status)
+    def installed(self, model: str) -> bool:
+        return model in self._seen
 
-    async def install(self, progress: Any) -> None:
-        self.installs += 1
-        progress({"status": "downloading", "progress": 0.5})
+    def fits(self, models: list[str]) -> bool:
+        return self.space
+
+    async def install(self, model: str, progress: Any) -> None:
+        self.installs.append(model)
+        progress(0.5)
+        if self.stall:
+            self.stalled.set()
+            await asyncio.Event().wait()
         if self.error:
             raise self.error
-        self.installed = True
+        self.on_disk.add(model)
         self.refresh()
 
 
@@ -64,7 +72,7 @@ class FakeProbe:
         self.threads = 1
         self.device_speed = 0.1
 
-    def __call__(self, model_dir: Path, data_dir: Path) -> FakeProbe:
+    def __call__(self, data_dir: Path) -> FakeProbe:
         self.started += 1
         return self
 
@@ -235,22 +243,22 @@ def test_shapes_stay_within_the_cores_and_cameras():
     assert list(benchmark.device_shapes(5)) == [(1, 1), (1, 2), (1, 4), (1, 5)]
 
 
-async def test_a_run_tests_the_bundled_models_and_saves_its_result(tmp_path, probe):
+async def test_a_run_tests_the_installed_models_and_saves_its_result(tmp_path, probe):
     updates: list[dict[str, Any]] = []
     store = FakeStore()
-    result = await Benchmark(tmp_path, tmp_path, store).run(1, False, [CAMERA], updates.append)
+    result = await Benchmark(tmp_path, store).run(1, [], [CAMERA], updates.append)
     assert result["status"] == "done" and result["progress"] == 1.0 and result["error"] is None
     assert {item["model"] for item in result["candidates"]} == {LIGHT, STANDARD}
     assert [updates[0]["status"], updates[-1]] == ["running", result]
     assert [update["progress"] for update in updates] == sorted(update["progress"] for update in updates)
     assert {update["run_id"] for update in updates} == {result["run_id"]}
-    assert store.installs == 0 and probe.stopped == 1
+    assert store.installs == [] and probe.stopped == 1
     assert rules.valid_for(result, [CAMERA])
-    assert Benchmark(tmp_path, tmp_path, store).snapshot() == result
+    assert Benchmark(tmp_path, store).snapshot() == result
 
 
 async def test_threads_stop_being_lowered_once_it_does_not_help(tmp_path, probe):
-    await Benchmark(tmp_path, tmp_path, FakeStore()).run(1, False, [CAMERA], lambda _: None)
+    await Benchmark(tmp_path, FakeStore()).run(1, [], [CAMERA], lambda _: None)
     tried = [config["threads"] for model, config in probe.named("open") if model == LIGHT]
     assert tried == [4, 2]
 
@@ -258,38 +266,103 @@ async def test_threads_stop_being_lowered_once_it_does_not_help(tmp_path, probe)
 async def test_heavy_is_downloaded_only_when_asked_and_both_profiles_share_one_timing(tmp_path, probe):
     updates: list[dict[str, Any]] = []
     store = FakeStore()
-    result = await Benchmark(tmp_path, tmp_path, store).run(1, True, [CAMERA], updates.append)
-    assert store.installs == 1
+    result = await Benchmark(tmp_path, store).run(1, [HEAVY], [CAMERA], updates.append)
+    assert store.installs == [HEAVY]
     assert "downloading" in [update["status"] for update in updates]
     heavy = [item for item in result["candidates"] if item["model"] == HEAVY]
     assert {item["profile"] for item in heavy} == {"normal", "fewer"}
     assert len({item["full_ms"] for item in heavy}) == 1
     assert [model for model, _ in probe.named("open")].count(HEAVY) == 1
-    await Benchmark(tmp_path, tmp_path, store).run(1, True, [CAMERA], lambda _: None)
-    assert store.installs == 1
+    await Benchmark(tmp_path, store).run(1, [HEAVY], [CAMERA], lambda _: None)
+    assert store.installs == [HEAVY]
 
 
-async def test_a_deleted_model_or_freed_space_is_noticed_before_testing(tmp_path, probe):
-    store = FakeStore(installed=True)
-    store.installed, store.blocked = False, "no space"
-    result = await Benchmark(tmp_path, tmp_path, store).run(1, False, [CAMERA], lambda _: None)
+async def test_a_missing_model_is_never_downloaded_unless_asked_for(tmp_path, probe):
+    store = FakeStore(LIGHT)
+    result = await Benchmark(tmp_path, store).run(1, [], [CAMERA], lambda _: None)
+    assert store.installs == [] and result["skipped"] == []
+    assert {item["model"] for item in result["candidates"]} == {LIGHT}
+
+
+async def test_a_new_hub_can_download_and_test_every_model(tmp_path, probe):
+    updates: list[dict[str, Any]] = []
+    store = FakeStore("nothing")
+    result = await Benchmark(tmp_path, store).run(1, list(MODELS), [CAMERA], updates.append)
+    assert store.installs == list(MODELS)
+    assert [(item["downloading"], item["progress"]) for item in updates if item["status"] == "downloading"] == [
+        (model, progress) for model in MODELS for progress in (0.0, 0.5)
+    ]
+    assert result["downloading"] is None
+    assert {item["model"] for item in result["candidates"]} == set(MODELS)
+
+
+async def test_heavy_without_standard_is_left_out_and_says_why(tmp_path, probe):
+    store = FakeStore(LIGHT, HEAVY)
+    result = await Benchmark(tmp_path, store).run(1, [], [CAMERA], lambda _: None)
+    assert store.installs == [] and HEAVY not in {model for model, _ in probe.named("open")}
+    assert [item["model"] for item in result["skipped"]] == [HEAVY]
+    assert "Standard" in result["skipped"][0]["reason"]
+
+
+async def test_a_deleted_model_is_noticed_before_testing(tmp_path, probe):
+    store = FakeStore(*MODELS)
+    store.on_disk.remove(HEAVY)
+    result = await Benchmark(tmp_path, store).run(1, [], [CAMERA], lambda _: None)
     assert {item["model"] for item in result["candidates"]} == {LIGHT, STANDARD}
-    assert store.status() == {"installed": False, "blocked": "no space"}
-    store.blocked = None
-    await Benchmark(tmp_path, tmp_path, store).run(1, False, [CAMERA], lambda _: None)
-    assert store.status()["blocked"] is None
 
 
-async def test_a_failed_download_still_tests_the_bundled_models(tmp_path, probe):
-    result = await Benchmark(tmp_path, tmp_path, FakeStore(error=RuntimeError("no space"))).run(1, True, [CAMERA], lambda _: None)
+async def test_a_result_goes_once_a_model_it_timed_has_gone(tmp_path, probe):
+    store = FakeStore(*MODELS)
+    benchmarked = Benchmark(tmp_path, store)
+    result = await benchmarked.run(1, [], [CAMERA], lambda _: None)
+    benchmarked.drop_missing()
+    assert benchmarked.snapshot() == result
+    store.on_disk.remove(LIGHT)
+    store.refresh()
+    benchmarked.drop_missing()
+    assert benchmarked.snapshot()["status"] == "idle" and benchmarked.snapshot()["candidates"] == []
+    assert Benchmark(tmp_path, store).snapshot()["status"] == "idle"
+
+
+async def test_a_failed_download_still_tests_the_installed_models(tmp_path, probe):
+    result = await Benchmark(tmp_path, FakeStore(error=RuntimeError("no space"))).run(1, [HEAVY], [CAMERA], lambda _: None)
     assert result["status"] == "done"
     assert result["skipped"] == [{"model": HEAVY, "reason": "no space"}]
+
+
+async def test_failed_downloads_are_the_error_when_they_leave_nothing_to_test(tmp_path, probe):
+    store = FakeStore("nothing", error=RuntimeError("connection reset. Try again"))
+    result = await Benchmark(tmp_path, store).run(1, list(MODELS), [CAMERA], lambda _: None)
+    assert (result["status"], result["error"], result["downloading"]) == ("error", "connection reset. Try again", None)
+    assert store.installs == [LIGHT, STANDARD], "Heavy can't be tested without Standard, so it isn't worth downloading"
+    assert probe.started == 0
+
+
+async def test_nothing_is_downloaded_when_the_models_do_not_fit_together(tmp_path, probe):
+    store = FakeStore()
+    store.space = False
+    result = await Benchmark(tmp_path, store).run(1, [HEAVY], [CAMERA], lambda _: None)
+    assert result["status"] == "error" and "Free up space" in result["error"]
+    assert store.installs == [] and probe.started == 0
+
+
+async def test_cancelling_a_download_starts_no_other(tmp_path, probe):
+    store = FakeStore("nothing")
+    store.stall = True
+    benchmarked = Benchmark(tmp_path, store)
+    task = asyncio.create_task(benchmarked.run(1, list(MODELS), [CAMERA], lambda _: None))
+    await store.stalled.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert (benchmarked.snapshot()["status"], benchmarked.snapshot()["downloading"]) == ("cancelled", None)
+    assert store.installs == [LIGHT] and probe.started == 0
 
 
 async def test_wrong_answers_leave_a_device_out(tmp_path, probe):
     probe.devices = ["cpu", "gpu"]
     probe.faults["validate", STANDARD, "gpu"] = ValueError("took the wrong route")
-    result = await Benchmark(tmp_path, tmp_path, FakeStore(installed=True)).run(1, False, [CAMERA], lambda _: None)
+    result = await Benchmark(tmp_path, FakeStore(*MODELS)).run(1, [], [CAMERA], lambda _: None)
     assert {item["config"]["provider"] for item in result["candidates"] if item["model"] == LIGHT} == {"gpu"}
     assert {item["config"]["provider"] for item in result["candidates"] if item["model"] != LIGHT} == {"cpu"}
     assert {(item["model"], item["provider"]) for item in result["skipped"]} == {(STANDARD, "gpu"), (HEAVY, "gpu")}
@@ -298,14 +371,14 @@ async def test_wrong_answers_leave_a_device_out(tmp_path, probe):
 async def test_heavy_is_only_compiled_for_an_accelerator_that_beat_the_processor(tmp_path, probe):
     probe.devices = ["cpu", "gpu"]
     probe.device_speed = 2.0
-    result = await Benchmark(tmp_path, tmp_path, FakeStore(installed=True)).run(1, False, [CAMERA], lambda _: None)
+    result = await Benchmark(tmp_path, FakeStore(*MODELS)).run(1, [], [CAMERA], lambda _: None)
     assert [config["provider"] for model, config in probe.named("open") if model == HEAVY] == ["cpu"]
     assert [(item["model"], item["provider"]) for item in result["skipped"]] == [(HEAVY, "gpu")]
 
 
 async def test_a_crash_restarts_the_test_process_for_the_rest(tmp_path, probe):
     probe.faults["measure", LIGHT, "cpu"] = ProbeStopped("it stopped")
-    result = await Benchmark(tmp_path, tmp_path, FakeStore()).run(1, False, [CAMERA], lambda _: None)
+    result = await Benchmark(tmp_path, FakeStore()).run(1, [], [CAMERA], lambda _: None)
     assert probe.started == probe.stopped == 2
     assert result["skipped"] == [{"model": LIGHT, "provider": "cpu", "reason": "it stopped"}]
     assert {item["model"] for item in result["candidates"]} == {STANDARD}
@@ -320,14 +393,14 @@ async def test_a_crash_on_a_later_arrangement_keeps_the_earlier_timings(tmp_path
         return await call(name, *arguments)
 
     monkeypatch.setattr(probe, "call", crash_on_two_threads)
-    result = await Benchmark(tmp_path, tmp_path, FakeStore()).run(1, False, [CAMERA], lambda _: None)
+    result = await Benchmark(tmp_path, FakeStore()).run(1, [], [CAMERA], lambda _: None)
     assert {item["config"]["threads"] for item in result["candidates"]} == {4}
     assert result["skipped"] == []
 
 
 async def test_a_model_that_does_not_fit_in_memory_is_never_loaded(tmp_path, probe, monkeypatch):
     monkeypatch.setattr(benchmark, "available_memory", lambda: 1_000_000_000)
-    result = await Benchmark(tmp_path, tmp_path, FakeStore(installed=True)).run(1, False, [CAMERA], lambda _: None)
+    result = await Benchmark(tmp_path, FakeStore(*MODELS)).run(1, [], [CAMERA], lambda _: None)
     assert [item["model"] for item in result["skipped"]] == [HEAVY]
     assert "free memory" in result["skipped"][0]["reason"]
     assert HEAVY not in {model for model, _ in probe.named("open")}
@@ -336,8 +409,8 @@ async def test_a_model_that_does_not_fit_in_memory_is_never_loaded(tmp_path, pro
 async def test_nothing_working_is_an_error(tmp_path, probe):
     for model in (LIGHT, STANDARD):
         probe.faults["open", model, "cpu"] = ValueError("broken")
-    benchmarked = Benchmark(tmp_path, tmp_path, FakeStore())
-    result = await benchmarked.run(1, False, [CAMERA], lambda _: None)
+    benchmarked = Benchmark(tmp_path, FakeStore())
+    result = await benchmarked.run(1, [], [CAMERA], lambda _: None)
     assert result["status"] == "error" and result["error"]
     assert not (tmp_path / "benchmarks.json").exists()
 
@@ -345,8 +418,8 @@ async def test_nothing_working_is_an_error(tmp_path, probe):
 async def test_cancelling_stops_the_process_and_leaves_no_result(tmp_path, probe):
     probe.block_on = "measure"
     updates: list[dict[str, Any]] = []
-    benchmarked = Benchmark(tmp_path, tmp_path, FakeStore())
-    task = asyncio.create_task(benchmarked.run(1, False, [CAMERA], updates.append))
+    benchmarked = Benchmark(tmp_path, FakeStore())
+    task = asyncio.create_task(benchmarked.run(1, [], [CAMERA], updates.append))
     await probe.blocked.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -356,12 +429,12 @@ async def test_cancelling_stops_the_process_and_leaves_no_result(tmp_path, probe
 
 
 async def test_a_cancelled_or_failed_test_keeps_the_last_finished_result(tmp_path, probe):
-    benchmarked = Benchmark(tmp_path, tmp_path, FakeStore())
-    finished = await benchmarked.run(1, False, [CAMERA], lambda _: None)
+    benchmarked = Benchmark(tmp_path, FakeStore())
+    finished = await benchmarked.run(1, [], [CAMERA], lambda _: None)
     saved = (tmp_path / "benchmarks.json").read_bytes()
     updates: list[dict[str, Any]] = []
     probe.block_on = "measure"
-    task = asyncio.create_task(benchmarked.run(2, False, [CAMERA], updates.append))
+    task = asyncio.create_task(benchmarked.run(2, [], [CAMERA], updates.append))
     await probe.blocked.wait()
     assert benchmarked.snapshot()["run_id"] != finished["run_id"] and not benchmarked.snapshot()["candidates"]
     task.cancel()
@@ -372,7 +445,7 @@ async def test_a_cancelled_or_failed_test_keeps_the_last_finished_result(tmp_pat
     probe.block_on = ""
     for model in (LIGHT, STANDARD):
         probe.faults["open", model, "cpu"] = ValueError("broken")
-    failed = await benchmarked.run(2, False, [CAMERA], lambda _: None)
+    failed = await benchmarked.run(2, [], [CAMERA], lambda _: None)
     assert failed["error"] and failed == {**finished, "status": "error", "error": failed["error"]}
     assert (tmp_path / "benchmarks.json").read_bytes() == saved
 
@@ -380,7 +453,7 @@ async def test_a_cancelled_or_failed_test_keeps_the_last_finished_result(tmp_pat
 @pytest.mark.parametrize("fault", [ValueError("the driver is broken"), ProbeStopped("the driver is broken")])
 async def test_the_processor_is_tested_when_looking_for_accelerators_fails(tmp_path, probe, fault):
     probe.faults["providers", "", ""] = fault
-    result = await Benchmark(tmp_path, tmp_path, FakeStore()).run(1, False, [CAMERA], lambda _: None)
+    result = await Benchmark(tmp_path, FakeStore()).run(1, [], [CAMERA], lambda _: None)
     assert result["status"] == "done"
     assert {item["config"]["provider"] for item in result["candidates"]} == {"cpu"}
     assert result["skipped"] == [{"model": model, "provider": "accelerator", "reason": "the driver is broken"} for model in (LIGHT, STANDARD)]
@@ -399,7 +472,7 @@ async def test_the_processor_is_tested_when_looking_for_accelerators_fails(tmp_p
 async def test_a_hot_or_throttled_board_is_flagged_and_still_recommended(tmp_path, probe, monkeypatch, board, temperature, flag, expected):
     monkeypatch.setattr(benchmark, "_board", lambda: board)
     monkeypatch.setattr(benchmark, "condition", lambda: {"temperature_c": temperature, "throttled": flag})
-    result = await Benchmark(tmp_path, tmp_path, FakeStore()).run(1, False, [CAMERA], lambda _: None)
+    result = await Benchmark(tmp_path, FakeStore()).run(1, [], [CAMERA], lambda _: None)
     assert result["slowed"] is expected
     assert result["candidates"] and result["recommendations"]["speed"]
 
@@ -425,26 +498,26 @@ async def test_heat_is_watched_during_the_test(tmp_path, probe, monkeypatch):
     monkeypatch.setattr(benchmark, "CONDITION_INTERVAL_S", 0.001)
     monkeypatch.setattr(benchmark, "condition", condition)
     monkeypatch.setattr(probe, "call", slow)
-    assert (await Benchmark(tmp_path, tmp_path, FakeStore()).run(1, False, [CAMERA], lambda _: None))["slowed"]
+    assert (await Benchmark(tmp_path, FakeStore()).run(1, [], [CAMERA], lambda _: None))["slowed"]
 
 
 async def test_a_saved_result_is_dropped_when_it_no_longer_applies(tmp_path, probe, monkeypatch):
-    await Benchmark(tmp_path, tmp_path, FakeStore(installed=True)).run(1, False, [CAMERA], lambda _: None)
-    assert Benchmark(tmp_path, tmp_path, FakeStore(installed=True)).snapshot()["status"] == "done"
-    assert Benchmark(tmp_path, tmp_path, FakeStore()).snapshot()["status"] == "idle"
+    await Benchmark(tmp_path, FakeStore(*MODELS)).run(1, [], [CAMERA], lambda _: None)
+    assert Benchmark(tmp_path, FakeStore(*MODELS)).snapshot()["status"] == "done"
+    assert Benchmark(tmp_path, FakeStore()).snapshot()["status"] == "idle"
     with monkeypatch.context() as patched:
         patched.setattr(benchmark, "TIMING_REVISION", benchmark.TIMING_REVISION + 1)
-        assert Benchmark(tmp_path, tmp_path, FakeStore(installed=True)).snapshot()["status"] == "idle"
+        assert Benchmark(tmp_path, FakeStore(*MODELS)).snapshot()["status"] == "idle"
     monkeypatch.setattr(benchmark, "_hardware", lambda: ["another computer"])
-    assert Benchmark(tmp_path, tmp_path, FakeStore(installed=True)).snapshot()["status"] == "idle"
+    assert Benchmark(tmp_path, FakeStore(*MODELS)).snapshot()["status"] == "idle"
     (tmp_path / "benchmarks.json").write_text("[]")
-    assert Benchmark(tmp_path, tmp_path, FakeStore()).snapshot()["status"] == "idle"
+    assert Benchmark(tmp_path, FakeStore()).snapshot()["status"] == "idle"
 
 
 class FakeSession:
     """A detector whose stages take a set time."""
 
-    def __init__(self, model_dir: Path, data_dir: Path, model: str, config: dict[str, Any]) -> None:
+    def __init__(self, data_dir: Path, model: str, config: dict[str, Any]) -> None:
         self.stages = MODELS[model]["stages"]
         self.runs: list[tuple[int, tuple[int, ...]]] = []
         self.together = self.most_together = 0
@@ -467,7 +540,7 @@ class FakeSession:
 def test_measuring_covers_every_view_at_once_and_times_full_checks(tmp_path, monkeypatch):
     monkeypatch.setattr(benchmark, "DetectorSession", FakeSession)
     monkeypatch.setattr(benchmark, "MEASURE_S", 0.0)
-    probe = Probe(tmp_path, tmp_path)
+    probe = Probe(tmp_path)
     probe.open(LIGHT, CPU)
     views = [benchmark._view({**CAMERA, "width": 320, "height": height}) for height in range(100, 107)]
     views.append(benchmark._view({**CAMERA, "width": 320, "height": 200, "rotation": 90, "crop": {"x": 0, "y": 0, "w": 0.5, "h": 1}}))
@@ -484,7 +557,7 @@ def test_measuring_covers_every_view_at_once_and_times_full_checks(tmp_path, mon
 def test_a_very_slow_device_stops_after_one_full_check(tmp_path, monkeypatch):
     monkeypatch.setattr(benchmark, "DetectorSession", FakeSession)
     monkeypatch.setattr(benchmark, "MEASURE_LIMIT_S", 0.0)
-    probe = Probe(tmp_path, tmp_path)
+    probe = Probe(tmp_path)
     probe.open(LIGHT, CPU)
     probe.measure(1, [benchmark._view(CAMERA)])
     assert [index for index, _ in probe._session.runs] == [0, 1, 0, 1] + [0] * benchmark.QUIET_CHECKS
@@ -498,7 +571,7 @@ def test_a_failing_worker_does_not_leave_the_others_running(tmp_path, monkeypatc
 
     monkeypatch.setattr(benchmark, "DetectorSession", Failing)
     monkeypatch.setattr(benchmark, "MEASURE_S", 0.0)
-    probe = Probe(tmp_path, tmp_path)
+    probe = Probe(tmp_path)
     probe.open(LIGHT, CPU)
     with pytest.raises(ValueError, match="non-finite"):
         probe.measure(3, [benchmark._view(CAMERA)])
@@ -507,7 +580,7 @@ def test_a_failing_worker_does_not_leave_the_others_running(tmp_path, monkeypatc
 def test_heavy_profiles_share_their_validation_runs(tmp_path, monkeypatch):
     monkeypatch.setattr(benchmark, "DetectorSession", FakeSession)
     monkeypatch.setattr(benchmark, "validate", lambda model, profile, run: [run(stage, np.zeros((4, 4, 3), np.uint8)) for stage in (0, 1)])
-    probe = Probe(tmp_path, tmp_path)
+    probe = Probe(tmp_path)
     probe.open(HEAVY, CPU)
     probe.validate("normal")
     probe.validate("fewer")
@@ -515,7 +588,7 @@ def test_heavy_profiles_share_their_validation_runs(tmp_path, monkeypatch):
 
 
 async def test_the_real_process_answers_reports_errors_and_dies_when_stopped(tmp_path):
-    process = ProbeProcess(tmp_path, tmp_path)
+    process = ProbeProcess(tmp_path)
     try:
         assert "cpu" in await process.call("providers")
         with pytest.raises(ValueError):
@@ -570,7 +643,7 @@ def test_heat_and_throttling_are_read_where_the_board_reports_them(tmp_path, mon
 
 
 def test_the_saved_result_holds_plain_json(tmp_path, probe):
-    asyncio.run(Benchmark(tmp_path, tmp_path, FakeStore()).run(2, False, [CAMERA], lambda _: None))
+    asyncio.run(Benchmark(tmp_path, FakeStore()).run(2, [], [CAMERA], lambda _: None))
     saved = json.loads((tmp_path / "benchmarks.json").read_text())
     assert saved["result"]["camera_count"] == 2 and len(saved["result"]["candidates"][0]["rates"]) == 2
     assert saved["diagnostics"]["measurements"] and not {"measurements", "conditions"} & saved["result"].keys()
