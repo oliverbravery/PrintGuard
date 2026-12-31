@@ -404,21 +404,6 @@ class LiteRtInference:
         self._interpreters = threading.local()
 
 
-def load_assets(model_dir: Path) -> vision.Assets:
-    """Reads a model's preprocessing and scoring from its folder.
-
-    Args:
-        model_dir: The folder holding one model's ``metadata.json``, and
-            ``prototypes.json`` for a model that gives an embedding.
-
-    Returns:
-        The model's assets.
-    """
-    meta: dict[str, Any] = json.loads((model_dir / "metadata.json").read_text())
-    protos = json.loads((model_dir / "prototypes.json").read_text())["prototypes"] if meta["output"] == "embedding" else None
-    return vision.assets_from_dicts(meta, protos)
-
-
 class DetectorSession:
     """Runs the two stages of one detector on one provider, for any thread that asks.
 
@@ -671,16 +656,16 @@ class Inference(_Runtime):
     """Runs one model on the requested runtime at the concurrency it measurably sustains.
 
     Attributes:
-        assets: How the model's frames are prepared and its output read.
+        assets: How to prepare frames for the model.
         skipped: One message for each accelerator that was offered and passed
             over, whichever runtime was chosen in the end.
     """
 
     def __init__(self, model_dir: Path, runtime: InferenceRuntime) -> None:
-        self.assets = load_assets(model_dir)
-        self.name = self.assets.name
+        meta = json.loads((model_dir / "metadata.json").read_text())
+        self.name = meta["name"]
+        self.assets = vision.assets_from_metadata(meta)
         if model_dir.name == "standard":
-            meta = json.loads((model_dir / "metadata.json").read_text())
             screen = meta["screen"]
             self._screen_assets = replace(self.assets, size=screen["center_crop_px"], resize_shortest=screen["resize_shortest_edge_px"])
             self._margin = screen["margin"]
@@ -692,7 +677,7 @@ class Inference(_Runtime):
             candidates.append(LiteRtInference(model_dir / "model.tflite"))
         logger.info(
             "inference benchmark of the %s model: %s",
-            self.assets.name,
+            self.name,
             ", ".join(
                 f"{candidate.device} {candidate.measured[1]:.1f} fps across {candidate.measured[0]} workers"
                 for candidate in candidates
@@ -718,7 +703,7 @@ class Inference(_Runtime):
         Returns:
             The ``vision.classify`` result.
         """
-        return vision.classify(await self._run(rgb, self.assets), self.assets)
+        return vision.classify(await self._run(rgb, self.assets))
 
     async def screen(self, rgb: np.ndarray) -> bool:
         """Checks whether a quiet scene needs Standard's main detector."""
@@ -736,7 +721,7 @@ class Inference(_Runtime):
             a monitor set lower is held to its own threshold.
         """
         output = await self._run(rgb, self.assets, "verify")
-        score = vision.classify(output, self.assets)["defect_score"]
+        score = vision.classify(output)["defect_score"]
         return 1.0 if score >= self._verify_threshold else score
 
     async def _run(self, rgb: np.ndarray, assets: vision.Assets, stage: str = "model") -> np.ndarray:

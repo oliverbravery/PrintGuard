@@ -77,6 +77,19 @@ async def test_a_new_hub_starts_on_the_new_standard_and_a_saved_one_keeps_its_mo
             assert engine.settings["inference"] is None and engine.settings["detection_priority"] == "balanced"
 
 
+async def test_legacy_moves_to_light_32_once_and_keeps_its_alert_settings() -> None:
+    platform = on_model("legacy", monitors=[{"id": "m", "threshold": 0.68, "consecutive": 4, "standard_vote": True}])
+    platform.state["settings"]["inference_runtime"] = "litert"
+    for first_start in (True, False):
+        async with running_engine(platform, []) as (engine, _):
+            assert platform.model == engine.settings["model"] == platform.state["settings"]["model"] == "light"
+            assert platform.inference_runtime == "litert"
+            monitor = engine.monitors["m"]
+            assert monitor["threshold"] == 0.68 and monitor["consecutive"] == 4
+            assert not engine.watchdog.uses_vote(monitor)
+            assert any("Legacy" in warning and "Light 3.2" in warning for warning in engine.startup_warnings) == first_start
+
+
 async def test_a_fresh_hub_detects_a_defect_and_alerts_on_one_frame() -> None:
     platform = FakePlatform(infer_s=0.01)
     platform.state = {}

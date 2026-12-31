@@ -166,7 +166,7 @@ class ProviderTest(BaseModel):
 class SettingsPatch(_FiniteNumbers):
     notifiers: dict[str, FiniteObject] | None = None
     mqtt: FiniteObject | None = None
-    model: Literal["legacy", "light", "standard", "light-3.3", "standard-3.3", "heavy-3.3"] | None = None
+    model: Literal["light", "standard", "light-3.3", "standard-3.3", "heavy-3.3"] | None = None
     inference_runtime: Literal["auto", "litert", "onnx"] | None = None
     preheat: list[FiniteObject] | None = None
     fault_grace_s: float | None = None

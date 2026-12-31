@@ -11,7 +11,6 @@ import hashlib
 import io
 import json
 import logging
-import math
 import struct
 import threading
 import time
@@ -703,13 +702,11 @@ async def test_a_full_disk_does_not_stop_detection(monkeypatch) -> None:
     assert len(errors) <= 2, "a fault that repeats on every frame is not reported on every frame"
 
 
-async def test_a_runtime_returning_non_finite_embeddings_is_an_inference_error_not_a_quiet_success() -> None:
-    assets = model_assets({"success": np.zeros(8, np.float32), "failure": np.ones(8, np.float32)})
-
+async def test_a_non_finite_score_is_an_inference_error() -> None:
     class NanPlatform(FakePlatform):
         async def infer(self, rgb: np.ndarray) -> dict:
             await asyncio.sleep(0.01)
-            return vision.classify(np.full(8, np.nan, np.float32), assets)
+            return vision.classify(np.float32(np.nan))
 
     async with running_engine(NanPlatform(), camera_fps=[15.0]) as (engine, events):
         await asyncio.sleep(0.8)
@@ -717,7 +714,7 @@ async def test_a_runtime_returning_non_finite_embeddings_is_an_inference_error_n
 
     errors = [event["message"] for event in _of(events, "error")]
     assert len(errors) == 1 and "non-finite output" in errors[0], "a fault on every frame is reported once"
-    assert not _of(events, "result") and not camera.last_result, "a frame with no embedding was scored as a success"
+    assert not _of(events, "result") and not camera.last_result, "a non-finite score was counted as a success"
 
 
 async def test_a_failed_save_does_not_end_printer_polling(monkeypatch) -> None:
@@ -969,11 +966,10 @@ async def test_switching_to_standard_preserves_stored_streaks_and_their_threshol
         assert not engine.watchdog.uses_vote(engine.monitors["m"])
 
 
-@pytest.mark.parametrize("model", ["light", "legacy"])
-async def test_light_and_legacy_require_consecutive_detections(monkeypatch, model: str) -> None:
+async def test_light_requires_consecutive_detections(monkeypatch) -> None:
     monkeypatch.setattr(FakeSource, "grab", AsyncMock(return_value=None))
     platform = FakePlatform()
-    platform.state = {"settings": {"model": model}}
+    platform.state = {"settings": {"model": "light"}}
     async with running_engine(platform, [15]) as (engine, _):
         monitor = next(iter(engine.monitors.values()))
         frame = Frame(rgb=np.zeros((48, 64, 3), np.uint8), seq=0.0, ts=time.time())
@@ -1027,7 +1023,7 @@ async def test_a_monitor_just_given_a_printer_keeps_the_frames_it_counts_towards
         assert len(_of(events, "alert")) == 1
 
 
-@pytest.mark.parametrize("model", ["standard", "light", "legacy"])
+@pytest.mark.parametrize("model", ["standard", "light"])
 @pytest.mark.parametrize("change", ["another print", "another printer"])
 async def test_a_frame_still_being_scored_is_not_held_against_what_the_monitor_watches_next(model: str, change: str) -> None:
     platform = FakePlatform(infer_s=0.005)
@@ -3007,11 +3003,12 @@ async def test_a_runtime_switch_cancelled_while_the_model_loads_still_finishes(m
         assert platform.state["settings"]["inference_runtime"] == "onnx", "state.json still names the old runtime"
 
 
-async def test_a_model_there_is_not_is_refused_and_the_loaded_one_kept() -> None:
+@pytest.mark.parametrize("model", ["legacy", "huge"])
+async def test_an_unavailable_model_is_refused_and_the_loaded_one_kept(model: str) -> None:
     platform = FakePlatform()
     async with running_engine(platform, camera_fps=[]) as (engine, _):
-        with pytest.raises(RuntimeError, match="model must be legacy, light, standard, light-3.3, standard-3.3 or heavy-3.3"):
-            await engine.request({"cmd": "settings.update", "patch": {"model": "huge"}})
+        with pytest.raises(RuntimeError, match="model must be light, standard, light-3.3, standard-3.3 or heavy-3.3"):
+            await engine.request({"cmd": "settings.update", "patch": {"model": model}})
         assert (engine.settings["model"], platform.model) == ("standard", "standard")
 
 
@@ -3588,17 +3585,17 @@ async def test_state_persists_across_restart() -> None:
     platform = FakePlatform()
     async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
         monitor_id = next(iter(engine.monitors))
-        await engine.handle({"cmd": "settings.update", "patch": {"theme": "light", "model": "legacy", "inference_runtime": "onnx"}})
+        await engine.handle({"cmd": "settings.update", "patch": {"theme": "light", "model": "light", "inference_runtime": "onnx"}})
         printer_id = await _register_printer(engine)
         await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"name": "Resurrected", "notify": True, "printer_id": printer_id}})
-        assert (platform.model, platform.inference_runtime) == ("legacy", "onnx")
+        assert (platform.model, platform.inference_runtime) == ("light", "onnx")
 
     reborn = Engine(platform)
     await reborn.start()
     try:
         assert reborn.settings["theme"] == "light", "theme survives a restart"
-        assert (reborn.settings["model"], reborn.settings["inference_runtime"]) == ("legacy", "onnx")
-        assert (platform.model, platform.inference_runtime) == ("legacy", "onnx")
+        assert (reborn.settings["model"], reborn.settings["inference_runtime"]) == ("light", "onnx")
+        assert (platform.model, platform.inference_runtime) == ("light", "onnx")
         assert [c.name for c in reborn.cameras.values()] == ["cam10.0"]
         restored = reborn.monitors[monitor_id]
         assert restored["name"] == "Resurrected"
@@ -3718,9 +3715,8 @@ async def test_a_camera_cropped_wide_is_scored_square_by_square_and_an_uncropped
     assert set(shapes) == {(24, 24)} and squares > 1 and not any(count % squares for count in scored), "every square of a wide crop is scored"
 
 
-@pytest.mark.parametrize("grey", [True, False])
-def test_preprocess_averages_sensor_noise_on_a_still_scene(grey: bool) -> None:
-    assets = model_assets(grey=grey)
+def test_preprocess_averages_sensor_noise_on_a_still_scene() -> None:
+    assets = model_assets()
     scene = np.full((720, 1280, 3), 128.0)
     noisy = np.clip(scene + np.random.default_rng(0).normal(0, 8, scene.shape), 0, 255).astype(np.uint8)
 
@@ -3728,12 +3724,6 @@ def test_preprocess_averages_sensor_noise_on_a_still_scene(grey: bool) -> None:
 
     assert residual.std() < 0.04, "point sampling leaves about 0.09 of noise for the model to score"
     assert vision.preprocess(vision.transform(noisy, rotation=90), assets).shape == (1, 3, 224, 224)
-
-
-def test_an_embedding_too_far_from_the_prototypes_to_square_in_float32_still_scores_a_number() -> None:
-    assets = model_assets({"success": np.zeros(4, np.float32), "failure": np.ones(4, np.float32)})
-    score = vision.classify(np.full(4, 3e38, np.float32), assets)["defect_score"]
-    assert math.isfinite(score) and 0.0 <= score <= 1.0
 
 
 async def test_camera_rotation_persists_and_rejects_off_axis() -> None:

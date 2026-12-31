@@ -598,11 +598,12 @@ def test_a_weight_file_with_no_terms_set_out_is_not_packaged(staged: Path, tmp_p
 
 
 def test_a_bundle_holds_only_the_pinned_weights_and_what_ships_with_them(staged: Path, tmp_path: Path) -> None:
-    for stray in ("light-3.3/an-earlier-export.onnx", "heavy-3.3/d2dense8.onnx", "notes.txt", "backups/check.onnx", "standard/backup.onnx"):
+    for stray in ("legacy/model.onnx", "light-3.3/an-earlier-export.onnx", "heavy-3.3/d2dense8.onnx", "notes.txt", "backups/check.onnx", "standard/backup.onnx"):
         (staged / stray).parent.mkdir(exist_ok=True)
         (staged / stray).write_bytes(b"not for packaging")
     bundle = tmp_path / "build" / "models"
     stage_models.stage([], staged, bundle)
+    assert not (bundle / "legacy").exists()
     bundled = {path.relative_to(bundle).as_posix() for path in bundle.rglob("*") if path.is_file()}
     pinned = {pinned["file"] for model in ("light-3.3", "standard-3.3") for stage in MODELS[model]["stages"] for pinned in stage["files"]}
     assert bundled == {*stage_models.NOTICES, "catalogue.json", *stage_models.EARLIER_FILES, *pinned}

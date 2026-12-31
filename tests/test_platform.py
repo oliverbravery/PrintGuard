@@ -67,7 +67,7 @@ V4L2_CAPABILITY_FILLED = "16s32s32sIII12x"
 
 
 @pytest.mark.parametrize("runtime", ["auto", "litert", "onnx"])
-@pytest.mark.parametrize("model", ["legacy", "light", "standard"])
+@pytest.mark.parametrize("model", ["light", "standard"])
 async def test_model_inference(tmp_path: Path, model: str, runtime: str) -> None:
     """Every shipped model loads and scores on every selectable runtime."""
     platform = ServerPlatform(Path("models"), tmp_path, "http://localhost:9997", "rtsp://localhost:8554")
@@ -506,7 +506,7 @@ async def test_the_bundled_servers_user_name_is_not_scrubbed_from_a_log_line_nam
     assert scrubbed == f"INFO printguard.server.platform: rtsp://printguard:{reports.REDACTED}@mediamtx:8554/cam"
 
 
-@pytest.mark.parametrize("model", ["legacy", "light", "standard"])
+@pytest.mark.parametrize("model", ["light", "standard"])
 async def test_runtimes_agree_on_the_score(model: str) -> None:
     """Both runtimes carry the same model, so they must score a frame alike.
 
@@ -684,7 +684,7 @@ async def test_an_accelerator_that_cannot_run_the_model_loses_to_the_cpu(
     monkeypatch.setattr(ort.SessionOptions, "add_provider_for_devices", lambda *_: None)
     monkeypatch.setattr(ort, "InferenceSession", session)
 
-    inference = Inference(Path("models/legacy"), runtime)
+    inference = Inference(Path("models/light"), runtime)
     result = await inference.infer(np.zeros((240, 320, 3), dtype=np.uint8))
     inference.close()
 

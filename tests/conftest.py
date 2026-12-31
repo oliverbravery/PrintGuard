@@ -43,7 +43,7 @@ def tiny_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for file, data in contents.items():
         (models / file).parent.mkdir(parents=True, exist_ok=True)
         (models / file).write_bytes(data)
-    for shared in ("legacy", "light", "standard", "catalogue.json"):
+    for shared in ("light", "standard", "catalogue.json"):
         (models / shared).symlink_to(REPO_MODELS / shared)
     repin(monkeypatch, contents)
     return models

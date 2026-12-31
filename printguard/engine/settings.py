@@ -87,7 +87,7 @@ CHECKS: dict[str, Callable[[Any], Any]] = {
     "skipped_version": _version("skipped_version"),
     "whats_new_seen": _version("whats_new_seen"),
     "mqtt": _broker,
-    "model": _one_of("model", "legacy", "light", "standard", *detector.MODELS),
+    "model": _one_of("model", "light", "standard", *detector.MODELS),
     "inference_runtime": _one_of("inference runtime", "auto", "litert", "onnx"),
     "inference": _inference,
     "detection_priority": _one_of("detection_priority", *PRIORITIES),

@@ -21,8 +21,7 @@ NOTICES = ("LICENSE.md", "AGPL-3.0.txt", "Apache-2.0.txt", "DINOv3-LICENSE.md")
 """The licences that go wherever the weights go."""
 
 EARLIER_FILES = (
-    *(f"{folder}/{file}" for folder in ("legacy", "light", "standard") for file in ("metadata.json", "model.onnx", "model.tflite")),
-    "legacy/prototypes.json",
+    *(f"{folder}/{file}" for folder in ("light", "standard") for file in ("metadata.json", "model.onnx", "model.tflite")),
     "standard/screen.onnx",
     "standard/screen.tflite",
     "standard/verify.onnx",

@@ -1,11 +1,11 @@
 import type { Monitor } from "./types";
 
 export type DetectorId = "light-3.3" | "standard-3.3" | "heavy-3.3";
-export type PreviousModelId = "standard" | "light" | "legacy";
+export type PreviousModelId = "standard" | "light";
 export type ModelId = DetectorId | PreviousModelId;
 
 export const DETECTORS: DetectorId[] = ["light-3.3", "standard-3.3", "heavy-3.3"];
-export const PREVIOUS_MODELS: PreviousModelId[] = ["standard", "light", "legacy"];
+export const PREVIOUS_MODELS: PreviousModelId[] = ["standard", "light"];
 
 export const MODEL_NAMES: Record<ModelId, string> = {
   "light-3.3": "Light",
@@ -13,7 +13,6 @@ export const MODEL_NAMES: Record<ModelId, string> = {
   "heavy-3.3": "Heavy",
   standard: "Standard 3.2",
   light: "Light 3.2",
-  legacy: "Legacy",
 };
 
 export function isDetector(model: ModelId): model is DetectorId {

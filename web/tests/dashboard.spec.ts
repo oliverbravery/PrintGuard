@@ -105,15 +105,13 @@ test("Standard can use two out of three or the monitor's saved consecutive count
   await expect(recommended).toHaveCount(0);
 });
 
-for (const model of ["light", "legacy"] as const) {
-  test(model + " uses consecutive detections even with a saved Standard vote", async ({ page }) => {
-    const state = engine({ settings: { ...engine().settings, model }, monitors: [monitor({ standard_vote: true })] });
-    await dashboard(page, { engine: state }, "/monitors/m1");
-    await page.getByRole("tab", { name: "Tune" }).click();
-    await expect(page.getByText("Consecutive detections to alert")).toBeVisible();
-    await expect(page.getByRole("switch", { name: "Two out of three" })).toHaveCount(0);
-  });
-}
+test("Light 3.2 uses consecutive detections even with a saved Standard vote", async ({ page }) => {
+  const state = engine({ settings: { ...engine().settings, model: "light" }, monitors: [monitor({ standard_vote: true })] });
+  await dashboard(page, { engine: state }, "/monitors/m1");
+  await page.getByRole("tab", { name: "Tune" }).click();
+  await expect(page.getByText("Consecutive detections to alert")).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Two out of three" })).toHaveCount(0);
+});
 
 test("a rename still waiting to send is dropped when its monitor or camera is deleted", async ({ page }) => {
   const { commands } = await hub(page);

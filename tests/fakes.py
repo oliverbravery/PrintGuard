@@ -167,16 +167,13 @@ NOTIFIER_REPLIES: dict[str, tuple[int, Any]] = {
 """What each alert service answers a delivery with, by what the address the tests reach it on holds."""
 
 
-def model_assets(prototypes: dict[str, np.ndarray] | None = None, grey: bool = True) -> vision.Assets:
-    """Assets for a 224 pixel model, scored against ``prototypes`` or reading its own probability."""
+def model_assets() -> vision.Assets:
+    """Preprocessing for a 224 pixel model."""
     return vision.Assets(
-        name="Test",
         size=224,
         resize_shortest=256,
-        grey=grey,
         mean=np.array([0.485, 0.456, 0.406], dtype=np.float32),
         std=np.array([0.229, 0.224, 0.225], dtype=np.float32),
-        prototypes=prototypes,
     )
 
 

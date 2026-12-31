@@ -331,8 +331,8 @@ class Engine:
         from, and any other would refuse every edit after it. A hub with no
         saved state installs its updates automatically, while one saved before
         that setting existed keeps installing them by hand until it is turned on.
-        In the same way it starts on the newest model, while one saved before
-        there was a choice keeps the model it had.
+        New hubs start on Standard 3.3. Hubs saved before the model picker
+        keep Standard 3.2. Light 3.2 keeps Legacy's threshold and streak rule.
         A hub with no saved state has also seen its own version's highlights, so
         only a hub that was updated is shown what's new.
         """
@@ -344,17 +344,21 @@ class Engine:
             **({} if persisted else {"model": FRESH_MODEL}),
         }
         self.settings.update({k: v for k, v in persisted.get("settings", {}).items() if k in SETTINGS_DEFAULTS})
-        unusable = []
+        warnings = []
+        replacing_legacy = self.settings["model"] == "legacy"
+        if replacing_legacy:
+            self.settings["model"] = "light"
+            warnings.append("Legacy has been removed. You're now using Light 3.2 with your saved alert settings.")
         for key, check in CHECKS.items():
             try:
                 self.settings[key] = check(self.settings[key])
             except (TypeError, ValueError) as exc:
                 self.settings[key] = SETTINGS_DEFAULTS[key]
-                unusable.append(f"The saved {key} setting could not be used, so it was reset: {logs.describe(exc)}")
+                warnings.append(f"The saved {key} setting could not be used, so it was reset: {logs.describe(exc)}")
         if not self._runs_as_measured(self.settings["model"], self.settings["inference"]):
             self.settings["inference"] = None
-            unusable.append("The saved benchmark result could not be used, so detection runs with its default setup")
-        for warning in unusable:
+            warnings.append("The saved benchmark result could not be used, so detection runs with its default setup")
+        for warning in warnings:
             self._warn_at_start(warning)
         self.settings["notifiers"] = {
             provider: self._restored_config(NOTIFIERS[provider], config, NOTIFIERS[provider].label) if provider in NOTIFIERS else config
@@ -399,7 +403,7 @@ class Engine:
         except OSError as exc:
             self._warn_at_start(f"The recordings of prints waiting for review could not be read: {logs.describe(exc)}")
         await self.reconcile_declared_cameras()
-        if self.settle_overrides():
+        if self.settle_overrides() or replacing_legacy:
             self.save()
         self.sync_cameras()
         self.watchdog.reconcile_cameras_once_read(self.printers.items)

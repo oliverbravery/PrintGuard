@@ -597,18 +597,19 @@ async def test_standard_can_switch_between_votes_and_streaks() -> None:
             assert engine.watchdog.uses_vote(engine.monitors[mid]) is active
 
 
-@pytest.mark.parametrize("model", ["legacy", "light", "standard", "light-3.3", "standard-3.3"])
+@pytest.mark.parametrize("model", ["light", "standard", "light-3.3", "standard-3.3"])
 async def test_every_bundled_detection_model_can_be_chosen_over_rest(model: str) -> None:
     async with api(("manage",), enabled=False) as (client, engine, _platform, _monitor, _printer, _camera, tokens):
         answer = await client.patch("/settings", json={"model": model}, headers={"Authorization": f"Bearer {tokens['manage']}"})
         assert answer.status_code == 200 and answer.json()["model"] == engine.settings["model"] == model
 
 
-async def test_heavy_is_a_model_the_api_knows_and_a_made_up_one_is_not() -> None:
+async def test_the_api_accepts_heavy_but_rejects_retired_or_unknown_models() -> None:
     async with api(("manage",), enabled=False) as (client, engine, _platform, _monitor, _printer, _camera, tokens):
         manage = {"Authorization": f"Bearer {tokens['manage']}"}
         before = engine.settings["model"]
-        assert (await client.patch("/settings", json={"model": "heavy"}, headers=manage)).status_code == 422
+        for model in ("legacy", "heavy"):
+            assert (await client.patch("/settings", json={"model": model}, headers=manage)).status_code == 422
         assert engine.settings["model"] == before
         assert (await client.patch("/settings", json={"model": "heavy-3.3"}, headers=manage)).status_code != 422
 

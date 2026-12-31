@@ -251,9 +251,11 @@ test("the model picker says the new models are built with DINOv3", async ({ page
 test("previous models stay available without a benchmark", async ({ page }) => {
   await dashboard(page, { engine: withModel("standard-3.3") }, "/settings/detection");
   await page.locator("summary", { hasText: "Previous models" }).click();
-  await page.getByRole("radio", { name: "Legacy" }).check();
-  await page.getByRole("button", { name: "Use Legacy" }).click();
-  await expect.poll(() => sent(page, "settings.update")).toMatchObject({ patch: { model: "legacy" } });
+  await expect(page.getByRole("radio", { name: "Legacy" })).toHaveCount(0);
+  await expect(page.getByRole("radio", { name: "Standard 3.2" })).toBeVisible();
+  await page.getByRole("radio", { name: "Light 3.2" }).check();
+  await page.getByRole("button", { name: "Use Light 3.2" }).click();
+  await expect.poll(() => sent(page, "settings.update")).toMatchObject({ patch: { model: "light" } });
   await expect(page.getByRole("combobox", { name: "Runtime" })).toBeVisible();
 });
 

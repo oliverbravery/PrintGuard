@@ -11,7 +11,6 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from email.header import decode_header, make_header
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Container
 
@@ -23,8 +22,6 @@ from paho.mqtt.reasoncodes import ReasonCode
 from websockets.asyncio.server import serve
 
 from printguard.engine import vision
-from printguard.server.inference import load_assets
-from fakes import model_assets
 from printguard.engine.cameras import webrtc_endpoint, whep_endpoint
 from printguard.engine.integrations import INTEGRATIONS, DeviceAction, DeviceState, DeviceStatus, IntegrationAdapter, PrintOutcome
 from printguard.engine.integrations import bambu, creality, flashforge, klipper, octoprint
@@ -2731,29 +2728,15 @@ def test_monitor_watching_follows_the_last_reported_status() -> None:
     assert not monitor_watching(linked, printers), "disabled monitors are never watched"
 
 
-def test_an_embedding_is_scored_with_the_prototype_softmax() -> None:
-    assets = model_assets({"success": np.zeros(1, np.float32), "failure": np.full(1, 2.0, np.float32)})
-    failing = vision.classify(np.array([1.5], np.float32), assets)
-    assert failing == {"prediction": "failure", "defect_score": pytest.approx(1 / (1 + np.exp(-2.0)))}
-    assert vision.classify(np.array([0.5], np.float32), assets)["defect_score"] == pytest.approx(1 - failing["defect_score"])
-    assert vision.classify(np.array([1.0], np.float32), assets)["defect_score"] == 0.5
-
-
 def test_a_model_that_gives_its_own_probability_is_read_as_it_is() -> None:
-    assert vision.classify(np.float32(0.8), model_assets()) == {"prediction": "failure", "defect_score": pytest.approx(0.8)}
-    assert vision.classify(np.float32(0.2), model_assets())["prediction"] == "success"
+    assert vision.classify(np.float32(0.8)) == {"prediction": "failure", "defect_score": pytest.approx(0.8)}
+    assert vision.classify(np.float32(0.2))["prediction"] == "success"
 
 
-def test_default_threshold_is_reachable_with_the_shipped_prototypes() -> None:
-    assets = load_assets(Path("models/legacy"))
-    on_failure = vision.classify(assets.prototypes["failure"], assets)["defect_score"]
-    assert on_failure > sanitise_monitor("m1", {})["threshold"], "a frame on the failure prototype must be able to alert"
-
-
-@pytest.mark.parametrize("prototypes", [{"success": np.zeros(4, np.float32), "failure": np.ones(4, np.float32)}, None])
-def test_classify_rejects_non_finite_output(prototypes: dict[str, np.ndarray] | None) -> None:
+@pytest.mark.parametrize("score", [np.nan, np.inf, -np.inf])
+def test_classify_rejects_non_finite_output(score: float) -> None:
     with pytest.raises(ValueError, match="non-finite"):
-        vision.classify(np.array([np.nan, 0, 0, 0], dtype=np.float32) if prototypes else np.float32(np.inf), model_assets(prototypes))
+        vision.classify(np.float32(score))
 
 
 def test_print_formats_and_heater_control_travel_with_adapter_meta() -> None:
