@@ -28,6 +28,8 @@ I'd start with Standard. On the same saved prints it caught 39.6% more failures 
 
 I measured [detection and speed separately](docs/hardware.md#detection-models). Heavy caught the most failures, but a single frame took up to 2.3 seconds on my Pi. You can [benchmark your hub](docs/hardware.md#benchmarking-your-hub) to see how often it can check each camera.
 
+Built with DINOv3. The three models read image features from [Meta's encoder](#licence).
+
 ![PrintGuard dashboard: three cameras at a glance, one print mid-failure and auto-paused](docs/assets/dashboard.png)
 
 ## What it does
@@ -234,3 +236,5 @@ You can turn off update checks and automatic downloads under Updates in Settings
 PrintGuard and the Legacy model are licensed under [GPL-2.0-only](LICENSE.md).
 
 The previous **Standard** and **Light** weights in `models/standard/` and `models/light/` are separately dual-licensed under `AGPL-3.0-only` and a commercial licence: see [models/LICENSE.md](models/LICENSE.md). Self-hosted PrintGuard is explicitly permitted to bundle and run them under `GPL-2.0-only`, and open-source `AGPL-3.0-only` projects may use them directly with attribution. Closed-source products, proprietary firmware and hosted third-party services require a commercial licence.
+
+Light, Standard and Heavy 3.3 are **built with DINOv3**. Their image encoders stay under [Meta's DINOv3 License](models/DINOv3-LICENSE.md). My classifiers are under the same `AGPL-3.0-only` and commercial dual licence, with the same permission for self-hosted PrintGuard. [models/LICENSE.md](models/LICENSE.md#the-33-models) lists each file's terms and what isn't settled yet. The 3.3 weights aren't in this repository.

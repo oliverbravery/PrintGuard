@@ -177,11 +177,25 @@ SOFTWARE.
 
 ## Detection model weights
 
-I fine-tuned the [MobileNetV4 weights](https://huggingface.co/timm/mobilenetv4_conv_small.e3600_r256_in1k)
+**Built with DINOv3.** Light, Standard and Heavy 3.3 read image features from Meta's
+[DINOv3 ViT-S/16](https://huggingface.co/timm/vit_small_patch16_dinov3.lvd1689m) encoder. The encoder
+files are under Meta's DINOv3 License, which is copied in full in
+[models/DINOv3-LICENSE.md](models/DINOv3-LICENSE.md), and under no PrintGuard licence.
+
+Light 3.3 also uses [FasterNet-T0](https://huggingface.co/timm/fasternet_t0.in1k) and Heavy uses
+[DINOv2 ViT-L/14 with registers](https://huggingface.co/timm/vit_large_patch14_reg4_dinov2.lvd142m),
+Copyright (c) Meta Platforms, Inc. and affiliates. Both sets of weights are Apache-2.0 and I changed both.
+[models/LICENSE.md](models/LICENSE.md#the-33-models) lists every 3.3 file with its terms, what I changed
+and what isn't settled yet.
+
+For Light and Standard 3.0 to 3.2 I fine-tuned the
+[MobileNetV4 weights](https://huggingface.co/timm/mobilenetv4_conv_small.e3600_r256_in1k)
 for Light and the first stage of Standard. Standard also uses two fine-tuned copies of
-[TinyViT-5M](https://huggingface.co/timm/tiny_vit_5m_224.dist_in22k_ft_in1k).
-Both sets of weights come from [timm](https://github.com/huggingface/pytorch-image-models)
-under Apache-2.0. The licence text is under Wasmtime below.
+[TinyViT-5M](https://huggingface.co/timm/tiny_vit_5m_224.dist_in22k_ft_in1k), which are Apache-2.0 too.
+
+All of the Apache-2.0 weights came through [timm](https://github.com/huggingface/pytorch-image-models),
+Copyright 2019 Ross Wightman. The licence text is in [models/Apache-2.0.txt](models/Apache-2.0.txt) and
+under Wasmtime below.
 
 ## Wasmtime
 
