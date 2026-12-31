@@ -27,15 +27,17 @@ import httpx
 import numpy as np
 import websockets
 from av.video.reformatter import VideoReformatter
-from ..engine import logs
+from ..engine import detector, logs
 from ..engine.adapters import redirect_message
 from ..engine.platform import CAMERA_OPEN_WAIT_S as OPEN_WAIT_S
 from ..engine.platform import PLUGIN_HEADER, Frame, Notice, Redirects, Updater
 from ..engine.reports import scrub_url, url_secrets
 from .bambu_camera import open_bambu_jpeg_stream
+from .benchmark import Benchmark
 from .events import parse_json, require_finite
-from .inference import Inference
+from .inference import DetectorInference, Inference, default_config
 from .mediamtx import MediaMTX, pull_source
+from .model_store import ModelStore
 from .plugins import WasmPluginRuntime
 from .public_network import PublicOnlyTransport, connect_to_public
 from .publish import H264Push
@@ -772,7 +774,10 @@ class ServerPlatform:
         prepare_data_directory(data_dir / "prints")
         self.files = DiskFileStore(data_dir / "prints")
         self._model_dir = model_dir
-        self._inference: Inference | None = None
+        self._data_dir = data_dir
+        self._model_store = ModelStore(self._model_dir, data_dir)
+        self._benchmark = Benchmark(self._model_dir, data_dir, self._model_store)
+        self._inference: Inference | DetectorInference | None = None
         self.workers = 1
         self.inference_device = "Initialising"
         self.inference_runtime = "Initialising"
@@ -792,31 +797,66 @@ class ServerPlatform:
         if self.plugin_runtime is None:
             logger.warning("plugins are disabled by PRINTGUARD_PLUGINS=off")
 
-    async def configure(self, settings: dict[str, Any]) -> None:
-        """Loads the detection model the settings name on the requested runtime.
+    async def configure(self, settings: dict[str, Any], *, can_swap: Callable[[], bool] | None = None) -> None:
+        """Loads the detection model the settings name, then swaps it in.
 
-        The model it replaces is closed once every frame already sent to it
-        has come back, including one a ``classify`` call made outside the scheduler.
+        Whatever is running stays in use until the new model has loaded, and
+        for good if it fails to. The one it replaces is closed once every frame
+        already sent to it has come back, including one a ``classify`` call
+        made outside the scheduler.
+
+        Args:
+            settings: The engine's settings. ``inference`` is the configuration
+                a detector runs on, or None for the default one, and
+                ``inference_runtime`` chooses the runtime of the other models.
+            can_swap: Asked once the model has loaded, right before the swap.
+
+        Raises:
+            RuntimeError: If ``can_swap`` refused, so nothing was switched.
         """
-        runtime = settings["inference_runtime"]
-        inference = await asyncio.to_thread(Inference, self._model_dir / settings["model"], runtime)
+        inference = await asyncio.to_thread(self._load, settings)
+        if can_swap is not None and not can_swap():
+            await asyncio.to_thread(inference.close)
+            raise RuntimeError("a print started while the model was loading, so it was not switched")
         previous = self._inference
         self._inference = inference
         self.workers = inference.workers
         self.inference_device = inference.device
         self.inference_runtime = inference.runtime
+        self._notices += [Notice(message) for message in inference.skipped]
         if previous is not None:
             await previous.drained()
-            previous.close()
-        self._notices += [Notice(message) for message in inference.skipped]
+            await asyncio.to_thread(previous.close)
         logger.info(
-            "inference ready: the %s model on %s via %s (%d workers, %.0f fps)",
-            inference.assets.name,
-            self.inference_device,
-            self.inference_runtime,
-            self.workers,
-            inference.capacity_fps,
+            "inference ready: the %s model on %s via %s (%d workers%s)",
+            inference.name,
+            inference.device,
+            inference.runtime,
+            inference.workers,
+            f", {inference.capacity_fps:.0f} fps" if inference.capacity_fps else "",
         )
+
+    def _load(self, settings: dict[str, Any]) -> Inference | DetectorInference:
+        """Loads the model the settings name.
+
+        A saved configuration the host can no longer run, such as a GPU that
+        has gone, must not stop the hub starting, so with nothing loaded yet the
+        default one takes over and says so.
+        """
+        model = settings["model"]
+        if model not in detector.MODELS:
+            return Inference(self._model_dir / model, settings["inference_runtime"])
+        config = settings.get("inference")
+        if config is None:
+            return DetectorInference(self._model_dir, self._data_dir, model, default_config())
+        try:
+            return DetectorInference(self._model_dir, self._data_dir, model, config)
+        except Exception as exc:
+            if self._inference is not None:
+                raise
+            inference = DetectorInference(self._model_dir, self._data_dir, model, {**default_config(), "profile": config["profile"]})
+            inference.skipped = [f"The saved detection setup could not run, so detection is using the processor: {exc}"]
+            return inference
 
     async def close(self) -> None:
         """Writes any state still queued, then releases the HTTP clients and the inference workers once a runtime is up."""
@@ -825,7 +865,7 @@ class ServerPlatform:
         await self._public_client.aclose()
         await self._mediamtx_client.aclose()
         if self._inference is not None:
-            self._inference.close()
+            await asyncio.to_thread(self._inference.close)
 
     def take_notices(self) -> list[Notice]:
         """Hands over what the hub has had to work around since the last call."""
@@ -841,8 +881,40 @@ class ServerPlatform:
         return await self._inference.confirm(rgb)
 
     async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
-        """Scores a frame with the loaded model through the selected hardware provider."""
+        """Scores a frame on its own with the loaded model.
+
+        A detector's two stages both run on the model loaded when the call was
+        made, whatever is switched in between them.
+        """
         return await self._inference.infer(rgb)
+
+    async def run_stage(self, index: int, rgb: np.ndarray) -> np.ndarray:
+        """Runs one stage of the loaded detector and returns its raw output as a flat vector."""
+        return await self._inference.run_stage(index, rgb)
+
+    def detection_info(self) -> dict[str, Any]:
+        """Describes the downloadable model and the last benchmark."""
+        return {"heavy": self._model_store.status(), "benchmark": self._benchmark.snapshot()}
+
+    async def benchmark(
+        self, camera_count: int, include_heavy: bool, cameras: list[dict[str, Any]], progress: Callable[[dict[str, Any]], None]
+    ) -> dict[str, Any]:
+        """Measures the detectors on this hardware, ending cleanly if it is cancelled.
+
+        Args:
+            camera_count: How many cameras to measure for.
+            include_heavy: Whether to measure Heavy, downloading it first if it is missing.
+            cameras: The registered cameras' sizes, rates and adjustments.
+            progress: Called with each partial result.
+
+        Returns:
+            The finished benchmark.
+        """
+        return await self._benchmark.run(camera_count, include_heavy, cameras, progress)
+
+    def rescan_models(self) -> None:
+        """Looks again for models dropped into the data directory."""
+        self._model_store.rescan()
 
     async def discover_cameras(self) -> list[dict[str, Any]]:
         """Lists the host's video devices and active MediaMTX paths as attachable sources.

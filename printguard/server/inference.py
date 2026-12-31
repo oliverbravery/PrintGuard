@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import hashlib
 import importlib
 import importlib.util
 import json
 import logging
 import os
+import queue
 import sys
 import sysconfig
 import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
-from dataclasses import replace
-from functools import partial
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -24,7 +26,7 @@ import numpy as np
 import onnxruntime as ort
 from ai_edge_litert.interpreter import Interpreter
 
-from ..engine import vision
+from ..engine import detector, vision
 
 InferenceRuntime = Literal["auto", "litert", "onnx"]
 Model = Callable[[np.ndarray], np.ndarray]
@@ -49,6 +51,11 @@ CORE_ML_SKIPPED_OPTIMIZERS = ["MatMulAddFusion"]
 DEVICE_PRIORITY = ("GPU", "NPU", "CPU")
 SOFTWARE_ADAPTER = (0x1414, 0x8C)
 REGISTERED_LIBRARIES: set[str] = set()
+CPU_QUOTA_FILE = Path("/sys/fs/cgroup/cpu.max")
+DEFAULT_THREADS = 4
+DEFAULT_WORKERS = 2
+MAX_DEVICE_WORKERS = 64
+DOWNLOADED_MODELS = "heavy-3.3"
 logger = logging.getLogger(__name__)
 
 
@@ -80,6 +87,48 @@ def _register_library(name: str, path: str) -> bool:
         return False
     REGISTERED_LIBRARIES.add(name)
     return True
+
+
+def _register_plugins() -> None:
+    _preload_cuda_runtime()
+    for module_name in PLUGIN_MODULES:
+        if importlib.util.find_spec(module_name) is None:
+            continue
+        module = importlib.import_module(module_name)
+        _register_library(module_name, module.get_library_path())
+
+
+def _register_windows_providers(resources: ExitStack) -> None:
+    if sys.getwindowsversion().build < 26100:
+        return
+    from winui3.microsoft.windows.applicationmodel.dynamicdependency.bootstrap import initialize
+    import winui3.microsoft.windows.ai.machinelearning as winml
+
+    try:
+        resources.enter_context(initialize())
+    except OSError as error:
+        logger.warning("Windows ML is unavailable without the Windows App Runtime 2.x: %s", error)
+        return
+    try:
+        providers = [
+            provider
+            for provider in winml.ExecutionProviderCatalog.get_default().find_all_providers()
+            if provider.name in WINDOWS_PROVIDERS
+        ]
+    except Exception as error:
+        logger.warning("Windows ML could not list its providers: %s", error)
+        return
+    for provider in providers:
+        try:
+            if provider.ready_state != winml.ExecutionProviderReadyState.READY:
+                result = provider.ensure_ready_async().get()
+                if result.status != winml.ExecutionProviderReadyResultState.SUCCESS:
+                    continue
+            library = provider.library_path
+        except Exception as error:
+            logger.warning("execution provider %s could not be installed: %s", provider.name, error)
+            continue
+        _register_library(provider.name, library)
 
 
 def _device_rank(device: ort.OrtEpDevice) -> tuple[int, bool]:
@@ -115,6 +164,86 @@ def _execution_devices(devices: list[ort.OrtEpDevice]) -> list[ort.OrtEpDevice]:
 def _device_label(device: ort.OrtEpDevice) -> str:
     """Names the hardware behind a provider device, for example `Intel GPU`."""
     return f"{device.ep_vendor} {device.device.type.name}"
+
+
+@dataclass(frozen=True)
+class Accelerator:
+    """One way ONNX Runtime can run a model.
+
+    Attributes:
+        id: What a saved configuration calls it.
+        label: The hardware's name in the `compute` readout and the log.
+        devices: The provider devices a session is pinned to.
+        providers: The providers a session names when no device is pinned.
+        skipped_optimizers: Graph optimisers the provider cannot live with.
+    """
+
+    id: str
+    label: str
+    devices: list[ort.OrtEpDevice] = field(default_factory=list)
+    providers: list[str | tuple[str, dict[str, str]]] | None = None
+    skipped_optimizers: list[str] | None = None
+
+    def open(self, model: str | bytes, options: ort.SessionOptions) -> ort.InferenceSession:
+        """Builds a session here, or fails: nothing is retried on the CPU."""
+        if self.devices:
+            options.add_provider_for_devices(self.devices, {})
+        return ort.InferenceSession(
+            model, sess_options=options, providers=self.providers, enable_fallback=0, disabled_optimizers=self.skipped_optimizers
+        )
+
+
+CPU = Accelerator("cpu", "ONNX CPU", providers=[DEFAULT_CPU_PROVIDER])
+
+
+def _accelerators(resources: ExitStack) -> list[Accelerator]:
+    """Registers the installed providers and returns the hardware they offer, fastest first.
+
+    Args:
+        resources: Holds the provider runtimes open until it is closed.
+
+    Returns:
+        Everything but the CPU. Identical cards share an ID, and the first answers to it.
+    """
+    _register_plugins()
+    if sys.platform == "win32":
+        _register_windows_providers(resources)
+    devices = _execution_devices(ort.get_ep_devices())
+    if devices:
+        return [
+            Accelerator(
+                f"{device.ep_name}:{device.device.type.name}:{device.device.vendor_id:04x}:{device.device.device_id:04x}",
+                _device_label(device),
+                [device],
+            )
+            for device in devices
+        ]
+    if "CoreMLExecutionProvider" in ort.get_available_providers():
+        return [Accelerator("coreml", "Apple Core ML", providers=CORE_ML_PROVIDERS, skipped_optimizers=CORE_ML_SKIPPED_OPTIMIZERS)]
+    return []
+
+
+def providers() -> list[str]:
+    """Lists the provider IDs a detector configuration can name on this host, the CPU first."""
+    with ExitStack() as resources:
+        return list(dict.fromkeys([CPU.id, *(accelerator.id for accelerator in _accelerators(resources))]))
+
+
+def cpu_allowance() -> int:
+    """Returns how many cores this process may use, under its affinity and any container quota."""
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    if CPU_QUOTA_FILE.exists():
+        quota, period = CPU_QUOTA_FILE.read_text().split()
+        if quota != "max":
+            cores = min(cores, max(1, int(quota) // int(period)))
+    return cores
+
+
+def default_config() -> dict[str, Any]:
+    """Returns the CPU configuration a detector runs on until a benchmarked one is applied."""
+    allowance = cpu_allowance()
+    threads = min(DEFAULT_THREADS, allowance)
+    return {"provider": CPU.id, "threads": threads, "workers": min(DEFAULT_WORKERS, allowance // threads), "profile": "normal"}
 
 
 def _throughput(model: Model, tensor: np.ndarray, workers: int) -> float:
@@ -191,42 +320,26 @@ class OnnxInference:
         self.skipped: list[str] = []
         self._resources = ExitStack()
         self._paths = _model_paths(model_path)
-        self._register_plugins()
-        if sys.platform == "win32":
-            self._register_windows_providers()
-
-        devices = _execution_devices(ort.get_ep_devices())
-        accelerated = [(_device_label(device), partial(self._session_on, [device])) for device in devices]
-        if devices:
-            logger.info("execution providers offer: %s", ", ".join(label for label, _ in accelerated))
-        elif "CoreMLExecutionProvider" in ort.get_available_providers():
-            accelerated = [("Apple Core ML", partial(self._session_on, [], CORE_ML_PROVIDERS, CORE_ML_SKIPPED_OPTIMIZERS))]
-        for label, build in accelerated:
-            self.device = label
+        accelerators = _accelerators(self._resources)
+        if accelerators:
+            logger.info("execution providers offer: %s", ", ".join(accelerator.label for accelerator in accelerators))
+        for accelerator in accelerators:
+            self.device = accelerator.label
             try:
-                self._benchmark(build())
+                self._benchmark(self._sessions_on(accelerator))
                 return
             except Exception as exc:
-                self.skipped.append(f"{label} cannot run the model, so detection is not using it: {exc}")
-        self.device = "ONNX CPU"
-        self._benchmark(self._session_on([], [DEFAULT_CPU_PROVIDER]))
+                self.skipped.append(f"{self.device} cannot run the model, so detection is not using it: {exc}")
+        self.device = CPU.label
+        self._benchmark(self._sessions_on(CPU))
 
-    def _session_on(
-        self,
-        devices: list[ort.OrtEpDevice],
-        providers: list[str | tuple[str, dict[str, str]]] | None = None,
-        skipped_optimizers: list[str] | None = None,
-    ) -> dict[str, ort.InferenceSession]:
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = 1
-        if devices:
-            options.add_provider_for_devices(devices, {})
-        return {
-            stage: ort.InferenceSession(
-                str(path), sess_options=options, providers=providers, enable_fallback=0, disabled_optimizers=skipped_optimizers
-            )
-            for stage, path in self._paths.items()
-        }
+    def _sessions_on(self, accelerator: Accelerator) -> dict[str, ort.InferenceSession]:
+        sessions = {}
+        for stage, path in self._paths.items():
+            options = ort.SessionOptions()
+            options.intra_op_num_threads = 1
+            sessions[stage] = accelerator.open(str(path), options)
+        return sessions
 
     def _benchmark(self, sessions: dict[str, ort.InferenceSession]) -> None:
         self._sessions = sessions
@@ -234,46 +347,6 @@ class OnnxInference:
         self.measured = _benchmark_stages(self.run, {stage: tuple(info.shape) for stage, info in self._inputs.items()})
         for session in sessions.values():
             session.enable_fallback()
-
-    def _register_plugins(self) -> None:
-        _preload_cuda_runtime()
-        for module_name in PLUGIN_MODULES:
-            if importlib.util.find_spec(module_name) is None:
-                continue
-            module = importlib.import_module(module_name)
-            _register_library(module_name, module.get_library_path())
-
-    def _register_windows_providers(self) -> None:
-        if sys.getwindowsversion().build < 26100:
-            return
-        from winui3.microsoft.windows.applicationmodel.dynamicdependency.bootstrap import initialize
-        import winui3.microsoft.windows.ai.machinelearning as winml
-
-        try:
-            self._resources.enter_context(initialize())
-        except OSError as error:
-            logger.warning("Windows ML is unavailable without the Windows App Runtime 2.x: %s", error)
-            return
-        try:
-            providers = [
-                provider
-                for provider in winml.ExecutionProviderCatalog.get_default().find_all_providers()
-                if provider.name in WINDOWS_PROVIDERS
-            ]
-        except Exception as error:
-            logger.warning("Windows ML could not list its providers: %s", error)
-            return
-        for provider in providers:
-            try:
-                if provider.ready_state != winml.ExecutionProviderReadyState.READY:
-                    result = provider.ensure_ready_async().get()
-                    if result.status != winml.ExecutionProviderReadyResultState.SUCCESS:
-                        continue
-                library = provider.library_path
-            except Exception as error:
-                logger.warning("execution provider %s could not be installed: %s", provider.name, error)
-                continue
-            _register_library(provider.name, library)
 
     def run(self, tensor: np.ndarray, stage: str = "model") -> np.ndarray:
         """Returns the stage's first output for one preprocessed frame."""
@@ -345,7 +418,237 @@ def load_assets(model_dir: Path) -> vision.Assets:
     return vision.assets_from_dicts(meta, protos)
 
 
-class Inference:
+class DetectorSession:
+    """Runs the two stages of one detector on one provider, for any thread that asks.
+
+    Each stage's file is read once and checked against the size and digest
+    PrintGuard was built with, and the session is built from those bytes, so
+    nothing swapped in on disk afterwards is ever loaded.
+
+    ONNX Runtime shares a session's thread pool between concurrent calls. With
+    more than one thread each worker therefore gets sessions of its own on the
+    CPU, or two workers of two threads would keep three cores busy, not four.
+
+    Attributes:
+        device: Name of the hardware the detector runs on.
+        workers: Calls that run at once. Any more wait their turn.
+    """
+
+    def __init__(self, model_dir: Path, data_dir: Path, model: str, config: dict[str, Any]) -> None:
+        """Loads both stages.
+
+        Args:
+            model_dir: The folder holding the models PrintGuard comes with.
+            data_dir: The hub's data directory, whose ``models`` folder holds downloaded ones.
+            model: A detector's ID, as ``detector.MODELS`` names it.
+            config: The ``provider`` ID, ``threads`` per call and ``workers``.
+
+        Raises:
+            ValueError: If the configuration does not suit this host, a file is
+                not the one expected or the provider runs none of a stage.
+            OSError: If a file cannot be read.
+        """
+        cores = os.cpu_count() or 1
+        threads = _count(config, "threads", cores)
+        self.workers = _count(config, "workers", cores if config["provider"] == CPU.id else MAX_DEVICE_WORKERS)
+        self._stages = detector.MODELS[model]["stages"]
+        self._resources = ExitStack()
+        self._replicas: queue.LifoQueue[list[tuple[ort.InferenceSession, str]] | None] = queue.LifoQueue()
+        try:
+            accelerator = CPU if config["provider"] == CPU.id else self._accelerator(config["provider"])
+            self.device = accelerator.label
+            copies = self.workers if accelerator is CPU and threads > 1 else 1
+            loaded = [_open_stage(_stage_path(model_dir, data_dir, stage), stage, accelerator, threads, copies) for stage in self._stages]
+        except BaseException:
+            self._resources.close()
+            raise
+        replicas = [list(replica) for replica in zip(*loaded, strict=True)]
+        for worker in range(self.workers):
+            self._replicas.put(replicas[worker % copies])
+
+    def _accelerator(self, provider: str) -> Accelerator:
+        for accelerator in _accelerators(self._resources):
+            if accelerator.id == provider:
+                return accelerator
+        raise ValueError(f"this computer does not offer {provider}")
+
+    def run_stage(self, index: int, rgb: np.ndarray) -> np.ndarray:
+        """Prepares one RGB frame for a stage and runs it.
+
+        Args:
+            index: 0 for the stage every frame goes through, 1 for the full check.
+            rgb: HxWx3 uint8 frame in RGB channel order.
+
+        Returns:
+            The stage's raw output as a flat vector.
+
+        Raises:
+            RuntimeError: If the session is closed.
+        """
+        tensor = detector.preprocess(rgb, self._stages[index])
+        replica = self._replicas.get()
+        try:
+            if replica is None:
+                raise RuntimeError("the detector is closed")
+            session, name = replica[index]
+            return session.run(None, {name: tensor})[0].ravel()
+        finally:
+            self._replicas.put(replica)
+
+    def close(self) -> None:
+        """Waits for the calls in flight, then releases the sessions and provider runtimes."""
+        for _ in range(self.workers):
+            if self._replicas.get() is None:
+                break
+        self._replicas.put(None)
+        self._resources.close()
+
+
+def _count(config: dict[str, Any], name: str, most: int) -> int:
+    value = config[name]
+    if type(value) is not int or not 1 <= value <= most:
+        raise ValueError(f"{name} must be a whole number from 1 to {most} on this computer")
+    return value
+
+
+def _stage_path(model_dir: Path, data_dir: Path, stage: dict[str, Any]) -> Path:
+    root = data_dir / "models" if stage["file"].startswith(f"{DOWNLOADED_MODELS}/") else model_dir
+    return root / stage["file"]
+
+
+def _verified_bytes(path: Path, stage: dict[str, Any]) -> bytes:
+    if path.exists() and not path.is_file():
+        raise ValueError(f"{stage['file']} is not a file")
+    with path.open("rb") as file:
+        model = file.read(stage["bytes"] + 1)
+    if len(model) != stage["bytes"] or hashlib.sha256(model).hexdigest() != stage["sha256"]:
+        raise ValueError(f"{stage['file']} does not match the model PrintGuard expects")
+    return model
+
+
+def _open_stage(
+    path: Path, stage: dict[str, Any], accelerator: Accelerator, threads: int, copies: int
+) -> list[tuple[ort.InferenceSession, str]]:
+    model = _verified_bytes(path, stage)
+    sessions = []
+    for _ in range(copies):
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = threads
+        options.inter_op_num_threads = 1
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        options.add_session_config_entry("session.inter_op.allow_spinning", "0")
+        options.add_session_config_entry("session.record_ep_graph_assignment_info", "1")
+        session = accelerator.open(model, options)
+        # Kept only for the CPU retry that is switched off, and it is 300 MB for Heavy.
+        session._model_bytes = None
+        if accelerator is not CPU and all(
+            subgraph.ep_name == DEFAULT_CPU_PROVIDER for subgraph in session.get_provider_graph_assignment_info()
+        ):
+            raise ValueError(f"{accelerator.label} runs none of {stage['file']}")
+        sessions.append((session, session.get_inputs()[0].name))
+    return sessions
+
+
+class _Runtime:
+    """The worker threads a loaded model runs on, and the frames still on them.
+
+    Attributes:
+        name: The model, for the log.
+        runtime: ``onnx`` or ``litert``.
+        device: Name of the hardware the model runs on.
+        workers: Frames that run at once.
+        capacity_fps: Frames a second it was measured at, or None if it was not.
+        skipped: One message for each accelerator that was offered and passed over.
+    """
+
+    name: str
+    runtime: str
+    device: str
+    capacity_fps: float | None = None
+    skipped: list[str] = []
+
+    def __init__(self, workers: int) -> None:
+        self.workers = workers
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="inference")
+        self._running = 0
+        self._idle = asyncio.Event()
+        self._idle.set()
+
+    @contextmanager
+    def _in_flight(self) -> Iterator[None]:
+        """Counts a frame as in flight, so a switch to another model waits for it rather than closing this one under it."""
+        self._running += 1
+        self._idle.clear()
+        try:
+            yield
+        finally:
+            self._running -= 1
+            if not self._running:
+                self._idle.set()
+
+    async def drained(self) -> None:
+        """Waits until every frame in flight has come back, so closing cannot cut one short."""
+        await self._idle.wait()
+
+    def close(self) -> None:
+        """Stops the worker threads once the frames on them are done."""
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+
+class DetectorInference(_Runtime):
+    """Runs one detector on the configuration it is given, once it has reproduced its reference results."""
+
+    runtime = "onnx"
+
+    def __init__(self, model_dir: Path, data_dir: Path, model: str, config: dict[str, Any]) -> None:
+        """Loads the detector and checks it on this hardware.
+
+        Args:
+            model_dir: The folder holding the models PrintGuard comes with.
+            data_dir: The hub's data directory.
+            model: A detector's ID, as ``detector.MODELS`` names it.
+            config: The ``provider``, ``threads``, ``workers`` and ``profile``.
+
+        Raises:
+            ValueError: If the configuration or a file is refused, or the
+                hardware does not reach the reference decisions.
+            OSError: If a file cannot be read.
+        """
+        self.name, self._profile = model, config["profile"]
+        if self._profile not in detector.MODELS[model]["profiles"]:
+            raise ValueError(f"{model} has no {self._profile} profile")
+        self._session = DetectorSession(model_dir, data_dir, model, config)
+        try:
+            detector.validate(model, self._profile, self._session.run_stage)
+        except BaseException:
+            self._session.close()
+            raise
+        self.device = self._session.device
+        super().__init__(self._session.workers)
+
+    async def run_stage(self, index: int, rgb: np.ndarray) -> np.ndarray:
+        """Runs one stage on a worker thread, as ``DetectorSession.run_stage`` does."""
+        with self._in_flight():
+            return await asyncio.get_running_loop().run_in_executor(self._pool, self._session.run_stage, index, rgb)
+
+    async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
+        """Scores one RGB frame on its own, with no camera's history behind it or left changed.
+
+        Returns:
+            The detector's verdict, its score and whether the full check ran.
+        """
+        with self._in_flight():
+            check = detector.Detector(self.name, self._profile)
+            full = check.check(await self.run_stage(0, rgb))
+            return check.finish(await self.run_stage(1, rgb) if full else None)
+
+    def close(self) -> None:
+        """Stops the worker threads and releases the sessions once the calls on them are done."""
+        super().close()
+        self._session.close()
+
+
+class Inference(_Runtime):
     """Runs one model on the requested runtime at the concurrency it measurably sustains.
 
     Attributes:
@@ -356,6 +659,7 @@ class Inference:
 
     def __init__(self, model_dir: Path, runtime: InferenceRuntime) -> None:
         self.assets = load_assets(model_dir)
+        self.name = self.assets.name
         if model_dir.name == "standard":
             meta = json.loads((model_dir / "metadata.json").read_text())
             screen = meta["screen"]
@@ -377,23 +681,17 @@ class Inference:
         )
         self.skipped = [message for candidate in candidates for message in candidate.skipped]
         selected = max(candidates, key=lambda candidate: candidate.measured[1])
-        self.workers, self.capacity_fps = selected.measured
+        workers, self.capacity_fps = selected.measured
         for candidate in candidates:
             if candidate is not selected:
                 candidate.close()
         self._selected = selected
         self.runtime = selected.runtime
         self.device = selected.device
-        self._pool = ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="inference")
-        self._running = 0
-        self._idle = asyncio.Event()
-        self._idle.set()
+        super().__init__(workers)
 
     async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
         """Prepares one RGB frame for the model, runs it and scores the output.
-
-        The frame counts as in flight from the start, so a switch to another
-        model waits for it rather than closing this one under it.
 
         Args:
             rgb: HxWx3 uint8 frame in RGB channel order.
@@ -423,21 +721,11 @@ class Inference:
         return 1.0 if score >= self._verify_threshold else score
 
     async def _run(self, rgb: np.ndarray, assets: vision.Assets, stage: str = "model") -> np.ndarray:
-        self._running += 1
-        self._idle.clear()
-        try:
+        with self._in_flight():
             tensor = await asyncio.to_thread(vision.preprocess, rgb, assets, whole=stage == "verify")
             return await asyncio.get_running_loop().run_in_executor(self._pool, self._selected.run, tensor, stage)
-        finally:
-            self._running -= 1
-            if not self._running:
-                self._idle.set()
-
-    async def drained(self) -> None:
-        """Waits until every frame sent to ``infer`` has come back, so closing cannot cut one short."""
-        await self._idle.wait()
 
     def close(self) -> None:
         """Releases the selected model runtime and its worker threads."""
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        super().close()
         self._selected.close()

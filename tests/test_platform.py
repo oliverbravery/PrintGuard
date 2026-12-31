@@ -31,14 +31,20 @@ import websockets
 from fakes import model_assets, redirected_socket
 from test_state_file import needs_an_unprivileged_user
 
-from printguard.engine import reports, vision
+from printguard.engine import detector, reports, vision
+from printguard.server import inference as server_inference
 from printguard.server.inference import (
+    DetectorSession,
     Inference,
     OnnxInference,
     _device_label,
     _execution_devices,
     _measure_concurrency,
     _register_library,
+    _register_windows_providers,
+    cpu_allowance,
+    default_config,
+    providers,
 )
 from printguard.server.public_network import PublicOnlyTransport, connect_to_public
 from printguard.server.platform import (
@@ -114,6 +120,277 @@ async def test_a_frame_in_flight_finishes_on_the_runtime_it_started_on_when_the_
     await platform.close()
 
     assert 0.0 <= result["defect_score"] <= 1.0 and platform.inference_device == "LiteRT CPU"
+
+
+CPU_CONFIG = {"provider": "cpu", "threads": 1, "workers": 1, "profile": "normal"}
+
+
+def _platform(tmp_path: Path, model_dir: Path = Path("models")) -> ServerPlatform:
+    return ServerPlatform(model_dir, tmp_path / "data", "http://localhost:9997", "rtsp://localhost:8554")
+
+
+def _detector_settings(model: str = "light-3.3", config: dict | None = CPU_CONFIG) -> dict:
+    return {"model": model, "inference_runtime": "auto", "inference": config}
+
+
+@pytest.fixture
+def unvalidated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skips the reference frames for tests about what happens around a load."""
+    monkeypatch.setattr(detector, "validate", lambda *_: None)
+
+
+@pytest.mark.parametrize("model", ["light-3.3", "standard-3.3"])
+async def test_a_detector_scores_supplied_frames_apart_from_any_camera(tmp_path: Path, model: str) -> None:
+    platform = _platform(tmp_path)
+    await platform.configure(_detector_settings(model, {**CPU_CONFIG, "threads": 2, "workers": 2}))
+    quiet, failing = detector.synthetic(0), detector.synthetic(5)
+
+    before = await asyncio.gather(platform.infer(failing), platform.infer(quiet), platform.infer(failing))
+    alone = detector.Detector(model)
+    full = alone.check(await platform.run_stage(0, failing))
+    expected = alone.finish(await platform.run_stage(1, failing) if full else None)
+    await platform.close()
+
+    assert before[0] == before[2]
+    assert before[0]["defect_score"] == pytest.approx(expected["defect_score"], abs=1e-4)
+    assert before[0]["checked"] is expected["checked"]
+    assert (platform.inference_device, platform.inference_runtime, platform.workers) == ("ONNX CPU", "onnx", 2)
+
+
+async def test_a_detector_runs_on_the_default_setup_until_one_is_applied(tmp_path: Path, unvalidated: None) -> None:
+    platform = _platform(tmp_path)
+    await platform.configure({"model": "light-3.3", "inference_runtime": "litert"})
+    await platform.close()
+
+    assert platform.workers == default_config()["workers"] and platform.inference_runtime == "onnx"
+    assert platform.take_notices() == []
+
+
+@pytest.mark.parametrize(("threads", "workers", "copies"), [(1, 2, 1), (2, 2, 2), (2, 1, 1)])
+def test_each_worker_gets_the_threads_it_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, threads: int, workers: int, copies: int
+) -> None:
+    """Calls on one session share its threads, so workers with several each need their own."""
+    opened = []
+    real_session = ort.InferenceSession
+
+    def session(model: bytes, sess_options: ort.SessionOptions, **kwargs: object) -> object:
+        opened.append((sess_options, kwargs["providers"], kwargs["enable_fallback"]))
+        return real_session(model, sess_options=sess_options, **kwargs)
+
+    monkeypatch.setattr(ort, "InferenceSession", session)
+    detecting = DetectorSession(Path("models"), tmp_path, "light-3.3", {**CPU_CONFIG, "threads": threads, "workers": workers})
+    detecting.close()
+
+    assert len(opened) == 2 * copies
+    for options, chosen, fallback in opened:
+        assert (options.intra_op_num_threads, options.inter_op_num_threads) == (threads, 1)
+        assert options.get_session_config_entry("session.intra_op.allow_spinning") == "0"
+        assert (chosen, fallback) == (["CPUExecutionProvider"], 0)
+
+
+@pytest.mark.parametrize("change", [{"threads": 0}, {"workers": 100_000}, {"threads": True}, {"workers": "2"}, {"provider": "gone"}])
+def test_a_setup_that_does_not_suit_the_host_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: dict) -> None:
+    monkeypatch.setattr(server_inference, "_accelerators", lambda resources: [])
+    with pytest.raises(ValueError):
+        DetectorSession(Path("models"), tmp_path, "light-3.3", {**CPU_CONFIG, **change})
+
+
+def test_a_graphics_card_takes_a_worker_per_camera_however_few_cores_there_are(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    card = server_inference.Accelerator("card", "Card", providers=["CPUExecutionProvider"])
+    monkeypatch.setattr(server_inference, "_accelerators", lambda resources: [card])
+    monkeypatch.setattr(server_inference, "_open_stage", lambda *_: [(None, "input")])
+    monkeypatch.setattr(server_inference.os, "cpu_count", lambda: 2)
+    detecting = DetectorSession(Path("models"), tmp_path, "light-3.3", {**CPU_CONFIG, "provider": "card", "workers": 6})
+    detecting.close()
+    assert detecting.workers == 6
+    with pytest.raises(ValueError, match="workers must be a whole number from 1 to 2"):
+        DetectorSession(Path("models"), tmp_path, "light-3.3", {**CPU_CONFIG, "workers": 6})
+
+
+async def test_a_closed_detector_finishes_the_frame_in_flight_and_takes_no_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    detecting = DetectorSession(Path("models"), tmp_path, "light-3.3", CPU_CONFIG)
+    entered, release = threading.Event(), threading.Event()
+    replica = detecting._replicas.get()
+    session, name = replica[0]
+
+    def held(*args: object) -> list[np.ndarray]:
+        entered.set()
+        release.wait(10)
+        return session.run(*args)
+
+    detecting._replicas.put([(SimpleNamespace(run=held), name), replica[1]])
+    running = asyncio.ensure_future(asyncio.to_thread(detecting.run_stage, 0, detector.synthetic(0)))
+    await asyncio.to_thread(entered.wait, 10)
+    closing = asyncio.ensure_future(asyncio.to_thread(detecting.close))
+    await asyncio.sleep(0.1)
+    assert not closing.done()
+    release.set()
+    assert np.isfinite(await running).all()
+    await closing
+
+    with pytest.raises(RuntimeError, match="closed"):
+        detecting.run_stage(0, detector.synthetic(0))
+
+
+@pytest.mark.parametrize("fault", ["changed", "truncated", "folder", "missing"])
+async def test_a_model_file_that_is_not_the_expected_one_never_loads_and_the_running_model_stays(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unvalidated: None, fault: str
+) -> None:
+    models = tmp_path / "models"
+    (models / "light-3.3").mkdir(parents=True)
+    for shared in ("standard-3.3", "catalogue.json"):
+        (models / shared).symlink_to((Path("models") / shared).resolve())
+    for stage in detector.MODELS["light-3.3"]["stages"]:
+        (models / stage["file"]).write_bytes((Path("models") / stage["file"]).read_bytes())
+    target = models / detector.MODELS["light-3.3"]["stages"][1]["file"]
+    content = bytearray(target.read_bytes())
+    target.unlink()
+    if fault == "changed":
+        content[-1] ^= 1
+        target.write_bytes(content)
+    elif fault == "truncated":
+        target.write_bytes(content[:-1])
+    elif fault == "folder":
+        target.mkdir()
+
+    platform = _platform(tmp_path, models)
+    await platform.configure(_detector_settings("standard-3.3"))
+    running = platform._inference
+    sessions = []
+    real_session = ort.InferenceSession
+    monkeypatch.setattr(ort, "InferenceSession", lambda model, **kwargs: sessions.append(model) or real_session(model, **kwargs))
+    with pytest.raises((ValueError, OSError)):
+        await platform.configure(_detector_settings())
+    assert platform._inference is running and len(sessions) <= 1
+    assert "defect_score" in await platform.infer(detector.synthetic(0))
+    await platform.close()
+
+
+def test_only_the_downloaded_stage_is_read_from_the_data_directory() -> None:
+    paths = [server_inference._stage_path(Path("models"), Path("data"), stage) for stage in detector.MODELS["heavy-3.3"]["stages"]]
+    assert paths == [Path("models/standard-3.3/check.onnx"), Path("data/models/heavy-3.3/d2dense8.onnx")]
+
+
+@pytest.mark.parametrize("fault", ["refused", "drifted"])
+async def test_the_running_model_stays_when_the_new_one_cannot_take_over(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    """A print can start while a model loads, and hardware can load a model and still read it wrongly."""
+    platform = _platform(tmp_path)
+    await platform.configure({"model": "light", "inference_runtime": "litert"})
+    running = platform._inference
+    closed = []
+    real_close = DetectorSession.close
+    monkeypatch.setattr(DetectorSession, "close", lambda self: closed.append(self) or real_close(self))
+
+    def validate(*_: object) -> None:
+        if fault == "drifted":
+            raise ValueError("it drifted")
+
+    monkeypatch.setattr(detector, "validate", validate)
+    with pytest.raises((RuntimeError, ValueError), match="print started|drifted"):
+        await platform.configure(_detector_settings(), can_swap=lambda: False)
+
+    assert platform._inference is running and len(closed) == 1
+    assert (platform.inference_device, platform.inference_runtime) == ("LiteRT CPU", "litert")
+    assert platform.take_notices() == []
+    await platform.close()
+
+
+async def test_both_stages_of_a_supplied_frame_run_on_the_model_it_started_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unvalidated: None
+) -> None:
+    platform = _platform(tmp_path)
+    await platform.configure(_detector_settings())
+    first = platform._inference
+    monkeypatch.setattr(detector.Detector, "check", lambda self, vector, force=None: self.__dict__.setdefault("_first", np.zeros(13)) is not None)
+    entered, release, stages = threading.Event(), threading.Event(), []
+    run = first._session.run_stage
+
+    def held(index: int, rgb: np.ndarray) -> np.ndarray:
+        stages.append(index)
+        entered.set()
+        release.wait(10)
+        return run(index, rgb)
+
+    monkeypatch.setattr(first._session, "run_stage", held)
+    classifying = asyncio.ensure_future(platform.infer(detector.synthetic(0)))
+    await asyncio.to_thread(entered.wait, 10)
+    switching = asyncio.ensure_future(platform.configure(_detector_settings("standard-3.3")))
+    while platform._inference is first:
+        await asyncio.sleep(0.01)
+    release.set()
+    result = await classifying
+    await switching
+    await platform.close()
+
+    assert stages == [0, 1] and result["checked"] is True
+
+
+async def test_a_saved_setup_that_has_gone_starts_on_the_processor_and_only_at_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unvalidated: None
+) -> None:
+    """The hub must start for the setting to be changed, but a switch someone asked for fails instead."""
+    monkeypatch.setattr(server_inference, "_accelerators", lambda resources: [])
+    gone = {**CPU_CONFIG, "provider": "OpenVINOExecutionProvider:GPU:8086:56a0"}
+    platform = _platform(tmp_path)
+    await platform.configure(_detector_settings(config=gone))
+    assert platform.inference_device == "ONNX CPU"
+    assert [notice.message for notice in platform.take_notices()] == [
+        f"The saved detection setup could not run, so detection is using the processor: this computer does not offer {gone['provider']}"
+    ]
+
+    with pytest.raises(ValueError, match="does not offer"):
+        await platform.configure(_detector_settings(config=gone))
+    await platform.close()
+
+
+def test_the_hardware_a_setup_can_name_is_listed_once_with_the_processor_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    card = _ep_device("NvTensorRtRtxExecutionProvider", "NVIDIA", "GPU", {}, 0x10DE, 0x2684)
+    monkeypatch.setattr(ort, "get_ep_devices", lambda: [card, card, _ep_device("OpenVINOExecutionProvider", "Intel", "NPU", {}, 0x8086, 0x7D1D)])
+    assert providers() == ["cpu", "NvTensorRtRtxExecutionProvider:GPU:10de:2684", "OpenVINOExecutionProvider:NPU:8086:7d1d"]
+
+
+def test_an_accelerator_that_leaves_every_operation_to_the_processor_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It would otherwise be named as the hardware in use while the CPU did the work."""
+    idle = server_inference.Accelerator("idle", "Idle GPU", providers=["CPUExecutionProvider"])
+    monkeypatch.setattr(server_inference, "_accelerators", lambda resources: [idle])
+    with pytest.raises(ValueError, match="Idle GPU runs none of light-3.3/fast-deep.onnx"):
+        DetectorSession(Path("models"), tmp_path, "light-3.3", {**CPU_CONFIG, "provider": "idle"})
+
+
+@pytest.mark.parametrize(("quota", "allowed"), [("max 100000", 8), ("250000 100000", 2), ("50000 100000", 1)])
+def test_the_processor_allowance_follows_the_container_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quota: str, allowed: int
+) -> None:
+    file = tmp_path / "cpu.max"
+    file.write_text(f"{quota}\n")
+    monkeypatch.setattr(server_inference, "CPU_QUOTA_FILE", file)
+    monkeypatch.setattr(server_inference.os, "sched_getaffinity", lambda _: set(range(8)), raising=False)
+    config = default_config()
+    assert cpu_allowance() == allowed and config["threads"] * config["workers"] <= allowed
+
+
+async def test_the_benchmark_and_model_store_are_reached_through_the_platform(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    platform = _platform(tmp_path)
+    progress, started, rescanned = [], asyncio.Event(), []
+
+    async def run(camera_count: int, include_heavy: bool, cameras: list[dict], report: object) -> dict:
+        report({"progress": 0.5, "asked": (camera_count, include_heavy, cameras)})
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(platform, "_benchmark", SimpleNamespace(run=run, snapshot=lambda: {"status": "idle"}))
+    monkeypatch.setattr(platform, "_model_store", SimpleNamespace(status=lambda: {"installed": False}, rescan=lambda: rescanned.append(True)))
+    assert platform.detection_info() == {"heavy": {"installed": False}, "benchmark": {"status": "idle"}}
+    platform.rescan_models()
+    running = asyncio.ensure_future(platform.benchmark(2, True, [{"width": 848}], progress.append))
+    await started.wait()
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    await platform.close()
+
+    assert rescanned == [True] and progress == [{"progress": 0.5, "asked": (2, True, [{"width": 848}])}]
 
 
 async def test_a_login_in_the_video_servers_addresses_is_one_the_engine_scrubs(tmp_path: Path) -> None:
@@ -387,7 +664,7 @@ def test_a_windows_provider_that_cannot_be_installed_is_left_out(
     monkeypatch.setattr(sys, "getwindowsversion", lambda: SimpleNamespace(build=26100), raising=False)
 
     with caplog.at_level(logging.WARNING, logger="printguard.server.inference"):
-        OnnxInference._register_windows_providers(SimpleNamespace(_resources=ExitStack()))
+        _register_windows_providers(ExitStack())
 
     assert [record.getMessage() for record in caplog.records] == [
         "execution provider OpenVINOExecutionProvider could not be installed: the Store could not be reached"
