@@ -47,7 +47,7 @@ from .registry import (
     Token,
     TokenRegistry,
 )
-from .reviews import SCORED_KEYS, Review, ReviewLibrary, Scoring, frame_key, stored_review
+from .reviews import SCORED_KEYS, Review, ReviewLibrary, Scoring, frame_key, stored_review, was_detected
 from .scheduler import Scheduler, infer_squares
 from .settings import CHECKS, require_broker
 from .sockets import SocketBroker, SocketRefused
@@ -279,7 +279,7 @@ class Engine:
             "monitor.remove": self._cmd_monitor_remove,
             "history.get": self._cmd_history_get,
             "review.get": self._cmd_review_get,
-            "review.send": self._cmd_review_send,
+            "review.submit": self._cmd_review_submit,
             "review.retry": self._cmd_review_retry,
             "review.dismiss": self._cmd_review_dismiss,
             "review.delete": self._cmd_review_delete,
@@ -1380,36 +1380,18 @@ class Engine:
             raise ValueError("Training frames are switched off in Settings, under Advanced, so nothing is sent")
 
     async def _send_review(self, review: Review) -> None:
-        """Uploads the frames a reviewer kept, stopping when the inbox turns the print away.
+        """Send the selected pictures and attach the trace to the first print frame.
 
-        A print the inbox has no room for stays queued with the reason and a
-        time to try again, which is the inbox's own reset time when it gives
-        one, or six hours on when it gives none or one that is not a time. A reset time already past on
-        this hub's clock, which one running ahead of the inbox's sees, is tried
-        again in a minute. A frame that can never be sent, because its file is
-        gone or the inbox rejects that frame itself, is passed over so the rest still go,
-        and leaves the reviewer's choices so it is not counted as sent. A
-        print none of whose frames could be sent goes back to waiting for a
-        review and says so, since calling it sent would be wrong.
-        A send that is cut short keeps no retry time, which makes it due again
-        at once. A print dismissed or submitted afresh while it uploads stops
-        after the frame in flight, since those choices are no longer the ones
-        to send, and one dismissed before its turn is not sent at all. A print
-        whose monitor was removed meanwhile is deleted with the rest of that
-        monitor's. A print submitted afresh carries over the frames already
-        sent that it still keeps, and the upload goes on under the new choices
-        and answers every request made for it, so no frame goes twice.
+        Skip unreadable or rejected pictures. If the inbox refuses the
+        print, keep it queued until its retry time. A new selection or a
+        cancellation takes effect after the current upload finishes.
 
-        Each frame goes with what was true when it was scored, and the
-        monitor's alert rule as it stands now for a frame that has none of its
-        own, such as one added from the recording. Anything not known is left
-        out rather than sent empty. A frame goes with the context frames
-        snapshotted for it, and the first frame the inbox takes carries the
-        print's score trace.
+        Each picture uses the settings saved with it. Pictures added from
+        a recording use the monitor's current alert rule.
         """
         submission = review.submission or {}
         try:
-            if review.submission is None:
+            if review.status != "queued":
                 return
             monitor = self.monitors.get(review.monitor_id)
             if monitor is None:
@@ -1424,14 +1406,14 @@ class Engine:
             }
             submission["code"] = submission["retry_at"] = None
             unsent = sorted(review.unsent(), key=lambda frame: frame["kind"] == "bed")
-            with_trace = not submission["sent"] and any(frame["kind"] != "bed" for frame in unsent)
-            trace = await self.reviews.trace(review) if with_trace else None
+            trace_sent = any(frame["kind"] != "bed" and frame["id"] in review.accepted for frame in review.frames)
+            trace = await self.reviews.trace(review) if unsent and unsent[0]["kind"] != "bed" and not trace_sent else None
             for frame in unsent:
                 details = {**print_details, "frame": frame["id"], "kind": frame["kind"], "ts": frame["ts"]}
                 label = submission["labels"][frame["id"]]
                 if frame["kind"] == "bed":
                     details.update(bed_state=label, capture_stage=frame["capture_stage"])
-                    taken = await self._send_frame(frame_key(review.id, frame["id"]), details, [], None)
+                    taken = await self._send_frame(frame_key(review.id, frame["id"]), details, None)
                 else:
                     frame_details = {
                         **self._alert_rule(monitor),
@@ -1444,19 +1426,11 @@ class Engine:
                         "resumed": frame["pause"] == "resumed" if "pause" in frame else None,
                     }
                     details.update({key: value for key, value in frame_details.items() if value is not None})
-                    context = await self.reviews.read_context(review.id, submission["context"].get(frame["id"], []))
-                    if context:
-                        details["context_offsets"] = [round(frame["ts"] - ts, 1) for ts, _ in context]
-                    taken = await self._send_frame(frame_key(review.id, frame["id"]), details, [jpeg for _, jpeg in context], trace)
+                    taken = await self._send_frame(frame_key(review.id, frame["id"]), details, trace)
                     if taken:
                         trace = None
-                chosen = review.submission
-                if chosen is not None and frame["id"] in chosen["labels"]:
-                    if taken:
-                        chosen["sent"].append(frame["id"])
-                    else:
-                        del chosen["labels"][frame["id"]]
-                if chosen is not submission:
+                review.record_attempt(frame, label, submission["printer"], taken)
+                if review.submission is not submission:
                     break
             else:
                 await self._tidy_up("delete what a print kept to send", self.reviews.finish_sending(review))
@@ -1492,13 +1466,12 @@ class Engine:
         """The ``req_id`` of every request an upload answers, or one None when the clock started it."""
         return [req_id for req_id in self._send_requests[review.id] if req_id is not None] or [None]
 
-    async def _send_frame(self, key: str, details: dict[str, Any], context: list[bytes], trace: bytes | None) -> bool:
+    async def _send_frame(self, key: str, details: dict[str, Any], trace: bytes | None) -> bool:
         """Uploads one kept frame, passing over one that can never be sent.
 
         Args:
             key: The file store key of the frame's JPEG.
-            details: The frame's print and frame ids, label, kind, score and context.
-            context: The recorded frames from before it to send with it.
+            details: The print and frame IDs, label and capture details.
             trace: The print's gzipped score trace to send with it, or None.
 
         Returns:
@@ -1510,7 +1483,7 @@ class Engine:
         try:
             jpeg = await self._fit_for_feedback(await self.platform.files.read(key))
             if jpeg is not None:
-                await self._put_feedback_frame(jpeg, details, context, trace)
+                await self._put_feedback_frame(jpeg, details, trace)
                 return True
             logger.warning("feedback frame %s is too big, so it was not sent", key)
         except FileNotFoundError:
@@ -1529,7 +1502,7 @@ class Engine:
         smaller = await self.platform.encode_jpeg(vision.shrink(rgb, FEEDBACK_SMALLER_PX)) if rgb is not None else None
         return smaller if smaller and len(smaller) <= feedback.FRAME_BYTES_MAX else None
 
-    async def _put_feedback_frame(self, jpeg: bytes, details: dict[str, Any], context: list[bytes], trace: bytes | None) -> None:
+    async def _put_feedback_frame(self, jpeg: bytes, details: dict[str, Any], trace: bytes | None) -> None:
         """Uploads a frame, registering the hub first and once more if its token is not recognised.
 
         Prints sent together register one at a time, and each uses the token
@@ -1543,7 +1516,7 @@ class Engine:
                     self.save()
                 tried = self.feedback_token
             try:
-                return await feedback.put_frame(self.platform.http, tried, jpeg, details, context, trace)
+                return await feedback.put_frame(self.platform.http, tried, jpeg, details, trace)
             except feedback.Refused as refused:
                 if refused.code != "token" or renew:
                     raise
@@ -2266,39 +2239,40 @@ class Engine:
         review = self.reviews.get(message["id"])
         if review is None:
             raise LookupError(f"no review {message['id']}")
-        frames = [{**frame, "context": self.reviews.context(review, frame)} for frame in review.frames if frame["kind"] != "bed"]
+        frames = [{**frame, "context": self.reviews.context(review, frame), "detected": was_detected(frame)} for frame in review.editable]
         self._reply({"event": "review", **review.public(), "bed": review.bed, "frames": frames, "timeline": self.reviews.timeline(review.id), "req_id": message.get("req_id")})
 
-    async def _cmd_review_send(self, message: dict[str, Any]) -> None:
-        """Records the frames a reviewer chose and starts uploading them.
+    async def _cmd_review_submit(self, message: dict[str, Any]) -> None:
+        """Queue only the pictures the reviewer labelled.
 
-        A request for a print that is already uploading replaces the choices
-        and is answered when that upload ends, and a frame already sent is not
-        sent again.
+        A new selection replaces any outstanding uploads for this print.
 
         Raises:
             LookupError: If there is no such review.
-            ValueError: If feedback is switched off, the print is still running
-                or already sent, or no frame is left to send.
+            ValueError: If reviews are off or the selection is invalid.
         """
         self._require_feedback_on()
+        if "failures" in message or "removed" in message:
+            raise ValueError("Refresh the dashboard and check your selection again.")
         known = self.reviews.get(message["id"])
         monitor = self.monitors.get(known.monitor_id) if known else None
         printer = self.printers.get(monitor.get("printer_id") or "") if monitor else None
         review = await self.reviews.submit(
             message["id"],
-            failures=set(message.get("failures") or []),
-            removed=set(message.get("removed") or []),
+            labels=message.get("labels"),
             printer=printer.model if printer else "",
             bed=message.get("bed"),
         )
         self._start_send(review, message.get("req_id"))
 
     async def _cmd_review_retry(self, message: dict[str, Any]) -> None:
+        """Retry an explicit selection, leaving pre-upgrade queues for review."""
         self._require_feedback_on()
         review = self.reviews.get(message["id"])
         if review is None or review.status != "queued":
             raise ValueError("only a queued print can be sent again")
+        if review.needs_review:
+            raise ValueError("Review this print again before sending it.")
         self._start_send(review, message.get("req_id"))
 
     async def _cmd_review_dismiss(self, message: dict[str, Any]) -> None:
@@ -2322,7 +2296,7 @@ class Engine:
         """Previews a new bed photo on a finished review, or discards the current one."""
         self._require_feedback_on()
         review = self.reviews.get(message["id"])
-        if not review or review.status not in ("ready", "skipped", "dismissed"):
+        if not review or review.status == "running" or review.submitted:
             raise ValueError("choose a finished, unsent print")
         if message.get("remove"):
             await self.reviews.set_bed(review, "manual", 0, None)

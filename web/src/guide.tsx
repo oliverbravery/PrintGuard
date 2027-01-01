@@ -120,9 +120,8 @@ export const INTRO: GuideSection[] = [
     title: "Review finished prints",
     body: (
       <>
-        I use pictures shared by PrintGuard users to train the detection models. After a print you can flag
-        failures and correct false alarms in Review. Click Send to share the selected pictures
-        and the earlier frames shown with them. Training uploads are optional.
+        I use pictures you share to train PrintGuard. After a print, open Review to check the pictures.
+        I only get the ones you label and send.
       </>
     ),
     visual: <ReviewOptIn />,

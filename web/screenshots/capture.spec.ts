@@ -196,14 +196,14 @@ const RECORDED = 1020;
 const contextOf = (ts: number) =>
   [15, 60].filter((before) => ts - before >= NOW / 1000 - 5400).map((before) => ({ index: (ts - before - (NOW / 1000 - 5400)) / 5, ts: ts - before }));
 const REVIEW_FRAMES = [
-  ...[0.04, 0.06, 0.05, 0.07, 0.08, 0.11].map((score, index) => ({ id: `s${index}`, kind: "spaced" as const, score, ts: NOW / 1000 - 5400 + index * 600, action: "none", size: 41_000 })),
-  ...[0.58, 0.66].map((score, index) => ({ id: `n${index}`, kind: "near" as const, score, ts: NOW / 1000 - 1500 + index * 300, action: "none", size: 43_000 })),
-  { id: "a0", kind: "alert" as const, score: 0.91, ts: NOW / 1000 - 600, action: "pause", size: 44_000 },
+  { id: "s0", kind: "spaced", score: 0.04, detected: false, ts: NOW / 1000 - 1500, action: "none", size: 41_000 },
+  { id: "k0", kind: "spike", score: 0.9989, detected: true, ts: NOW / 1000 - 1200, action: "none", size: 43_000 },
+  { id: "a0", kind: "alert", score: 0.91, detected: true, ts: NOW / 1000 - 600, action: "pause", size: 44_000 },
 ].map((frame) => ({ ...frame, context: contextOf(frame.ts) }));
 const REVIEW_TIMELINE = Array.from({ length: RECORDED }, (_, index) => [NOW / 1000 - 5400 + index * 5, index > RECORDED - 140 ? 0.62 + (index % 7) / 30 : 0.05 + (index % 11) / 100]);
 const REVIEW = {
   id: "r1", monitor_id: "m2", started: NOW / 1000 - 5400, ended: NOW / 1000 - 300, status: "ready" as const,
-  frames: REVIEW_FRAMES.length, bytes: 373_000, alerts: 1, chosen: 0, sent: 0, code: null, retry_at: null,
+  frames: REVIEW_FRAMES.length, bytes: 128_000, alerts: 1, chosen: 0, sent: 0, code: null, retry_at: null,
   recording: { frames: RECORDED, bytes: 17_400 * RECORDED, expires: NOW / 1000 - 300 + 7 * 86_400 },
 };
 
@@ -221,8 +221,8 @@ async function openReview(page: Page): Promise<void> {
     },
     { review: REVIEW, frames: REVIEW_FRAMES, timeline: REVIEW_TIMELINE, pictures: FRAMES },
   );
-  await page.getByRole("button", { name: /^Something went wrong in/ }).last().click();
-  await page.getByRole("button", { name: /^Something went wrong in/ }).nth(-2).click();
+  await page.getByRole("button", { name: "Yes", exact: true }).first().click();
+  await page.getByRole("button", { name: "Yes", exact: true }).last().click();
 }
 
 const HISTORY_SNAPS = [0.86, 0.91, 0.88].map((score, index) => ({ id: `h${index}`, ts: NOW / 1000 - 120 - index * 1500, score, action: index === 2 ? "none" : "pause" }));

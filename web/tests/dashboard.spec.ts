@@ -251,7 +251,7 @@ test("one kept frame is not called frames on the monitor or in its review", asyn
   const print = page.getByRole("tabpanel", { name: /^Review/ }).getByRole("link");
   await expect(print).toContainText("1 frame ·");
   await print.click();
-  await expect(page.getByRole("main").getByRole("button", { name: "Send 1 frame" })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("button", { name: "Send", exact: true })).toBeDisabled();
 });
 
 test("the review's frame controls and the printer model are named", async ({ page }) => {
@@ -259,11 +259,13 @@ test("the review's frame controls and the printer model are named", async ({ pag
   await dashboard(page, { engine: engine({ printers: [printer], reviews: [review()] }) }, "/monitors/m1/review/r1");
   await emit(page, { event: "review", ...review(), frames: [{ id: "a1", ts: 60, score: 0.9, kind: "alert", action: "pause", size: 1 }] });
   const main = page.getByRole("main");
-  await expect(main.getByRole("button", { name: /^Something went wrong in frame 1 of 1 at/ })).toHaveAttribute("aria-pressed", "false");
+  const question = main.getByRole("group", { name: /^What do you see\? Frame 1 of 1 at/ });
+  await expect(question.getByRole("button", { name: "Failure" })).toHaveAttribute("aria-pressed", "false");
   await expect(main.getByRole("button", { name: /^Enlarge frame 1 of 1 at/ })).toBeVisible();
   await expect(main.getByRole("button", { name: /^Don't send frame 1 of 1 at/ })).toBeVisible();
   await main.getByText("What's sent", { exact: true }).click();
   const disclosure = main.locator("details").filter({ hasText: "What's sent" });
+  await expect(disclosure).toContainText("The smaller pictures stay on your hub.");
   await expect(disclosure).toContainText("DINOv3 encoder under Meta's licence");
   await expect(disclosure).toContainText("my part of each classifier under AGPL-3.0-only or a separate commercial licence");
 
@@ -271,10 +273,14 @@ test("the review's frame controls and the printer model are named", async ({ pag
   await expect(main.getByRole("textbox", { name: "Printer model" })).toBeVisible();
 });
 
-test("a review asks for its frames again after reconnect, sends flagged failures, and omits removed frames", async ({ page }) => {
+const PICTURE = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+const reviewCards = (page: Page) => page.getByRole("main").getByRole("region", { name: "Review frames" }).getByRole("listitem");
+const answerButton = (page: Page, frame: number, answer: string) => reviewCards(page).nth(frame - 1).getByRole("button", { name: answer, exact: true });
+const sendButton = (page: Page) => page.getByRole("main").getByRole("button", { name: /^Send( \d+ frames?)?( Includes bed photo)?$/ });
+
+test("a review asks for its frames again after reconnect, and only sends the pictures answered and still shown", async ({ page }) => {
   const asked = () => page.evaluate(() => (window as any).__sent.filter((c: any) => c.cmd === "review.get").length);
-  const picture = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
-  await dashboard(page, { engine: engine({ reviews: [review()] }), snapshotCache: { a1: picture, s1: picture, s2: picture } }, "/monitors/m1/review/r1");
+  await dashboard(page, { engine: engine({ reviews: [review()] }), snapshotCache: { a1: PICTURE, s1: PICTURE, s2: PICTURE } }, "/monitors/m1/review/r1");
   const main = page.getByRole("main");
   await expect.poll(asked).toBeGreaterThan(0);
   const onOpening = await asked();
@@ -282,28 +288,79 @@ test("a review asks for its frames again after reconnect, sends flagged failures
   await page.evaluate(() => (window as any).__pg.setState({ reconnecting: false }));
   await expect.poll(asked).toBe(onOpening + 1);
 
-  const frames = [
-    { id: "a1", ts: 60, score: 0.9, kind: "alert", action: "pause", size: 1 },
-    { id: "s1", ts: 120, score: 0.1, kind: "spaced", size: 1 },
-    { id: "s2", ts: 180, score: 0.1, kind: "spaced", size: 1 },
-  ];
-  await emit(page, { event: "review", ...review(), frames });
-  const cards = main.getByRole("region", { name: "Frames to send" }).getByRole("listitem");
-  await expect(cards.nth(0)).toContainText("False alarm");
-  await expect(cards.nth(1)).toContainText("Good");
-  await expect(cards.nth(2)).toContainText("Good");
-
-  await main.getByRole("button", { name: /^Something went wrong in frame 1 of 3 at/ }).click();
-  await expect(cards.nth(0)).toContainText("Real failure");
-
+  await emit(page, { event: "review", ...review(), frames: [{ ...picked[0], detected: true }, { ...picked[1], detected: false }, { ...picked[2], detected: false }] });
+  await expect(sendButton(page)).toBeDisabled();
+  await answerButton(page, 1, "Yes").click();
+  await answerButton(page, 2, "Yes").click();
+  await expect(sendButton(page)).toHaveText("Send 2 frames");
   await main.getByRole("button", { name: /^Don't send/ }).nth(1).click();
-  await expect(cards).toHaveCount(2);
-  await main.getByRole("button", { name: "Send 2 frames" }).click();
-  expect(await sent(page, "review.send")).toMatchObject({ id: "r1", failures: ["a1"], removed: ["s1"] });
+  await expect(reviewCards(page)).toHaveCount(2);
+  await main.getByRole("button", { name: "Send 1 frame" }).click();
+  const command = await sent(page, "review.submit");
+  expect(command).toEqual({ cmd: "review.submit", id: "r1", labels: { a1: "failure" }, req_id: expect.any(String) });
 
+  await page.setViewportSize({ width: 390, height: 844 });
+  await main.getByRole("link", { name: "Back" }).click();
+  await expect(page).toHaveURL(/#\/monitors\/m1\/review$/);
   await main.getByRole("link", { name: "Monitors" }).click();
   await expect(page).toHaveURL(/#\/monitors\/m1$/);
   await expect.poll(() => page.evaluate(() => (window as any).__pg.getState().snapshotCache)).toEqual({});
+});
+
+test("the detector's verdict stays put while Yes and No set the label, and a second tap clears it", async ({ page }) => {
+  await dashboard(page, { engine: engine({ reviews: [review()] }) }, "/monitors/m1/review/r1");
+  const frames = [
+    { id: "k1", ts: 40, score: 0.9989, kind: "spike", detected: true, size: 1 },
+    { id: "s1", ts: 60, score: 0.1, kind: "spaced", detected: false, size: 1 },
+  ];
+  await emit(page, { event: "review", ...review(), frames });
+  const [spike, good] = [reviewCards(page).nth(0), reviewCards(page).nth(1)];
+  await expect(spike).toContainText("Failure detected");
+  await expect(spike).toContainText("99.9% risk");
+  await expect(good).toContainText("Good print");
+  await expect(good).toContainText("10.0% risk");
+  await expect(page.getByRole("group", { name: /^Was PrintGuard correct\? Frame \d of 2 at/ })).toHaveCount(2);
+
+  for (const [answer, spikeLabel, goodLabel] of [["Yes", "failure", "good"], ["No", "good", "failure"]] as const) {
+    await answerButton(page, 1, answer).click();
+    await answerButton(page, 2, answer).click();
+    await expect(answerButton(page, 1, answer)).toHaveAttribute("aria-pressed", "true");
+    await expect(spike).toContainText(`Your label: ${spikeLabel === "good" ? "Good" : "Failure"}`);
+    await expect(good).toContainText(`Your label: ${goodLabel === "good" ? "Good" : "Failure"}`);
+    await expect(spike).toContainText("Failure detected");
+    await expect(good).toContainText("Good print");
+    await sendButton(page).click();
+    expect((await lastSent(page, "review.submit")).labels).toEqual({ k1: spikeLabel, s1: goodLabel });
+    await page.evaluate(() => (window as any).__pg.setState({ pending: {} }));
+  }
+
+  await answerButton(page, 1, "No").click();
+  await expect(answerButton(page, 1, "No")).toHaveAttribute("aria-pressed", "false");
+  await expect(spike).not.toContainText("Your label");
+  await expect(sendButton(page)).toHaveText("Send 1 frame");
+});
+
+test("a picture with no saved verdict asks what it shows", async ({ page }) => {
+  await dashboard(page, { engine: engine({ reviews: [review()] }) }, "/monitors/m1/review/r1");
+  await emit(page, { event: "review", ...review(), frames: [{ ...picked[0], detected: null }, picked[1]] });
+  await expect(page.getByRole("group", { name: /^What do you see\?/ })).toHaveCount(2);
+  await expect(reviewCards(page).nth(0)).toContainText("90.0% risk");
+  await expect(reviewCards(page).filter({ hasText: /Failure detected|Good print/ })).toHaveCount(0);
+
+  await answerButton(page, 1, "Good").click();
+  await answerButton(page, 2, "Failure").click();
+  await answerButton(page, 1, "Failure").click();
+  await answerButton(page, 2, "Failure").click();
+  await sendButton(page).click();
+  expect((await sent(page, "review.submit")).labels).toEqual({ a1: "failure" });
+});
+
+test("a review held back by the update asks for its pictures to be checked again", async ({ page }) => {
+  await dashboard(page, { engine: engine({ reviews: [review({ needs_review: true })] }) }, "/monitors/m1/review/r1");
+  const notice = page.getByText("Check the remaining pictures before sending. Anything you already sent is left out.");
+  await expect(notice).toBeVisible();
+  await emit(page, { event: "state", ...engine({ reviews: [review()] }) });
+  await expect(notice).toBeHidden();
 });
 
 test("a streak that outlasted a cooldown before it alerted is counted from the alert back", async ({ page }) => {
@@ -314,7 +371,7 @@ test("a streak that outlasted a cooldown before it alerted is counted from the a
     { id: "a1", ts: 60, score: 0.9, kind: "alert", streak: 5, consecutive: 3, action: "pause", size: 1 },
   ];
   await emit(page, { event: "review", ...review(), frames });
-  const cards = page.getByRole("main").getByRole("region", { name: "Frames to send" }).getByRole("listitem");
+  const cards = reviewCards(page);
   await expect(cards.nth(0)).toContainText("1 of 3 ·");
   await expect(cards.nth(1)).toContainText("2 of 3 ·");
 
@@ -323,31 +380,19 @@ test("a streak that outlasted a cooldown before it alerted is counted from the a
   await expect(cards.nth(1)).not.toContainText("2 of 3 ·");
 });
 
-test("flagging an alert flags the streak that built it, each of which can still be unflagged", async ({ page }) => {
+test("answering an alert leaves the streak that built it unanswered", async ({ page }) => {
   await dashboard(page, { engine: engine({ reviews: [review()] }) }, "/monitors/m1/review/r1");
-  const main = page.getByRole("main");
   const frames = [
-    { id: "k1", ts: 40, score: 0.95, kind: "spike", streak: 1, consecutive: 3, size: 1 },
-    { id: "t1", ts: 58, score: 0.8, kind: "streak", streak: 1, consecutive: 3, alert: "a1", size: 1 },
-    { id: "t2", ts: 59, score: 0.85, kind: "streak", streak: 2, consecutive: 3, alert: "a1", size: 1 },
-    { id: "a1", ts: 60, score: 0.9, kind: "alert", streak: 3, consecutive: 3, action: "pause", size: 1 },
+    { id: "t1", ts: 58, score: 0.8, kind: "streak", streak: 1, consecutive: 3, alert: "a1", detected: true, size: 1 },
+    { id: "t2", ts: 59, score: 0.85, kind: "streak", streak: 2, consecutive: 3, alert: "a1", detected: true, size: 1 },
+    { id: "a1", ts: 60, score: 0.9, kind: "alert", streak: 3, consecutive: 3, action: "pause", detected: true, size: 1 },
   ];
   await emit(page, { event: "review", ...review(), frames });
-  const cards = main.getByRole("region", { name: "Frames to send" }).getByRole("listitem");
-  await expect(cards.nth(0)).toContainText("Good");
-  await expect(cards.nth(0)).toContainText("spike ·");
-  await expect(cards.nth(1)).toContainText("False alarm");
-  await expect(cards.nth(2)).toContainText("2 of 3 ·");
-
-  await main.getByRole("button", { name: /^Something went wrong in frame 4 of 4 at/ }).click();
-  await expect(cards.nth(1)).toContainText("Real failure");
-  await expect(cards.nth(2)).toContainText("Real failure");
-  await expect(cards.nth(0)).toContainText("Good");
-  await main.getByRole("button", { name: /^Something went wrong in frame 2 of 4 at/ }).click();
-  await expect(cards.nth(1)).toContainText("False alarm");
-
-  await main.getByRole("button", { name: "Send 4 frames" }).click();
-  expect(await sent(page, "review.send")).toMatchObject({ id: "r1", failures: ["t2", "a1"], removed: [] });
+  await expect(reviewCards(page).nth(1)).toContainText("2 of 3 ·");
+  await answerButton(page, 3, "Yes").click();
+  await expect(reviewCards(page).getByRole("button", { pressed: true })).toHaveCount(1);
+  await sendButton(page).click();
+  expect((await sent(page, "review.submit")).labels).toEqual({ a1: "failure" });
 });
 
 const picked = [
@@ -358,24 +403,47 @@ const picked = [
 const timeline = Array.from({ length: 40 }, (_, index) => [index * 5, index > 30 ? 0.8 : 0.1]);
 const recorded = (over = {}) => review({ recording: { frames: 40, bytes: 98 * 1024 * 1024, expires: 7 * 86_400 }, ...over });
 
-test("every frame of a review can be cleared at once and one added from the recording sends alone", async ({ page }) => {
-  await dashboard(page, { engine: engine({ reviews: [recorded()] }) }, "/monitors/m1/review/r1");
+test("Clear all clears every label but keeps the pictures, and one added afterwards counts on its own", async ({ page }) => {
+  await dashboard(page, { engine: engine({ reviews: [recorded()] }), snapshotCache: { "r1:39": PICTURE } }, "/monitors/m1/review/r1");
   const main = page.getByRole("main");
-  await emit(page, { event: "review", ...recorded(), frames: picked, timeline });
+  const earlier = { id: "d0", ts: 190, score: 0.8, kind: "added", label: "failure", size: 1 };
+  await emit(page, { event: "review", ...recorded(), frames: [...picked, earlier], timeline });
+  await expect(answerButton(page, 4, "Failure")).toHaveAttribute("aria-pressed", "true");
+  await answerButton(page, 1, "Failure").click();
+  await expect(sendButton(page)).toHaveText("Send 2 frames");
 
   await main.getByRole("button", { name: "Clear all" }).click();
-  await expect(main.getByRole("button", { name: "Send 0 frames" })).toBeDisabled();
-  await expect(main.getByText("No frames picked. Add some from the recording.")).toBeVisible();
+  await expect(sendButton(page)).toHaveText("Send");
+  await expect(sendButton(page)).toBeDisabled();
+  await expect(reviewCards(page)).toHaveCount(4);
 
   await main.getByRole("button", { name: "Add as good" }).click();
-  expect(await sent(page, "review.add")).toMatchObject({ id: "r1", index: 39, label: "good" });
+  const add = await sent(page, "review.add");
+  expect(add).toMatchObject({ id: "r1", index: 39, label: "good" });
   const added = { id: "d1", ts: 195, score: 0.8, kind: "added", label: "good", size: 1 };
-  await emit(page, { event: "review", ...recorded({ frames: 4 }), frames: [...picked, added], timeline });
+  await emit(page, { event: "review", req_id: add.req_id, ...recorded({ frames: 5 }), frames: [...picked, earlier, added], timeline });
+  await expect(answerButton(page, 4, "Failure")).toHaveAttribute("aria-pressed", "false");
   await main.getByRole("button", { name: "Send 1 frame" }).click();
-  expect(await sent(page, "review.send")).toMatchObject({ id: "r1", failures: [], removed: ["a1", "s1", "s2"] });
+  expect((await sent(page, "review.submit")).labels).toEqual({ d1: "good" });
 });
 
-test("each frame shows the recorded frames sent with it, and leaving a frame out drops any within 15 seconds of it", async ({ page }) => {
+test("leaving every picture out says so, and adding one back from the recording restores it", async ({ page }) => {
+  await dashboard(page, { engine: engine({ reviews: [recorded({ frames: 1 })] }), snapshotCache: { "r1:39": PICTURE } }, "/monitors/m1/review/r1");
+  const main = page.getByRole("main");
+  await emit(page, { event: "review", ...recorded({ frames: 1 }), frames: [{ id: "d1", ts: 195, score: 0.8, kind: "added", label: "good", size: 1 }], timeline });
+  await expect(main.getByRole("button", { name: "Add as failure" })).toBeDisabled();
+  await main.getByRole("button", { name: /^Don't send/ }).click();
+  await expect(main.getByText("No pictures left. You can add one from the recording.")).toBeVisible();
+  await expect(sendButton(page)).toBeDisabled();
+
+  await main.getByRole("button", { name: "Add as failure" }).click();
+  await expect(reviewCards(page)).toHaveCount(1);
+  expect(await sent(page, "review.add")).toBeUndefined();
+  await sendButton(page).click();
+  expect((await sent(page, "review.submit")).labels).toEqual({ d1: "failure" });
+});
+
+test("earlier pictures stay beside each frame for comparison when another frame is left out", async ({ page }) => {
   await dashboard(page, { engine: engine({ reviews: [recorded()] }) }, "/monitors/m1/review/r1");
   const main = page.getByRole("main");
   const frames = [
@@ -384,66 +452,75 @@ test("each frame shows the recorded frames sent with it, and leaving a frame out
     { id: "n1", ts: 190, score: 0.4, kind: "near", size: 1, context: [] },
   ];
   await emit(page, { event: "review", ...recorded({ frames: 3 }), frames, timeline });
-  const sentWith = (frame: number) => main.getByRole("group", { name: new RegExp(`^Sent with frame ${frame} of \\d at`) });
+  const earlier = (frame: number) => main.getByRole("group", { name: new RegExp(`^Earlier pictures for frame ${frame} of \\d at`) });
 
-  await expect(sentWith(1).getByRole("figure")).toHaveText(["-15s", "-60s"]);
-  await expect(sentWith(2).getByRole("figure")).toHaveText(["-15s", "-60s"]);
-  await expect(sentWith(3)).toHaveCount(0);
+  await expect(earlier(1).getByRole("figure")).toHaveText(["-15s", "-60s"]);
+  await expect(earlier(2).getByRole("figure")).toHaveText(["-15s", "-60s"]);
+  await expect(earlier(3)).toHaveCount(0);
   await expect
     .poll(() => page.evaluate(() => [...new Set((window as any).__sent.filter((c: any) => c.cmd === "recording.frame").map((c: any) => c.index))].sort()))
     .toEqual(expect.arrayContaining([12, 21, 24, 33]));
 
   await main.getByRole("button", { name: /^Don't send frame 1 of 3/ }).click();
-  await expect(sentWith(1).getByRole("figure")).toHaveText(["-15s"]);
-  await main.getByRole("button", { name: "Send 2 frames" }).click();
-  expect(await sent(page, "review.send")).toMatchObject({ id: "r1", removed: ["s1"] });
+  await expect(earlier(1).getByRole("figure")).toHaveText(["-15s", "-60s"]);
 });
 
 test("a reviewer scrubs through the print's recording and adds a frame PrintGuard didn't pick", async ({ page }) => {
-  const picture = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
-  await dashboard(page, { engine: engine({ reviews: [recorded()] }), snapshotCache: { "r1:39": picture } }, "/monitors/m1/review/r1");
+  await dashboard(page, { engine: engine({ reviews: [recorded()] }), snapshotCache: { "r1:39": PICTURE } }, "/monitors/m1/review/r1");
   const main = page.getByRole("main");
   await emit(page, { event: "review", ...recorded(), frames: picked, timeline });
-  await main.getByRole("button", { name: /^Something went wrong in frame 1 of 3 at/ }).click();
-  await expect(main.getByText("3 of 60")).toBeVisible();
+  await answerButton(page, 1, "Failure").click();
+  await expect(main.getByText("1 of 60")).toBeVisible();
 
   const scrubber = main.getByRole("slider", { name: "Whole print" });
-  await expect(scrubber).toHaveAttribute("aria-valuetext", "0:03:15 in · 80%");
-  await expect(main.getByRole("img", { name: "The print 0:03:15 in, scored 80%" })).toBeVisible();
+  const addAsFailure = main.getByRole("button", { name: "Add as failure" });
+  await expect(scrubber).toHaveAttribute("aria-valuetext", "0:03:15 in · 80.0%");
+  await expect(main.getByRole("img", { name: "The print 0:03:15 in, scored 80.0%" })).toBeVisible();
   await scrubber.focus();
   await page.keyboard.press("ArrowLeft");
   await expect.poll(() => lastSent(page, "recording.frame")).toMatchObject({ id: "r1", index: 38 });
   await expect(main.getByRole("status").filter({ hasText: "loading" })).toBeVisible();
   await main.getByRole("button", { name: "Previous frame" }).click();
-  await expect(scrubber).toHaveAttribute("aria-valuetext", "0:03:05 in · 80%");
+  await expect(scrubber).toHaveAttribute("aria-valuetext", "0:03:05 in · 80.0%");
+  await expect(addAsFailure).toBeDisabled();
+  await page.evaluate((picture) => (window as any).__pg.setState((s: any) => ({ snapshotCache: { ...s.snapshotCache, "r1:37": picture } })), PICTURE);
 
-  await main.getByRole("button", { name: "Add as failure" }).click();
-  expect(await sent(page, "review.add")).toMatchObject({ id: "r1", index: 37, label: "failure" });
+  await addAsFailure.click();
+  const add = await sent(page, "review.add");
+  expect(add).toMatchObject({ id: "r1", index: 37, label: "failure" });
+  await expect(sendButton(page)).toBeDisabled();
+  await expect(addAsFailure).toBeDisabled();
   const added = { id: "d1", ts: 185, score: 0.8, kind: "added", label: "failure", size: 1 };
-  await emit(page, { event: "review", ...recorded({ frames: 4 }), frames: [...picked, added], timeline });
-  await expect(main.getByText("4 of 60")).toBeVisible();
-  await expect(main.getByRole("button", { name: "Add as failure" })).toBeDisabled();
-  const addedCard = main.getByRole("region", { name: "Frames to send" }).getByRole("listitem").nth(3);
-  await expect(addedCard).toContainText("added ·");
-  await expect(addedCard).toContainText("Failure");
+  await emit(page, { event: "review", req_id: add.req_id, ...recorded({ frames: 4 }), frames: [...picked, added], timeline });
+  await expect(main.getByText("2 of 60")).toBeVisible();
+  await expect(addAsFailure).toBeDisabled();
+  await expect(reviewCards(page).nth(3)).toContainText("added ·");
 
-  await main.getByRole("button", { name: "Send 4 frames" }).click();
-  expect(await sent(page, "review.send")).toMatchObject({ id: "r1", failures: ["a1", "d1"], removed: [] });
+  await main.getByRole("button", { name: "Send 2 frames" }).click();
+  expect((await sent(page, "review.submit")).labels).toEqual({ a1: "failure", d1: "failure" });
 });
 
-test("a print holding more than a day's frames can't be sent until enough are left out", async ({ page }) => {
-  const frames = Array.from({ length: 61 }, (_, index) => ({ id: `s${index}`, ts: index, score: 0.1, kind: "spaced", size: 1 }));
-  await dashboard(page, { engine: engine({ reviews: [recorded({ frames: 61 })] }) }, "/monitors/m1/review/r1");
+test("a print can't be sent with more than a day's answers", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const frames = Array.from({ length: 61 }, (_, index) => ({ id: `d${index}`, ts: index + 0.5, score: 0.1, kind: "added", label: "good", size: 1 }));
+  await dashboard(page, { engine: engine({ reviews: [recorded({ frames: 61 })] }), snapshotCache: { "r1:39": PICTURE } }, "/monitors/m1/review/r1");
   const main = page.getByRole("main");
   await emit(page, { event: "review", ...recorded({ frames: 61 }), frames, timeline });
 
+  const limit = main.getByRole("status").filter({ hasText: "You can send up to 60 frames a day. Clear 1 to continue." });
   await expect(main.getByText("61 of 60")).toBeVisible();
-  await expect(main.getByRole("status").filter({ hasText: "You can send 60 frames a day. Leave 1 out to send this print." })).toBeVisible();
+  await expect(limit).toBeVisible();
   await expect(main.getByRole("button", { name: "Send 61 frames" })).toBeDisabled();
-  await expect(main.getByRole("button", { name: "Add as good" })).toBeDisabled();
-  await main.getByRole("button", { name: /^Don't send/ }).first().click();
-  await expect(main.getByRole("status").filter({ hasText: "Leave one out to add another." })).toBeVisible();
+  await answerButton(page, 1, "Good").click();
+  await expect(limit).toBeHidden();
   await expect(main.getByRole("button", { name: "Send 60 frames" })).toBeEnabled();
+  const recording = main.getByRole("tab", { name: "Recording" });
+  await recording.click();
+  await expect(main.getByRole("button", { name: "Add as good" })).toBeDisabled();
+  await main.getByRole("tab", { name: /Picked/ }).click();
+  await answerButton(page, 2, "Good").click();
+  await recording.click();
+  await expect(main.getByRole("button", { name: "Add as good" })).toBeEnabled();
 });
 
 test("the review says how big the print's recording is and when it goes, and leads to its storage settings", async ({ page }) => {
@@ -494,7 +571,7 @@ test("a review frame shows whole whatever its shape and any frame opens full siz
   expect(await pictures.first().evaluate((img) => getComputedStyle(img).objectFit)).toBe("contain");
 
   await main.getByRole("button", { name: /^Enlarge frame 1 of 2 at/ }).click();
-  const enlarged = page.getByRole("dialog", { name: /10%/ });
+  const enlarged = page.getByRole("dialog", { name: /10\.0% risk/ });
   await expect(enlarged.locator("img")).toHaveAttribute("src", square);
   await page.keyboard.press("Escape");
   await expect(enlarged).toBeHidden();
@@ -545,18 +622,19 @@ test("after a hub restart the alerts figure still counts the snapshots that were
   await expect(page.getByText("alerts", { exact: true }).locator("xpath=following-sibling::div")).toHaveText("3");
 });
 
-test("a failure card at the narrowest phone keeps its time and score inside the card", async ({ page }) => {
+test("a review card at the narrowest phone keeps its score and buttons inside the card", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   await dashboard(page, { engine: engine({ reviews: [review({ frames: 1 })] }) }, "/monitors/m1/review/r1");
   await emit(page, { event: "review", ...review({ frames: 1 }), frames: [{ id: "a1", ts: 120, score: 0.9, kind: "alert", action: "pause", size: 1 }] });
-  const main = page.getByRole("main");
-  await main.getByRole("button", { name: /^Something went wrong in frame 1 of 1 at/ }).click();
+  await answerButton(page, 1, "Failure").click();
 
-  const card = main.getByRole("listitem").filter({ hasText: "Real failure" });
+  const card = reviewCards(page).first();
   const box = (await card.boundingBox())!;
-  const score = (await card.getByText(/90%/).boundingBox())!;
-  expect(score.x).toBeGreaterThanOrEqual(box.x);
-  expect(score.x + score.width).toBeLessThanOrEqual(box.x + box.width);
+  for (const part of [card.getByText("90.0% risk"), ...(await card.getByRole("button").all())]) {
+    const inner = (await part.boundingBox())!;
+    expect(inner.x).toBeGreaterThanOrEqual(box.x);
+    expect(inner.x + inner.width).toBeLessThanOrEqual(box.x + box.width);
+  }
 });
 
 test("sheets and the page keep clear of the right safe area", async ({ page }) => {
@@ -1931,7 +2009,7 @@ test("the glass sliders read out percentages, and two review frames from one min
   const sheet = page.locator("main");
   await expect(sheet.getByRole("button", { name: /^Enlarge frame 1 of 2 at / })).toBeVisible();
   await expect(sheet.getByRole("button", { name: /^Enlarge frame 2 of 2 at / })).toBeVisible();
-  await expect(sheet.getByRole("button", { name: /^Something went wrong in frame 2 of 2 at / })).toBeVisible();
+  await expect(sheet.getByRole("group", { name: /^What do you see\? Frame 2 of 2 at / })).toBeVisible();
   await expect(sheet.getByRole("button", { name: /^Don't send frame 2 of 2 at / })).toBeVisible();
 });
 
@@ -2491,10 +2569,11 @@ test("a long toast stays inside a phone screen", async ({ page }) => {
 });
 
 test("a print the reviewer chose not to send reads as reviewed and can still be opened", async ({ page }) => {
-  const reviews = [review({ status: "dismissed" }), review({ id: "r2", status: "skipped" })];
+  const reviews = [review({ status: "dismissed" }), review({ id: "r2", status: "skipped" }), review({ id: "r3", status: "skipped", sent: 1 })];
   await dashboard(page, { engine: engine({ reviews }) }, "/monitors/m1/history");
   const prints = page.locator("main").getByRole("listitem");
   await expect(prints.filter({ hasText: /frames · not reviewed/ })).toHaveCount(1);
+  await expect(prints.filter({ hasText: /frames · sent 1 frame/ })).toHaveCount(1);
   const skipped = prints.filter({ hasText: "reviewed, not sent" });
   await expect(skipped).toHaveCount(1);
   await skipped.getByRole("link", { name: "Review" }).click();
@@ -2957,8 +3036,8 @@ test("a review says its frames are loading, and cannot be sent while the review 
   const sheet = page.getByRole("main");
   const loading = sheet.getByRole("status").filter({ hasText: "loading the frames" });
   await expect(loading).toBeVisible();
-  await expect(sheet.getByRole("button", { name: "Send 3 frames" })).toBeDisabled();
-  await expect(sheet.getByText("Click the flag on any frame where something went wrong, or × to leave a frame out.")).toBeVisible();
+  await expect(sendButton(page)).toBeDisabled();
+  await expect(sheet.getByText("Answer for each picture you want to send. Tap your answer again to clear it.")).toBeVisible();
 
   const frames = [
     { id: "a1", ts: 60, score: 0.9, kind: "alert", action: "pause", size: 1 },
@@ -2968,7 +3047,8 @@ test("a review says its frames are loading, and cannot be sent while the review 
   await emit(page, { event: "review", ...dismissed, frames });
   await expect(loading).toHaveCount(0);
   await expect(sheet.getByText("switched off in Settings, so nothing can be sent")).toBeVisible();
-  await expect(sheet.getByRole("button", { name: "Send 3 frames" })).toBeDisabled();
+  await answerButton(page, 1, "Failure").click();
+  await expect(sheet.getByRole("button", { name: "Send 1 frame" })).toBeDisabled();
 
   await sheet.getByRole("button", { name: /^Enlarge/ }).first().click();
   await expect(page.getByText("loading picture")).toBeVisible();
@@ -3157,7 +3237,8 @@ test("buttons, tabs, the close button and the small controls are 44 pixels to a 
   await page.evaluate(() => (window as any).__pg.setState({ customising: false, snapshotCache: { s1: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E" } }));
   await routeTo(page, "/monitors/m1/review/r1");
   await emit(page, { event: "review", ...review({ frames: 1 }), frames: [{ id: "s1", ts: 60, score: 0.1, kind: "spaced", size: 1 }] });
-  await fitsAFinger(page.getByRole("button", { name: /^Something went wrong in frame 1 of 1 at/ }).filter({ visible: true }));
+  await fitsAFinger(answerButton(page, 1, "Good"));
+  await fitsAFinger(answerButton(page, 1, "Failure"));
   await fitsAFinger(page.getByRole("button", { name: /^Enlarge frame 1 of 1 at/ }).filter({ visible: true }));
   await fitsAFinger(page.getByRole("button", { name: /^Don't send frame 1 of 1 at/ }).filter({ visible: true }));
   await page.getByRole("tab", { name: "Recording" }).click();
@@ -3820,23 +3901,25 @@ test("a bed photo needs its own label and replacing it clears the choice", async
   const show = async (id: string) => emit(page, { event: "review", req_id: (await sent(page, "review.bed"))?.req_id, ...recorded(), frames: picked, timeline, bed: { id, ts: 1, capture_stage: "before" } });
   await show("b1");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  await expect(button("Send 3 frames")).toBeEnabled();
+  await answerButton(page, 1, "Failure").click();
+  await expect(button("Send 1 frame")).toBeEnabled();
   await button("Yes, include as clear").click();
-  await expect(button("Send 4 frames Includes bed photo")).toBeEnabled();
+  await expect(button("Send 2 frames Includes bed photo")).toBeEnabled();
   await button("Leave out").click();
-  await expect(button("Send 3 frames")).toBeEnabled();
+  await expect(button("Send 1 frame")).toBeEnabled();
   await button("Yes, include as clear").click();
   await button("Use as bed photo").click();
   expect(await sent(page, "review.bed")).toMatchObject({ id: "r1", index: 39 });
   await show("b2");
-  await expect(button("Send 3 frames")).toBeEnabled();
+  await expect(button("Send 1 frame")).toBeEnabled();
   await button("Clear all").click();
   await button("Other label").click();
   await button("Occupied").click();
   await button("Change label").click();
   await button("Purge only").click();
   await button("Send 1 frame Includes bed photo").click();
-  expect(await sent(page, "review.send")).toMatchObject({ removed: ["a1", "s1", "s2"], bed: { id: "b2", state: "purge_only" } });
+  expect(await sent(page, "review.submit")).toMatchObject({ bed: { id: "b2", state: "purge_only" } });
+  expect((await sent(page, "review.submit")).labels).toEqual({});
 });
 
 test("a phone can take or discard a bed photo and send the usual feedback without one", async ({ page }) => {
@@ -3850,8 +3933,21 @@ test("a phone can take or discard a bed photo and send the usual feedback withou
   const remove = await lastSent(page, "review.bed");
   expect(remove).toMatchObject({ id: "r1", remove: true });
   await emit(page, { event: "review", req_id: remove.req_id, ...review(), frames: picked, timeline: [] });
-  await page.getByRole("button", { name: "Send 3 frames" }).click();
-  expect((await sent(page, "review.send")).bed).toBeUndefined();
+  await answerButton(page, 1, "Failure").click();
+  await page.getByRole("button", { name: "Send 1 frame" }).click();
+  expect((await sent(page, "review.submit")).bed).toBeUndefined();
+});
+
+test("a bed photo from the recording is sent in place of the frame from that moment", async ({ page }) => {
+  await dashboard(page, { engine: engine({ reviews: [recorded()] }), snapshotCache: { b1: PICTURE, "r1:39": PICTURE } }, "/monitors/m1/review/r1");
+  const added = { id: "d1", ts: 195, score: 0.8, kind: "added", label: "good", size: 1 };
+  await emit(page, { event: "review", ...recorded(), frames: [...picked, added], timeline, bed: { id: "b1", ts: 195, capture_stage: "recording" } });
+  await expect(sendButton(page)).toHaveText("Send 1 frame");
+  await page.getByRole("button", { name: "Yes, include as clear" }).click();
+  await expect(reviewCards(page)).toHaveCount(3);
+  await expect(page.getByRole("button", { name: "Add as good" })).toBeDisabled();
+  await sendButton(page).click();
+  expect((await sent(page, "review.submit")).labels).toEqual({});
 });
 
 test("the header and Detection show the live and last minute speeds", async ({ page }) => {

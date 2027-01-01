@@ -17,10 +17,8 @@ until the print is reviewed or a set number of days has passed.
 Every scored frame also counts towards the print's score trace, five second
 buckets of the highest score, how many frames were scored and how many were
 over the threshold, with the printer's status and progress, appended one line
-of JSON per bucket. A kept frame other than a streak frame is sent with up to
-two recorded frames from about 15 and 60 seconds before it, never from across
-a pause, and the first frame sent carries the trace. Pressing Send snapshots
-those recorded frames small, since the recording is deleted then.
+of JSON per bucket. The first labelled print frame sent carries this trace.
+Earlier pictures from the recording help with review and stay on the hub.
 """
 
 from __future__ import annotations
@@ -41,7 +39,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import vision
 from .bounds import clamp
-from .feedback import CONTEXT_BYTES_MAX, FRAMES_PER_DAY, TRACE_BYTES_MAX
+from .feedback import FRAMES_PER_DAY, TRACE_BYTES_MAX
 from .integrations import PrintOutcome
 from .monitors import ALERT_RULE, ENDED_STATUSES, monitor_on
 from .platform import Frame, Platform, as_chunks
@@ -65,9 +63,6 @@ DAY_S = 24 * 3600.0
 INDEX_ENTRY = struct.Struct("<dfQI")
 CONTEXT_TARGETS = ((15.0, 7.5), (60.0, 15.0))
 """How many seconds before a kept frame each of its context frames is wanted, and how far either side of that it may be."""
-CONTEXT_EXCLUSION_S = 15.0
-"""How close to a frame the reviewer removed a context frame may not be."""
-CONTEXT_SHORTEST_PX = 320
 TRACE_BUCKET_S = 5
 TRACE_SETTINGS = (*ALERT_RULE, "model", "standard_vote")
 STATUSES = ("running", "ready", "dismissed", "skipped", "queued", "sent")
@@ -150,10 +145,8 @@ class Review:
             reviewed, ``dismissed`` when no review is wanted, ``skipped`` when
             the reviewer chose not to send it, ``queued`` while
             frames wait on the inbox and ``sent`` when all of them are in.
-        submission: What the reviewer chose once they pressed Send: the label
-            of every frame they kept, the model set on the printer, the frames
-            already sent, the refusal code and retry time when queued, and the
-            recording index and time of each frame's snapshotted context frames.
+        submission: The labels, printer model, accepted frame IDs and retry
+            details. Only selections marked ``explicit`` can be retried.
         frames: The kept frames in capture order. A bed photo has its capture
             stage instead of a score. Print frames have their id, time, score,
             kind (alert, streak, spike, near, spaced or added from the
@@ -185,13 +178,60 @@ class Review:
 
     @property
     def bed(self) -> dict[str, Any] | None:
-        """Returns the unlabelled bed photo available to the reviewer."""
-        return next((frame for frame in self.frames if frame["kind"] == "bed"), None)
+        """The current bed photo, unless the inbox has already accepted it."""
+        return next((frame for frame in self.of_kind("bed") if frame["id"] not in self.accepted), None)
+
+    @property
+    def accepted(self) -> list[str]:
+        """Frame IDs the inbox has accepted, including any sent before a cancellation."""
+        return self.submission["sent"] if self.submission else []
+
+    @property
+    def editable(self) -> list[dict[str, Any]]:
+        """Print frames the reviewer can still label."""
+        return [frame for frame in self.frames if frame["kind"] != "bed" and frame["id"] not in self.accepted]
+
+    @property
+    def needs_review(self) -> bool:
+        """Whether an older hub queued this print with implicit labels."""
+        return self.status == "queued" and self.submission.get("explicit") is not True
+
+    @property
+    def submitted(self) -> bool:
+        """Whether the selection is queued for upload or has been sent."""
+        return self.status == "sent" or (self.status == "queued" and not self.needs_review)
 
     def unsent(self) -> list[dict[str, Any]]:
         """The frames the reviewer kept that the inbox has not taken yet."""
-        submission = self.submission or {"labels": {}, "sent": []}
-        return [frame for frame in self.frames if frame["id"] in submission["labels"] and frame["id"] not in submission["sent"]]
+        labels = (self.submission or {}).get("labels", {})
+        return [frame for frame in self.frames if frame["id"] in labels and frame["id"] not in self.accepted]
+
+    def keep_accepted(self) -> None:
+        """Cancel the remaining uploads without losing the IDs already sent."""
+        if not self.accepted:
+            self.submission = None
+            return
+        beds = {frame["id"] for frame in self.of_kind("bed")}
+        labels = {frame_id: label for frame_id, label in self.submission["labels"].items() if frame_id in self.accepted and frame_id not in beds}
+        self.submission = {"labels": labels, "printer": self.submission["printer"], "sent": list(self.accepted), "code": None, "retry_at": None}
+
+    def record_attempt(self, frame: dict[str, Any], label: str, printer: str, taken: bool) -> None:
+        """Apply an upload result even if the reviewer changed the selection in flight.
+
+        Args:
+            frame: The picture offered to the inbox.
+            label: The label sent with it.
+            printer: The printer model at submission.
+            taken: Whether the inbox accepted the picture.
+        """
+        if taken:
+            if self.submission is None:
+                self.submission = {"labels": {}, "printer": printer, "sent": [], "code": None, "retry_at": None}
+            self.submission["sent"].append(frame["id"])
+            if frame in self.frames:
+                self.submission["labels"][frame["id"]] = label
+        elif self.submission:
+            self.submission["labels"].pop(frame["id"], None)
 
     def public(self) -> dict[str, Any]:
         """Summarises the review for the state event, without its frame list."""
@@ -201,14 +241,15 @@ class Review:
             "monitor_id": self.monitor_id,
             "started": self.started,
             "ended": self.ended,
-            "status": self.status,
+            "status": "ready" if self.needs_review else self.status,
             "frames": len(self.frames),
             "bytes": sum(frame["size"] for frame in self.frames),
             "alerts": len(self.of_kind("alert")),
-            "chosen": len(submission.get("sent", [])) if self.status == "sent" else len(submission.get("labels", {})),
-            "sent": len(submission.get("sent", [])),
-            "code": submission.get("code"),
-            "retry_at": submission.get("retry_at"),
+            "chosen": len({*submission.get("labels", {}), *self.accepted}),
+            "sent": len(self.accepted),
+            "code": None if self.needs_review else submission.get("code"),
+            "retry_at": None if self.needs_review else submission.get("retry_at"),
+            **({"needs_review": True} if self.needs_review else {}),
         }
 
 
@@ -269,7 +310,7 @@ def stored_review(record: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("what was chosen to send is not a set of labels")
         if submission["retry_at"] is not None:
             clamp("the time to try sending again", submission["retry_at"], 0.0, sys.float_info.max)
-        context = submission.setdefault("context", {})
+        context = submission.get("context", {})
         if not (
             isinstance(context, dict)
             and all(isinstance(picks, list) and all(isinstance(pick, dict) and type(pick.get("index")) is int and pick["index"] >= 0 for pick in picks) for picks in context.values())
@@ -296,6 +337,22 @@ def _raise_first(outcomes: list[Any]) -> None:
             raise outcome
 
 
+def was_detected(frame: dict[str, Any]) -> bool | None:
+    """Read the decision made before the frame's score was rounded.
+
+    Args:
+        frame: A print frame saved for review.
+
+    Returns:
+        Whether the score reached the threshold, or None if the decision wasn't saved.
+    """
+    if frame["kind"] in ("alert", "streak", "spike"):
+        return True
+    if frame["kind"] == "near":
+        return False
+    return frame["streak"] > 0 if frame.get("streak") is not None else None
+
+
 def frame_key(review_id: str, frame_id: str) -> str:
     """The file store key a kept frame's JPEG lives under."""
     return f"review-{review_id}-{frame_id}.jpg"
@@ -312,7 +369,7 @@ def index_key(review_id: str) -> str:
 
 
 def context_key(review_id: str, index: int) -> str:
-    """The file store key a recorded frame snapshotted to send as context lives under."""
+    """The file key for an earlier picture cached by an older hub."""
     return f"review-{review_id}-ctx{index}.jpg"
 
 
@@ -322,7 +379,7 @@ def trace_key(review_id: str) -> str:
 
 
 def _context_keys(review: Review) -> list[str]:
-    """The keys of every context frame snapshotted to send with a review's chosen frames."""
+    """Files to keep with an old queue until it is reviewed or discarded."""
     context = (review.submission or {}).get("context", {})
     return [context_key(review.id, index) for index in {pick["index"] for picks in context.values() for pick in picks}]
 
@@ -371,7 +428,6 @@ class ReviewLibrary:
         self._firing: dict[tuple[str, float], tuple[str, Scoring]] = {}
         self._buckets: dict[str, list[Any]] = {}
         self._paused: set[str] = set()
-        self._submitting: set[str] = set()
         self._stops = 0
 
     def restore(self, records: list[dict[str, Any]]) -> None:
@@ -397,7 +453,7 @@ class ReviewLibrary:
                 recording.add(*entry)
 
     def stored_keys(self) -> set[str]:
-        """Every file store key a review names, its kept frames, its recording, its score trace and its snapshotted context frames."""
+        """Files referenced by reviews, including earlier pictures cached before an upgrade."""
         return {
             key
             for review_id, review in self._reviews.items()
@@ -426,13 +482,16 @@ class ReviewLibrary:
     def timeline(self, review_id: str) -> list[list[float]]:
         """Each recorded frame's time and score, in capture order, or none for a print not recorded."""
         recording = self._recordings.get(review_id)
-        return [[round(ts, 1), round(score, 4)] for ts, score, _, _ in recording.entries] if recording else []
+        return [[ts, round(score, 4)] for ts, score, _, _ in recording.entries] if recording else []
 
     def context(self, review: Review, frame: dict[str, Any]) -> list[dict[str, Any]]:
-        """The recorded frames to send beside a kept one, the nearest to each of ``CONTEXT_TARGETS`` before it.
+        """Earlier pictures to show beside a frame in Review.
 
-        A streak frame has none, being one of the frames just before its alert,
-        and none is taken from before a pause the frame came after.
+        Skip streak frames and never look back past a pause.
+
+        Args:
+            review: The print that owns the recording.
+            frame: The saved picture to compare with the recording.
 
         Returns:
             Each one's index in the recording and its time, or none for a print not recorded.
@@ -454,18 +513,6 @@ class ReviewLibrary:
                 _, index, ts = min(near)
                 picks.append({"index": index, "ts": ts})
         return picks
-
-    async def read_context(self, review_id: str, picks: list[dict[str, Any]]) -> list[tuple[float, bytes]]:
-        """Reads the context frames snapshotted for a kept frame, passing over any deleted by the print being submitted afresh.
-
-        Returns:
-            Each one's time and JPEG.
-        """
-        found = []
-        for pick in picks:
-            with contextlib.suppress(FileNotFoundError):
-                found.append((pick["ts"], await self._platform.files.read(context_key(review_id, pick["index"]))))
-        return found
 
     async def trace(self, review: Review) -> bytes | None:
         """The print's score trace, gzipped within ``TRACE_BYTES_MAX`` by widening its buckets.
@@ -539,7 +586,7 @@ class ReviewLibrary:
         review = self._reviews.get(review_id)
         if review is None:
             raise LookupError(f"no review {review_id}")
-        if review.status in ("running", "queued", "sent"):
+        if review.status == "running" or review.submitted:
             raise ValueError("frames are added to a print once it has finished, before it is sent")
         if label not in LABELS:
             raise ValueError("a frame is added as good or as a failure")
@@ -564,13 +611,15 @@ class ReviewLibrary:
             ValueError: If the print changed or the frame could not be saved.
         """
         previous = review.bed
-        if review.status in ("queued", "sent") or review.id in self._submitting:
+        if review.submitted:
             raise ValueError("this review is already being sent")
         if image is not None:
             record = {"kind": "bed", "capture_stage": stage, "ts": ts}
             if not await self._keep(review, record, image, self._stops):
                 raise ValueError("could not keep the bed photo")
         if previous:
+            if review.submission:
+                review.submission["labels"].pop(previous["id"], None)
             await self._drop(review, [previous])
 
     def stop_recording(self, review_ids: list[str]) -> None:
@@ -582,7 +631,7 @@ class ReviewLibrary:
         expired = [
             (review, photo)
             for review in self._reviews.values()
-            if review.ended and review.status != "queued" and review.id not in self._submitting
+            if review.ended and review.status != "queued"
             and (photo := review.bed) and max(review.ended, photo["ts"]) + 7 * DAY_S <= now
         ]
         for review, photo in expired:
@@ -592,10 +641,8 @@ class ReviewLibrary:
     async def tidy_recordings(self, now: float, recording_days: int) -> bool:
         """Deletes every recording that is no longer wanted.
 
-        A recording lasts while its print runs or waits to be reviewed, and
-        until ``recording_days`` after the print ended. Pressing Send or Not
-        this print, the review being switched off, the print being dropped and
-        recording being switched off all end it, as does the reviewer deleting it.
+        Keep recordings for open reviews, including prints awaiting fresh
+        labels after an upgrade. The recording expiry still applies.
 
         Args:
             now: Wall-clock time.
@@ -611,7 +658,7 @@ class ReviewLibrary:
             review_id
             for review_id in self._recordings
             if (review := self._reviews.get(review_id)) is None
-            or review.status not in RECORDED_STATUSES
+            or not (review.status in RECORDED_STATUSES or review.needs_review)
             or not recording_days
             or review_id in self._unrecorded
             or (review.ended is not None and review.ended + recording_days * DAY_S <= now)
@@ -957,7 +1004,7 @@ class ReviewLibrary:
         return changed
 
     def _note_pause(self, review: Review, printer: "Printer | None", now: float) -> bool:
-        """Notes when the print's printer is first seen paused, since no context frame is sent from across a pause.
+        """Record each pause so previews never cross it.
 
         Returns:
             Whether a pause began.
@@ -983,101 +1030,60 @@ class ReviewLibrary:
             pausing["pause"] = step
         return step is not None
 
-    async def submit(self, review_id: str, failures: set[str], removed: set[str], printer: str, bed: dict[str, str] | None = None) -> Review:
+    async def submit(self, review_id: str, labels: dict[str, str], printer: str, bed: dict[str, str] | None = None) -> Review:
         """Records the reviewer's choices for a finished print, ready to send.
 
-        Frames an earlier send already got into the inbox, and that are still
-        chosen, stay sent. Each chosen frame's context frames are snapshotted
-        at ``CONTEXT_SHORTEST_PX``, since the recording is deleted once the
-        print is queued, and one that would not fit the inbox is left out. A
-        print submitted afresh once its recording has gone keeps the ones
-        snapshotted before. None is sent from within ``CONTEXT_EXCLUSION_S``
-        of a removed frame, and a snapshot no longer sent is deleted.
+        Keep accepted IDs across retries. A labelled bed photo takes
+        precedence over a print frame from the same recording position.
 
         Args:
-            review_id: The review being sent.
-            failures: Ids of the frames that show a failure. Every other kept frame is good.
-            removed: Ids of the frames the reviewer chose not to send.
-            printer: The model set on the monitor's printer, or an empty string.
-            bed: The exact photo id and bed state explicitly chosen for upload.
+            review_id: The finished print.
+            labels: Each chosen print frame's ID and its good or failure label.
+            printer: The printer model, or an empty string if unknown.
+            bed: The chosen bed photo's ID and state, if any.
+
+        Returns:
+            The queued review.
 
         Raises:
             LookupError: If there is no such review.
-            ValueError: If the print is still running, was already sent, is
-                being submitted already or changed while it was, or no frame or
-                more than a day's frames are left to send.
-            OSError: If a snapshot could not be stored, or one no longer sent deleted.
+            ValueError: If the print or selection is no longer valid, or
+                the selection is empty or over the daily limit.
+            OSError: If an unused bed photo or old preview couldn't be deleted.
         """
         review = self._reviews.get(review_id)
         if review is None:
             raise LookupError(f"no review {review_id}")
         if review.status in ("running", "sent"):
             raise ValueError("a print is reviewed once, after it has finished")
-        if review_id in self._submitting:
-            raise ValueError("that print is already being readied to send")
+        if not isinstance(labels, dict) or any(label not in LABELS for label in labels.values()) or not (labels or bed):
+            raise ValueError("Choose Good or Failure for each frame you want to send.")
+        editable = {frame["id"]: frame for frame in review.editable}
+        if not labels.keys() <= editable.keys():
+            raise ValueError("Check your selection again. This print has changed.")
         photo = review.bed
-        recording_ts = photo["ts"] if bed and photo and photo["capture_stage"] == "recording" else None
-        labels = {
-            frame["id"]: "failure" if frame["id"] in failures else "good"
-            for frame in review.frames
-            if frame["kind"] != "bed" and frame["id"] not in removed and frame["ts"] != recording_ts
-        }
+        chosen = dict(labels)
         if bed is not None:
-            if not photo or not isinstance(bed, dict) or bed.get("id") != photo["id"] or bed.get("state") not in BED_STATES or photo["id"] in removed:
+            if not photo or not isinstance(bed, dict) or bed.get("id") != photo["id"] or bed.get("state") not in BED_STATES:
                 raise ValueError("choose a label for the current bed photo")
-            labels[photo["id"]] = bed["state"]
-        if not labels:
-            raise ValueError("there are no frames left to send")
-        if len(labels) > FRAMES_PER_DAY:
+            if photo["capture_stage"] == "recording":
+                chosen = {frame_id: label for frame_id, label in chosen.items() if editable[frame_id]["ts"] != photo["ts"]}
+            chosen[photo["id"]] = bed["state"]
+        if len(chosen) > FRAMES_PER_DAY:
             raise ValueError(f"a print sends at most {FRAMES_PER_DAY} frames, as many as the inbox takes from a hub in a day")
-        prior, stops = review.submission, self._stops
-        removed_at = [frame["ts"] for frame in review.frames if frame["id"] in removed or frame["kind"] == "bed"]
-        before = (prior or {}).get("context", {})
-        context = {
-            frame["id"]: [pick for pick in self.context(review, frame) or before.get(frame["id"], []) if all(abs(pick["ts"] - ts) > CONTEXT_EXCLUSION_S for ts in removed_at)]
-            for frame in review.frames
-            if frame["kind"] != "bed" and frame["id"] in labels and frame["id"] not in (prior or {}).get("sent", [])
-        }
-        had = set(_context_keys(review))
-        written: list[str] = []
-        self._submitting.add(review_id)
-        try:
-            for index in {pick["index"] for picks in context.values() for pick in picks}:
-                if context_key(review_id, index) not in had and (jpeg := await self._context_jpeg(review_id, index)):
-                    await self._platform.files.store(context_key(review_id, index), as_chunks(jpeg))
-                    written.append(context_key(review_id, index))
-            if self._reviews.get(review_id) is not review or self._stops != stops or review.submission is not prior or review.status in ("running", "sent"):
-                raise ValueError("that print changed while it was being readied to send, so try again")
-        except BaseException:
-            await asyncio.gather(*(self._platform.files.remove(key) for key in written), return_exceptions=True)
-            raise
-        finally:
-            self._submitting.discard(review_id)
-        stored = had | set(written)
-        sent = [frame_id for frame_id in (prior or {}).get("sent", []) if frame_id in labels]
-        context = {frame_id: kept for frame_id, picks in context.items() if (kept := [pick for pick in picks if context_key(review_id, pick["index"]) in stored])}
-        review.submission = {"labels": labels, "printer": printer, "sent": sent, "code": None, "retry_at": None, "context": context}
+        previews = _context_keys(review)
+        accepted = {frame_id: label for frame_id, label in (review.submission or {}).get("labels", {}).items() if frame_id in review.accepted}
+        review.submission = {"labels": {**accepted, **chosen}, "printer": printer, "sent": list(review.accepted), "code": None, "retry_at": None, "explicit": True}
         review.status = "queued"
         if photo and bed is None:
             await self._drop(review, [photo])
-        await self.remove_files(had - set(_context_keys(review)))
+        await self.remove_files(previews)
         return review
 
-    async def _context_jpeg(self, review_id: str, index: int) -> bytes | None:
-        """Encodes a recorded frame at the size sent as context, or None if it is gone, cannot be decoded or would not fit the inbox."""
-        try:
-            _, _, jpeg = await self.recorded_frame(review_id, index)
-        except (LookupError, FileNotFoundError):
-            return None
-        rgb = await self._platform.decode_jpeg(jpeg)
-        small = await self._platform.encode_jpeg(await asyncio.to_thread(vision.shrink, rgb, CONTEXT_SHORTEST_PX)) if rgb is not None else None
-        return small if small and len(small) <= CONTEXT_BYTES_MAX else None
-
     async def finish_sending(self, review: Review) -> None:
-        """Ends a print's send once every chosen frame was tried, deleting its context frames, and its score trace if any frame went.
+        """Finish the upload and delete the trace if any frame was accepted.
 
-        A print the inbox took a frame of is sent, and one it took none of
-        goes back to waiting for a review.
+        If none got through, the print goes back to Review.
 
         Raises:
             OSError: If a file could not be deleted, once the rest were tried.
@@ -1085,9 +1091,10 @@ class ReviewLibrary:
         keys = _context_keys(review)
         if review.submission["sent"]:
             review.status = "sent"
-            if photo := review.bed:
+            photos = review.of_kind("bed")
+            for photo in photos:
                 review.submission["labels"].pop(photo["id"], None)
-                await self._drop(review, [photo])
+            await self._drop(review, photos)
             keys.append(trace_key(review.id))
             self._buckets.pop(review.id, None)
         else:
@@ -1103,7 +1110,7 @@ class ReviewLibrary:
         _raise_first(await asyncio.gather(*(self._platform.files.remove(key) for key in keys), return_exceptions=True))
 
     async def dismiss(self, review_id: str) -> None:
-        """Marks a finished print as one the reviewer chose not to send, keeping its frames and deleting any context frames snapshotted to send.
+        """Stop sending a print and keep its frames and any accepted IDs.
 
         Raises:
             LookupError: If there is no such review.
@@ -1116,7 +1123,8 @@ class ReviewLibrary:
         if review.status in ("running", "sent"):
             raise ValueError("only a finished, unsent print can be dismissed")
         keys = _context_keys(review)
-        review.submission, review.status = None, "skipped"
+        review.keep_accepted()
+        review.status = "skipped"
         await self.remove_files(keys)
 
     async def delete(self, review_id: str) -> None:
@@ -1130,12 +1138,12 @@ class ReviewLibrary:
         review = self._reviews.get(review_id)
         if review is None:
             raise LookupError(f"no review {review_id}")
-        if review.status in ("running", "queued"):
+        if review.status == "running" or (review.status == "queued" and review.submitted):
             raise ValueError("a print can only be ignored once it has finished and is not being sent")
         await self._discard(review)
 
     async def stop_asking(self) -> None:
-        """Dismisses every print waiting to be reviewed or sent, keeps only alert frames and deletes every recording, score trace and snapshot.
+        """End reviews, preserving alert frames and the IDs of pictures already sent.
 
         The alert frames stay because the risk history shows them. A print
         still running loses the frames kept so far and is dismissed when it
@@ -1153,8 +1161,10 @@ class ReviewLibrary:
         reviews = list(self._reviews.values())
         traces = [key for review in reviews for key in (trace_key(review.id), *_context_keys(review))]
         for review in reviews:
+            if review.status != "sent":
+                review.keep_accepted()
             if review.status in ("ready", "queued"):
-                review.submission, review.status = None, "dismissed"
+                review.status = "dismissed"
         recorded = list(self._recordings)
         self._recordings.clear()
         outcomes = await asyncio.gather(
@@ -1166,8 +1176,8 @@ class ReviewLibrary:
         _raise_first(outcomes)
 
     def due(self, now: float) -> list[Review]:
-        """The queued reviews whose retry time has passed, or whose send was cut short before it set one."""
-        return [review for review in self._reviews.values() if review.status == "queued" and (review.submission["retry_at"] or 0.0) <= now]
+        """Explicit selections ready to send, including interrupted uploads."""
+        return [review for review in self._reviews.values() if review.status == "queued" and not review.needs_review and (review.submission["retry_at"] or 0.0) <= now]
 
     async def forget(self, monitor_id: str) -> None:
         """Deletes every review of a monitor, with their frames and recordings.
@@ -1233,7 +1243,7 @@ class ReviewLibrary:
             return None
         frame_id = frame_id or uuid.uuid4().hex[:12]
         size = await self._platform.files.store(frame_key(review.id, frame_id), as_chunks(jpeg))
-        changed = record["kind"] == "bed" and (review.bed is not previous or review.status in ("queued", "sent") or review.id in self._submitting)
+        changed = record["kind"] == "bed" and (review.bed is not previous or review.submitted)
         if changed or self._reviews.get(review.id) is not review or (record["kind"] != "alert" and self._stops != stops):
             await self._platform.files.remove(frame_key(review.id, frame_id))
             return None
@@ -1248,7 +1258,7 @@ class ReviewLibrary:
             OSError: If a file could not be deleted, once the rest were tried.
         """
         review.frames = [kept for kept in review.frames if kept not in frames]
-        if review.status == "ready" and not review.frames:
+        if (review.status == "ready" or review.needs_review) and not review.frames:
             review.status = "dismissed"
         outcomes = await asyncio.gather(*(self._platform.files.remove(frame_key(review.id, frame["id"])) for frame in frames), return_exceptions=True)
         _raise_first(outcomes)

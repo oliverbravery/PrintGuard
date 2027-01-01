@@ -1,15 +1,15 @@
-import type { ContextFrame, ReviewFrame, ReviewSummary } from "./types";
+import { percent } from "./detection";
+import type { ReviewSummary } from "./types";
 
 export const LIMIT_REASON = "The training inbox runs on a small free-tier bucket I pay for out of pocket, so there's a daily limit.";
 export const FRAMES_PER_DAY = 60;
-export const CONTEXT_EXCLUSION_S = 15;
 
 export function recordedFrameKey(reviewId: string, index: number): string {
   return `${reviewId}:${index}`;
 }
 
-export function contextSent(frame: ReviewFrame, removedTimes: number[]): ContextFrame[] {
-  return (frame.context ?? []).filter((context) => removedTimes.every((ts) => Math.abs(context.ts - ts) > CONTEXT_EXCLUSION_S));
+export function risk(score: number): string {
+  return `${percent(score * 100)} risk`;
 }
 
 export function megabytes(bytes: number): string {
@@ -63,12 +63,13 @@ export function reviewable(review: ReviewSummary): boolean {
 }
 
 export function statusText(review: ReviewSummary): string {
-  if (review.status === "sent") return `sent ${framesLabel(review.sent)}`;
   if (sending(review)) return `sending ${review.sent} of ${review.chosen}`;
   if (review.status === "queued") return review.retry_at ? `queued, sends after ${clock(review.retry_at)}` : "queued";
   if (review.status === "running") return "printing";
+  if (review.status === "ready") return "waiting for review";
+  if (review.sent) return `sent ${framesLabel(review.sent)}`;
   if (review.status === "skipped") return "reviewed, not sent";
-  return review.status === "ready" ? "waiting for review" : "not reviewed";
+  return "not reviewed";
 }
 
 export function printsToReview(reviews: ReviewSummary[], monitorId: string): ReviewSummary[] {

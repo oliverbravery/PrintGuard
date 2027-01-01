@@ -139,9 +139,9 @@ PrintGuard keeps up to 40 alert snapshots per print with the other [saved frames
 
 ## Reviewing a print
 
-Open Review after a print to flag failures or [label a build plate photo](feedback.md#build-plate-photos). You can pick a photo from the recording or take one after removing the print. Click Send to share your selection with me for training. [Training frames](feedback.md) explains what goes with each picture and how to switch reviews off.
+Open [Review](feedback.md#reviewing-a-print) after a print to check which pictures PrintGuard got right. You can also [label a build plate photo](feedback.md#build-plate-photos). Click Send to share the pictures you labelled with me for training.
 
-![The review page with a failed print's frames labelled good, failure and real failure beside the recording](assets/review.png)
+![Review shows each picture's risk score and asks whether PrintGuard got it right](assets/review.png)
 
 ## Choosing values
 

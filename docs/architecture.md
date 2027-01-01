@@ -110,7 +110,7 @@ Four supporting protocols sit alongside `Platform`:
 | Protocol | Members | Hub implementation |
 |---|---|---|
 | `FrameSource` | `fps`, `online`, `standby`, `grab()`, `set_monitoring(active)`, `close()` | Per-camera PyAV reader thread |
-| `FileStore` | `store(key, chunks)`, `read(key)`, `append(key, data)`, `read_range(key, offset, size)`, `remove(key)` | Owner-only files under `data/prints/` (print library, previews, review frames, recordings, score traces and context snapshots) |
+| `FileStore` | `store(key, chunks)`, `read(key)`, `append(key, data)`, `read_range(key, offset, size)`, `remove(key)` | Owner-only files under `data/prints/` (print library, previews, review frames, recordings, score traces and any earlier pictures saved by older versions) |
 | `PluginRuntime` | `attach()`, `on_event()`, `reload()`, `serve()`, `authorise()`, `gate_paths()`, `close()` | QuickJS WASI inside wasmtime |
 | `Socket` ([`engine/sockets.py`](../printguard/engine/sockets.py)) | `send(text)`, `close()` | `websockets` connection + reader task |
 
@@ -147,7 +147,7 @@ Every command accepted by `Engine._handlers`:
 | Prints | `print.add`, `print.update`, `print.remove`, `print.start` |
 | Monitors | `monitor.add`, `monitor.update`, `monitor.verification`, `monitor.remove` |
 | Detection | `benchmark.start`, `benchmark.cancel`, `benchmark.apply`, `models.install`, `models.cancel`, `models.rescan` |
-| History | `history.get`, `snapshot.get`, `review.get`, `review.add`, `review.bed`, `review.send`, `review.retry`, `review.dismiss`, `review.delete`, `recording.frame`, `recording.delete` |
+| History | `history.get`, `snapshot.get`, `review.get`, `review.add`, `review.bed`, `review.submit`, `review.retry`, `review.dismiss`, `review.delete`, `recording.frame`, `recording.delete` |
 | Plugins | `plugin.install`, `plugin.remove`, `plugin.update`, `plugin.code`, `plugin.catalogue`, `plugin.page`, `plugin.http`, `plugin.socket`, `plugin.call`, `plugin.answer`, `plugin.publish`, `plugin.secrets`, `plugin.oauth`, `plugin.effect` |
 | System | `settings.update`, `notify.test`, `notify.send`, `token.create`, `token.remove`, `update.check`, `update.releases`, `update.install`, `report.send`, `report.bundle` |
 
@@ -155,7 +155,7 @@ Commands may pass a `req_id` echoed on the reply. Successful commands broadcast 
 
 Unknown IDs fail on both update and remove, unknown keys/bad values fail (with numeric monitor/camera bounds clamped, except `printer.heat` which rejects out-of-range targets), `camera.add` requires string device/path/url values, and `settings.update` accepts only `notifiers`, `update_check`, `auto_update`, `skipped_version`, `whats_new_seen`, `mqtt`, `theme`, `themes`, `glass`, `layout`, `model`, `inference_runtime`, `catalogue_url`, `fault_grace_s`, `preheat`, `feedback`, `bed_photos` and `recording_days` (`0`, `3`, `7` or `14`). Adapter configs and `mqtt` validate declared field types (and `mqtt` rejects unknown fields). Empty-message exceptions report their class name.
 
-`printer.test`, `notify.test` and `report.send` succeed as commands and carry `ok` inside their own events. `review.send` and `review.retry` kick off background uploads (refused when `settings.feedback == "off"`), emitting `review_sent` after the closing `state` under the same `req_id`. Re-submitting an uploading print updates its selections without re-sending already-uploaded frames.
+`printer.test`, `notify.test` and `report.send` succeed as commands and carry `ok` inside their own events. `review.submit` and `review.retry` start background uploads when reviews are on. The `review_sent` event follows the closing `state` with the same `req_id`.
 
 Events sent from the engine:
 
@@ -460,7 +460,7 @@ With reviews and `bed_photos` on, a JPEG taken before printing stays in memory f
 
 `review.bed` takes a finished review ID. It captures a fresh photo, uses a recording `index` or discards the photo with `remove: true`. The `review` reply includes it under `bed`, outside the normal frame list. If removing the photo or letting it expire leaves no frames, the review changes from `ready` to `dismissed`.
 
-To queue the photo, `review.send` needs a `bed` object with the current photo's `id` and `state`. The usual upload limits and retries apply. The Worker accepts a single JPEG with `kind: bed`, `capture_stage` and `bed_state`. The pull script writes these rows to `bed.jsonl` separately from the defect dataset.
+To queue the photo, `review.submit` needs a `bed` object with the current photo's `id` and `state`. The usual upload limits and retries apply. The Worker accepts a single JPEG with `kind: bed`, `capture_stage` and `bed_state`. The pull script writes these rows to `bed.jsonl` separately from the defect dataset.
 
 `sample` holds JPEGs that reached the threshold in memory. It keeps up to two for Standard's vote or `consecutive - 1` for a streak.
 
@@ -479,7 +479,7 @@ Frames kept by `sample` or `keep_alert` include the `Scoring` values from the ti
 | Printer | `status`, `progress` |
 | Monitor | `threshold`, `consecutive`, `cooldown_s`, `on_defect` |
 
-The recording index only holds the time and score for frames added by hand.
+Each frame in `review.get` has a `detected` value. An alert, streak or spike reached the threshold. A near miss didn't. On regularly spaced frames, the saved streak records the decision before the score was rounded. A missing verdict is `null`, including on pictures added from the recording.
 
 After a pause command, `settle` waits until the printer reports a pause before changing `pause` from `sent` to `held`. Only then can a printing or preparing status mark it `resumed`. This prevents a poll just before the printer pauses from counting as a resume. The final read supplies `device_state.outcome` for `Review.outcome`.
 
@@ -491,16 +491,18 @@ When `settings.recording_days > 0`, prints also record one frame every 5 seconds
 
 Even with recording off, `sample` collects five seconds of scores at a time. It keeps the highest score, the number of frames scored and over threshold, and the latest printer status and progress. When the next interval starts it appends the previous one to `review-<id>.trace` as a line of JSON.
 
-`settle` records the start of each pause in `Review.pauses`. For each saved frame except `streak`, `ReviewLibrary.context` looks for the nearest recording frame 15 seconds earlier (±7.5 seconds) and 60 seconds earlier (±15 seconds). It never crosses a pause. `review.get` includes the earlier pictures for each frame.
-
-Before deleting the recording, `submit` saves these pictures at 320 pixels as `review-<id>-ctx<index>.jpg`. It skips pictures within 15 seconds of a removed frame. If you submit again after the recording has gone, it keeps the earlier snapshots.
+`settle` records the start of each pause in `Review.pauses`. For each saved frame except `streak`, `ReviewLibrary.context` looks for the nearest recording frame 15 seconds earlier (±7.5 seconds) and 60 seconds earlier (±15 seconds). It never crosses a pause. `review.get` includes their times and indices so the dashboard can show them alongside the saved frame. They stay on the hub.
 
 ### Training uploads
 
-Clicking Send in the dashboard starts the upload. REST, MCP and plugins can't submit reviews. [`engine/feedback.py`](../printguard/engine/feedback.py) sends one frame per HTTP request to the [Worker](../feedback-worker) in the background.
+`review.submit` takes a review `id`, a `labels` map from frame ID to `good` or `failure`, and an optional `bed` choice. The hub sends only the selected pictures. Older dashboards used `review.send` and treated every unflagged frame as good. Changing the command prevents a mismatched dashboard and hub from silently sending the wrong labels.
 
-- If a frame has earlier pictures or a score trace, the request uses `multipart/form-data` with `frame`, up to two `context` parts and an optional `trace`. The `X-Frame` header includes `context_offsets`. The Worker checks each part without decompressing it and stores the whole request body as one object. It counts as one upload at its full size.
-- The first regular print frame the inbox accepts carries the gzipped trace. The hub doubles the interval until it fits in 32 KB. It deletes the trace and earlier pictures once the print has been sent.
+The hub marks new submissions with `explicit: true`. On upgrade it holds older queued reviews for a fresh selection. It keeps the IDs of pictures the inbox has already accepted.
+
+REST, MCP and plugins can't submit reviews. [`engine/feedback.py`](../printguard/engine/feedback.py) sends one picture per HTTP request to the [Worker](../feedback-worker).
+
+- The first regular print frame the inbox accepts carries the gzipped score trace in a multipart request. The hub doubles the interval until the trace fits in 32 KB. It deletes the trace once the print has been sent.
+- The Worker still accepts up to two `context` parts from older hubs.
 - `X-Frame` uses the saved `Scoring` values or the current monitor rule when those values are missing. It includes `outcome`, `alert`, `action` and `resumed` when known. Fields after the original ten are optional so older hubs can still upload. The Worker saves them as R2 custom metadata and `pull.py` copies them into `frames.jsonl`.
 
 | `status` | Meaning |

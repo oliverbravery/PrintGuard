@@ -1,9 +1,10 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { percent } from "../detection";
 import { elapsed, recordedFrameKey } from "../review";
 import { useStore } from "../store";
-import type { Review, ReviewFrame } from "../types";
+import type { FrameLabel, Review, ReviewFrame } from "../types";
 import { Slider } from "./Slider";
 
 const SETTLE_MS = 80;
@@ -14,7 +15,7 @@ function markStyle(frame: ReviewFrame): string {
   return frame.kind === "added" ? "top-0.5 size-1.5 bg-accent" : "h-2 w-px bg-text-2";
 }
 
-export function RecordingScrubber({ review, full, onAdd, onBed }: { review: Review; full: boolean; onBed: (index: number) => void; onAdd: (index: number, label: "good" | "failure") => void }) {
+export function RecordingScrubber({ review, full, usedTimes, onAdd, onBed }: { review: Review; full: boolean; usedTimes: Set<number>; onBed: (index: number) => void; onAdd: (index: number, label: FrameLabel) => void }) {
   const timeline = review.timeline;
   const last = timeline.length - 1;
   const [index, setIndex] = useState(last);
@@ -30,8 +31,8 @@ export function RecordingScrubber({ review, full, onAdd, onBed }: { review: Revi
   const start = timeline[0][0];
   const span = Math.max(1, timeline[last][0] - start);
   const [ts, score] = timeline[index];
-  const added = review.frames.some((frame) => frame.kind === "added" && frame.ts === ts);
-  const describe = (at: number) => `${elapsed(timeline[at][0] - start)} in · ${(timeline[at][1] * 100).toFixed(0)}%`;
+  const cannotAdd = full || !url || adding || usedTimes.has(ts);
+  const describe = (at: number) => `${elapsed(timeline[at][0] - start)} in · ${percent(timeline[at][1] * 100)}`;
 
   useEffect(() => {
     if (reconnecting) return;
@@ -48,7 +49,7 @@ export function RecordingScrubber({ review, full, onAdd, onBed }: { review: Revi
   return (
     <div className="space-y-3 px-4 py-4">
       <div className="relative aspect-video overflow-hidden border border-line-0 bg-ink-1">
-        {shown && <img src={shown} alt={`The print ${elapsed(ts - start)} in, scored ${(score * 100).toFixed(0)}%`} className="h-full w-full object-contain" />}
+        {shown && <img src={shown} alt={`The print ${elapsed(ts - start)} in, scored ${percent(score * 100)}`} className="h-full w-full object-contain" />}
         {!url && (
           <span role="status" className="label absolute right-2 bottom-2">
             loading
@@ -80,10 +81,10 @@ export function RecordingScrubber({ review, full, onAdd, onBed }: { review: Revi
         </button>
         <button type="button" className="btn" disabled={!url || adding} onClick={() => onBed(index)}>Use as bed photo</button>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn flex-1" disabled={full || added || adding} onClick={() => onAdd(index, "good")}>
+          <button type="button" className="btn flex-1" disabled={cannotAdd} onClick={() => onAdd(index, "good")}>
             Add as good
           </button>
-          <button type="button" className="btn flex-1" disabled={full || added || adding} onClick={() => onAdd(index, "failure")}>
+          <button type="button" className="btn flex-1" disabled={cannotAdd} onClick={() => onAdd(index, "failure")}>
             Add as failure
           </button>
         </div>

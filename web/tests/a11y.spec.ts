@@ -76,6 +76,22 @@ for (const theme of ["dark", "light"] as const) {
         });
       }
 
+      test("a review with answers and earlier pictures meets WCAG 2.2 AA", async ({ page }) => {
+        const answered = review({ needs_review: true, recording: { frames: 40, bytes: 1, expires: 86_400 } });
+        await dashboard(page, { engine: { ...state, reviews: [answered] } }, "/monitors/m1/review/r1");
+        await emit(page, {
+          event: "review", ...answered, timeline: Array.from({ length: 40 }, (_, index) => [index * 5, 0.1]),
+          frames: [
+            { id: "a1", ts: 90, score: 0.9989, kind: "alert", detected: true, size: 1, context: [{ index: 15, ts: 75 }] },
+            { id: "s1", ts: 120, score: 0.1, kind: "spaced", detected: false, size: 1 },
+            { id: "d1", ts: 150, score: 0.4, kind: "added", label: "failure", size: 1 },
+          ],
+        });
+        await page.getByRole("button", { name: "Yes", exact: true }).first().click();
+        const { violations } = await new AxeBuilder({ page }).withTags(WCAG_22_AA).analyze();
+        expect(violations.map(({ id, nodes }) => `${id}: ${nodes.map((node) => node.target.join(" ")).join(", ")}`)).toEqual([]);
+      });
+
       for (const [name, over] of Object.entries(DETECTION)) {
         test(`the detection page meets WCAG 2.2 AA with ${name}`, async ({ page }) => {
           await dashboard(page, { engine: { ...state, settings: { ...state.settings, model: "standard-3.3" }, detection: over } }, "/settings/detection");

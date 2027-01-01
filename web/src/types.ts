@@ -164,11 +164,14 @@ export interface ContextFrame {
   ts: number;
 }
 
+export type FrameLabel = "good" | "failure";
+
 export interface ReviewFrame extends Omit<Snapshot, "action"> {
   action?: string;
   context?: ContextFrame[];
   kind: "alert" | "streak" | "spike" | "near" | "spaced" | "added";
-  label?: "good" | "failure";
+  label?: FrameLabel;
+  detected?: boolean | null;
   alert?: string;
   standard_vote?: boolean;
   streak?: number;
@@ -196,6 +199,7 @@ export interface ReviewSummary {
   sent: number;
   code: string | null;
   retry_at: number | null;
+  needs_review?: boolean;
 }
 
 export interface Review extends Omit<ReviewSummary, "frames"> {

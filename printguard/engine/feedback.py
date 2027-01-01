@@ -2,9 +2,8 @@
 
 The Worker issues each hub a token on first use and holds every limit, so this
 module only registers, uploads and reports what the Worker said. Frames leave
-the hub only when a person has reviewed a print and pressed Send. A frame sent
-with context frames or its print's score trace goes as one multipart body,
-which the Worker stores as one object.
+the hub only when a person has reviewed a print and pressed Send. The first print
+frame and its score trace go in one multipart request.
 """
 
 from __future__ import annotations
@@ -19,7 +18,6 @@ from .adapters import HttpFn
 
 ENDPOINT = "https://printguard-feedback.oliverbravery.uk"
 FRAME_BYTES_MAX = 150 * 1024
-CONTEXT_BYTES_MAX = 60 * 1024
 TRACE_BYTES_MAX = 32 * 1024
 FRAMES_PER_DAY = 60
 PRINTER_MODEL_MAX = 80
@@ -96,22 +94,20 @@ def bundle(jpeg: bytes, context: Sequence[bytes], trace: bytes | None) -> tuple[
     return f"multipart/form-data; boundary={boundary}", body + f"--{boundary}--\r\n".encode()
 
 
-async def put_frame(http: HttpFn, token: str, jpeg: bytes, details: dict[str, Any], context: Sequence[bytes] = (), trace: bytes | None = None) -> None:
-    """Uploads one labelled frame, bundled with its context frames and the print's trace when it has either.
+async def put_frame(http: HttpFn, token: str, jpeg: bytes, details: dict[str, Any], trace: bytes | None = None) -> None:
+    """Uploads one labelled frame with an optional score trace.
 
     Args:
         http: Platform HTTP function.
         token: The hub's token from ``register``.
         jpeg: The frame, no larger than ``FRAME_BYTES_MAX``.
-        details: The frame's print and frame ids, label, kind, score and
-            context, with ``context_offsets`` when ``context`` is sent.
-        context: Recorded frames from before it, each no larger than ``CONTEXT_BYTES_MAX``.
+        details: The print and frame IDs, label and capture details.
         trace: The print's gzipped score trace, no larger than ``TRACE_BYTES_MAX``, or None.
 
     Raises:
         Refused: If a limit was hit, the token was not recognised or the inbox is unreachable.
     """
-    content_type, body = bundle(jpeg, context, trace) if context or trace is not None else ("image/jpeg", jpeg)
+    content_type, body = bundle(jpeg, (), trace) if trace is not None else ("image/jpeg", jpeg)
     await _call(
         http,
         "PUT",

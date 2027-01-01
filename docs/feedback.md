@@ -6,7 +6,7 @@
 
 </div>
 
-After a print you can flag failures, correct false alarms and send me examples to train the next model. I used community frames to [train the 3.0 models](https://oliverbravery.uk/blog/rebuilding-printguards-brain). Sharing is optional. PrintGuard only uploads a review when you click Send.
+I use pictures you share to train PrintGuard. You can [see how I trained the 3.0 models](https://oliverbravery.uk/blog/rebuilding-printguards-brain) with them. Sharing is optional. I only get the pictures you label and send.
 
 - [What's kept on your hub](#whats-kept-on-your-hub)
 - [Reviewing a print](#reviewing-a-print)
@@ -39,7 +39,7 @@ You see the same crop, rotation and colour adjustments as the detector. PrintGua
 
 Every 5 seconds the score history records the highest score, how many frames PrintGuard checked and how many reached the threshold. It also records the printer's status and progress.
 
-Sending or ignoring a review deletes its recording. Before sending, PrintGuard copies the [earlier frames](#whats-sent) that go with your selection. Deleting a monitor removes all its saved prints, including queued reviews.
+Sending or ignoring a review deletes its recording. Deleting a monitor removes all its saved prints, including queued reviews.
 
 ### When a review starts and ends
 
@@ -47,21 +47,18 @@ A review starts when detection starts, even if you start it by hand before the p
 
 ## Reviewing a print
 
-Open Review on your monitor and select a finished print. The newest print with saved frames appears first.
+Open Review on your monitor and pick a finished print. Each picture shows what PrintGuard saw at the time. Changing the sensitivity afterwards won't change it.
 
-![The review page with a failed print's frames labelled good, failure and real failure beside the recording](assets/review.png)
+![Review shows each picture's risk score and asks whether PrintGuard got it right](assets/review.png)
 
-1. Flag the pictures that show a failure. Flagging an alert also flags the frames that led up to it. You can change each one separately.
-2. Click × to leave a picture out. Clear all lets you start again with just the frames you pick from the recording.
-3. Move through the recording and click Add as good or Add as failure. The marks on the slider show alerts and frames you've already picked.
-4. Check your selection and click Send. You can share up to 60 frames a day.
+1. Choose Yes if PrintGuard got it right or No to correct it. For example, if it says Failure detected on a good print, choose No. That labels the picture as good.
+2. Skip any pictures you're unsure about. Tap the same answer again to clear it. Each answer applies to one picture.
+3. If PrintGuard missed something, find it in the recording and click Add as good or Add as failure.
+4. Check the count on Send. You can share up to 60 pictures a day, including a build plate photo.
 
-| Picture | Flagged | Unflagged |
-|---|---|---|
-| Alert or a frame leading up to it | Real failure | False alarm |
-| Other frame | Failure | Good |
+For older pictures without a saved result, choose Good or Failure yourself. The smaller pictures show the print about 15 and 60 seconds earlier. They stay on your hub.
 
-Check the smaller pictures under each frame too. They show what happened about 15 and 60 seconds earlier and go with your selection. Removing a frame also excludes earlier pictures within 15 seconds of it.
+If an update brings a queued print back to Review, check the remaining pictures again. PrintGuard keeps them until you send or ignore the review. Anything you already sent stays out. If you're going back to an older version, deal with these reviews first. Older versions retry the original selection automatically.
 
 Ignore shows how much space you'll free, then deletes the saved frames and recording. This also removes the alert pictures from History.
 
@@ -109,8 +106,7 @@ For a regular review, you can check what's included before you click Send.
 
 | Item | What's included |
 |---|---|
-| Your selection | Pictures and labels, including any frames you add from the recording |
-| Earlier pictures | Up to two unlabelled pictures per frame, about 15 and 60 seconds earlier, with their time offsets. They're 320 pixels on the shorter side. Frames leading up to an alert don't get extra pictures |
+| Your selection | Pictures you labelled, including any you added from the recording |
 | Score history | Sent once with the first frame, together with the model, alert settings and IDs of the alerts you share. Longer prints use wider intervals to fit 32 KB |
 | Each frame | Time, score, frame type, model (including Heavy's Fewer checks setting), runtime, consecutive count, whether the picture was split into squares, printer status and progress |
 | Monitor settings | Threshold when scored, consecutive count, cooldown, printer action and whether Standard 3.2 used Two out of three |
@@ -118,7 +114,7 @@ For a regular review, you can check what's included before you click Send.
 | Print details | [How the print ended](printers.md#how-a-print-ended) if known, printer integration, optional printer model and PrintGuard version |
 | Identifiers | A random ID for each print and frame, plus a random hub ID created the first time you send |
 
-Earlier pictures never come from before a pause or within 15 seconds of a frame you removed. A frame you add from the recording only has its time and score, so PrintGuard uses the monitor settings from when you send it.
+A frame you add from the recording only has its time and score, so PrintGuard uses the monitor settings from when you send it.
 
 PrintGuard leaves out unknown values, monitor names, camera URLs and credentials. Check the pictures themselves for anything private.
 
@@ -157,13 +153,12 @@ If the inbox is full, closed or unreachable, PrintGuard tries again in six hours
 | Inbox operations over 32 UTC days | 800,000 writes and listing pages combined, 8 million duplicate checks | Same global message. The hub tries again after midnight UTC |
 | Total bucket size | 5 GB | "The inbox for training frames is full." The Worker re-measures the bucket at most once an hour, so it reopens within an hour after I pull frames down |
 | Single frame size | 150 KB | Silent. The hub shrinks the frame once and skips it if it's still over the cap |
-| Context frames | 2 per frame, 60 KB each | Silent. One over the cap is left out |
 | Score trace | 32 KB compressed | Silent. The hub widens its buckets until it fits |
 | Request rate | 100 frames/min per hub, 10 new hubs/min per network | Silent. The hub retries a minute later |
 
 The daily limit resets at midnight UTC. Review shows the time in your time zone. Click Try now to retry an upload or Cancel sending to stop it. If no frames get through, the print goes back to waiting for review.
 
-A selected frame counts once towards the daily limit. The 5 GB limit includes the earlier pictures and score history too. Skipped frames don't count. If the hub retries a frame, the Worker keeps the original labels and stores one copy. A retry on a later day counts towards that day's limit.
+A selected frame counts once towards the daily limit. The 5 GB limit includes the score history too. Skipped frames don't count. If the hub retries a frame, the Worker keeps the original labels and stores one copy. A retry on a later day counts towards that day's limit.
 
 The hub removes control characters from printer model names. The Worker rejects control characters and RFC 2047 encoded words in labels, incomplete JPEGs and pictures larger than 4096 × 4096 pixels.
 
