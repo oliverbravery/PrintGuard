@@ -54,7 +54,8 @@ class Release:
         self.cut_after: int | None = None
         self.stall = False
         self.status = 200
-        self.headers: dict[str, str] = {}
+        self.headers: dict[str, str | None] = {}
+        """Replaces the headers a reply would have, leaving out any set to None."""
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -64,7 +65,10 @@ class Release:
         if self.status != 200:
             return httpx.Response(self.status, headers=self.headers, content=b"<html>Sign in</html>")
         start = int(request.headers["Range"].removeprefix("bytes=").removesuffix("-")) if self.ranges and "Range" in request.headers else 0
-        return httpx.Response(206 if start else 200, headers=self.headers, stream=Body(self, self.assets[asset][start:]))
+        data = self.assets[asset]
+        headers = ({"Content-Range": f"bytes {start}-{len(data) - 1}/{len(data)}"} if start else {}) | self.headers
+        sent = {name: value for name, value in headers.items() if value is not None}
+        return httpx.Response(206 if start else 200, headers=sent, stream=Body(self, data[start:]))
 
     def asked_for(self) -> list[str]:
         """Lists the pinned URLs requested, in order."""
@@ -292,6 +296,7 @@ async def test_download_that_ends_early_without_an_error_is_kept(hub: Hub, relea
         (False, {"Content-Length": "21"}),
         (True, {"Content-Type": "text/html"}),
         (True, {"Content-Length": "299999"}),
+        (True, {"Content-Range": None}),
         (True, {"Content-Range": "bytes 0-299998/299999"}),
         (True, {"Content-Range": "bytes 100000-299998/300000"}),
         (True, {"Content-Range": "bytes 100000-299999/*"}),
@@ -300,7 +305,7 @@ async def test_download_that_ends_early_without_an_error_is_kept(hub: Hub, relea
         (True, {"Content-Range": "bytes 100000-199999/299999", "Content-Length": "199999"}),
     ],
 )
-async def test_a_reply_that_is_not_the_file_never_touches_a_partial_download(hub: Hub, release: Release, ranges: bool, headers: dict[str, str]) -> None:
+async def test_a_reply_that_is_not_the_file_never_touches_a_partial_download(hub: Hub, release: Release, ranges: bool, headers: dict[str, str | None]) -> None:
     hub.partial.write_bytes(CONTENTS[WEIGHTS][:100_000])
     release.ranges, release.headers = ranges, headers
     store = hub.store()

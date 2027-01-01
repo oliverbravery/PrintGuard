@@ -131,7 +131,7 @@ def _response_start(response: httpx.Response, offset: int, total: int) -> int:
     if response.status_code == httpx.codes.OK:
         end = total
     elif response.status_code == httpx.codes.PARTIAL_CONTENT:
-        part = CONTENT_RANGE.fullmatch(response.headers.get("Content-Range", f"bytes {offset}-{total - 1}/{total}"))
+        part = CONTENT_RANGE.fullmatch(response.headers.get("Content-Range", ""))
         if part and int(part[1]) == offset and part[3] in ("*", str(total)):
             start, end = offset, int(part[2]) + 1
     length = str(end - start)
