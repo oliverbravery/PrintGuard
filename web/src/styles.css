@@ -507,8 +507,14 @@ a.topbar-readout:hover {
   }
 }
 
-@media (width < 100rem) {
+@media (width < 108rem) {
   .topbar-compute {
+    display: none;
+  }
+}
+
+@media (width < 100rem) {
+  .topbar-latency {
     display: none;
   }
 }

@@ -10,6 +10,7 @@ Start with the desktop app or the default Docker image. Try a different model or
 
 - [How much hardware you need](#how-much-hardware-you-need)
 - [Benchmarking your hub](#benchmarking-your-hub)
+- [Live speed](#live-speed)
 - [Image variants](#image-variants)
 - [Choosing a variant](#choosing-a-variant)
 - [Detection models](#detection-models)
@@ -45,7 +46,13 @@ Under Compare results you can see how the hub did with different settings. Runni
 
 Balanced and Catch more failures leave 20% spare and pick the model that caught the most failures within those limits. I use each model's default sensitivity and leave out any that flagged 5% or more of good prints.
 
-Live detection shares that capacity across your cameras. Each camera has one check in progress at a time. Its frame rate and [detection limit](monitoring.md#tuning-the-camera) still apply.
+### Live speed
+
+Under Detection in Settings, Live shows how many frames a second your hub checked over the last three seconds. Last minute averages the last 60 seconds, including time spent idle. If the hub just started, both use the time it's been running.
+
+A frame counts once, even if two monitors share the camera or the model checks it twice. You'll see Live drop when more frames need that second check. It can drop even on a good print.
+
+The benchmark measures how much work the hub can handle. Live speed also depends on each camera's frame rate and [detection limit](monitoring.md#tuning-the-camera).
 
 If only one frame needs checking, PrintGuard can use spare CPU cores to finish it sooner. This takes extra memory. The hub checks that both setups give the same results on test images first.
 
@@ -148,8 +155,6 @@ If your saved settings fail at startup, PrintGuard tries the CPU. If that works,
 If your model won't load at startup, detection stays off until you [fix it or choose another model](troubleshooting.md#detection-and-alerts).
 
 On the 3.2 models, Automatic tests both runtimes when the model loads and keeps the faster one.
-
-The scheduler divides the measured worker count by latency to estimate [capacity](architecture.md#scheduling-inference).
 
 ## Execution providers by platform
 

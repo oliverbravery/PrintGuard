@@ -1,5 +1,6 @@
 import { useNavigate, useParams } from "react-router";
 import { useShallow } from "zustand/react/shallow";
+import { speedReadouts } from "../detection";
 import { isDetector } from "../models";
 import { useStore } from "../store";
 import { DetectionModel } from "./DetectionModel";
@@ -45,13 +46,9 @@ export function DetectionTab() {
               </span>
             </>
           )}
-          <dl className="grid grid-cols-3 border border-line-0">
-            {[
-              ["Active compute", stats?.inference_device || "-"],
-              ["Capacity", stats ? `${stats.capacity_fps.toFixed(1)} fps` : "-"],
-              ["Latency", stats ? `${stats.infer_ms.toFixed(0)} ms` : "-"],
-            ].map(([label, value], index) => (
-              <div key={label} className={`min-w-0 px-3 py-2 ${index ? "border-l border-line-0" : ""}`}>
+          <dl className="grid grid-cols-2 border-l border-t border-line-0 sm:grid-cols-4">
+            {[{ label: "Active compute", value: stats?.inference_device || "-" }, ...speedReadouts(stats)].map(({ label, value }) => (
+              <div key={label} className="min-w-0 border-b border-r border-line-0 px-3 py-2">
                 <dt className="label">{label}</dt>
                 <dd className="mono truncate text-sm">{value}</dd>
               </div>

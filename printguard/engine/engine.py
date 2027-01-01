@@ -1283,7 +1283,7 @@ class Engine:
                         "camera_id": camera.id,
                         **point,
                         "prediction": "failure" if score >= threshold else "success",
-                        "ms": self.scheduler.stats()["infer_ms"],
+                        "ms": round(self.scheduler.infer_ms, 1),
                     }
                 )
             streak, fired = await self.watchdog.on_score(monitor, frame, score, ts, supported >= threshold)

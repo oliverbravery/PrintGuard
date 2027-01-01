@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { ModelId } from "../src/models";
 import type { Benchmark, Detection, ModelInstall } from "../src/types";
-import { ALL_MODELS, benchmark, camera, candidate, dashboard, detection, downloads, emit, engine, hub, monitor, printer, sent, untested, WITHOUT_HEAVY } from "./fixtures";
+import { ALL_MODELS, benchmark, camera, candidate, dashboard, detection, downloads, emit, engine, hub, monitor, printer, sent, stats, untested, WITHOUT_HEAVY } from "./fixtures";
 
 const inference = { provider: "cpu", threads: 4, workers: 1, profile: "normal" };
 const withModel = (model: ModelId, { detection: described = detection(), ...over }: { detection?: Detection; [key: string]: unknown } = {}, settings = {}) =>
@@ -11,7 +11,7 @@ const heavyCandidate = candidate("hf", "heavy-3.3", 2, 2320, 2300, 11.2, { profi
 const everyModel = downloads(ALL_MODELS);
 const install = (over: Partial<ModelInstall> = {}): ModelInstall => ({ model: "light-3.3", run_id: "get1", status: "downloading", progress: 0.4, error: null, ...over });
 const empty = (over: Partial<Detection> = {}, model: ModelId = "standard-3.3") =>
-  withModel(model, { detection: detection({ downloads: downloads([]), loaded: null, ...over }), stats: { inference_device: "", infer_ms: 0, capacity_fps: 0 } });
+  withModel(model, { detection: detection({ downloads: downloads([]), loaded: null, ...over }), stats: stats({ inference_device: "", infer_ms: 0, checks_per_second: 0, checks_per_second_minute: 0 }) });
 const missingBanner = (page: Page) => page.getByRole("status").filter({ hasText: "No detection model is running" });
 
 const card = (page: Page, name: string) => page.getByRole("group", { name: "Detection model" }).getByRole("button", { name: new RegExp(`^${name}`) });
@@ -366,7 +366,7 @@ for (const target of ["Light", "Standard"]) {
 }
 
 test("the model in use is shown with the hardware it's running on, not the one that was saved", async ({ page }) => {
-  await dashboard(page, { engine: withModel("standard-3.3", { stats: { inference_device: "ONNX CPU", infer_ms: 1, capacity_fps: 1 } }, { inference: { ...inference, provider: "coreml" } }) }, "/settings/detection");
+  await dashboard(page, { engine: withModel("standard-3.3", { stats: stats({ inference_device: "ONNX CPU" }) }, { inference: { ...inference, provider: "coreml" } }) }, "/settings/detection");
   await expect(page.getByText("Standard · ONNX CPU", { exact: true })).toBeVisible();
 });
 

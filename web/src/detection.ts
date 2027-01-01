@@ -1,7 +1,7 @@
 import { Gauge, SlidersHorizontal, Target } from "lucide-react";
 import { COPY } from "./detectionCopy";
 import type { DetectorId } from "./models";
-import type { Benchmark, BenchmarkCandidate, DetectorInfo, DetectionProfile, EngineState, InferenceConfig, Monitor, Priority, SavedPrintRates } from "./types";
+import type { Benchmark, BenchmarkCandidate, DetectorInfo, DetectionProfile, EngineState, EngineStats, InferenceConfig, Monitor, Priority, SavedPrintRates } from "./types";
 
 export const PRIORITIES: { value: Priority; label: string; icon: typeof Gauge }[] = [
   { value: "speed", label: COPY.priorities.speed, icon: Gauge },
@@ -12,7 +12,14 @@ export const PRIORITIES: { value: Priority; label: string; icon: typeof Gauge }[
 export const percent = (value: number) => `${value.toFixed(1)}%`;
 export const fileSize = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`);
 export const duration = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${Math.round(ms)} ms`);
+export const checksPerSecond = (rate: number) => `${rate.toFixed(1)} ${COPY.checks}`;
 export const relativeChange = (value: number, base: number) => percent((Math.abs(value - base) / base) * 100);
+
+export const speedReadouts = (stats?: EngineStats) => [
+  { label: "Live", value: stats ? checksPerSecond(stats.checks_per_second) : "-" },
+  { label: "Last minute", value: stats ? checksPerSecond(stats.checks_per_second_minute) : "-" },
+  { label: "Latency", value: stats ? `${stats.infer_ms.toFixed(0)} ms` : "-" },
+];
 
 export const isBenchmarking = ({ status }: Benchmark) => status === "running" || status === "downloading";
 

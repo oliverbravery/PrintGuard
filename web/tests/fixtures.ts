@@ -93,6 +93,8 @@ export const printer = (over = {}) => ({
   ...over,
 });
 
+export const stats = (over = {}) => ({ inference_device: "CPU", infer_ms: 1, capacity_fps: 1, checks_per_second: 1, checks_per_second_minute: 1, ...over });
+
 export const review = (over = {}) => ({
   id: "r1", monitor_id: "m1", status: "ready", started: 1, ended: 2, frames: 3, bytes: 0, alerts: 1, recording: null, timeline: [], chosen: 0, sent: 0, code: null, retry_at: null, ...over,
 });
@@ -102,7 +104,7 @@ export const engine = (over = {}) => ({
   tokens: [], notifiers: [],
   integrations: [{ id: "octoprint", label: "OctoPrint", docs_url: "", formats: [], heater_control: true, schema: { properties: {} } }],
   settings: { notifiers: {}, update_check: true, auto_update: false, skipped_version: "", whats_new_seen: "test", theme: "dark", themes: [], layout: {}, preheat: [], model: "standard" },
-  stats: { inference_device: "CPU", infer_ms: 1, capacity_fps: 1 },
+  stats: stats(),
   detection: detection(),
   plugins: [], plugin_permissions: [], plugin_events: {}, plugin_assets: {}, ...over,
 });

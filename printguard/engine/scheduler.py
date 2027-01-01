@@ -21,6 +21,7 @@ import functools
 import logging
 import math
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import Any, AsyncIterator, Awaitable, Callable
@@ -39,6 +40,8 @@ IDLE_POLL_S = 0.25
 STALE_RETRY_S = 0.1
 CATCH_UP_INTERVALS = 4
 ERROR_THROTTLE_S = 30.0
+RECENT_CHECKS_S = 3
+MINUTE_CHECKS_S = 60
 
 Watching = Callable[[Camera], dict[str, Capture]]
 Evaluate = Callable[[Camera, np.ndarray, dict[str, Capture]], Awaitable[tuple[dict[str, Any], Supports]]]
@@ -95,6 +98,8 @@ class Scheduler:
         self._camera_jobs: dict[str, asyncio.Task[None]] = {}
         self._slots = asyncio.Semaphore(platform.workers)
         self._job_finished = asyncio.Event()
+        self._started_at = time.monotonic()
+        self._checks_by_second: deque[tuple[int, int]] = deque(maxlen=MINUTE_CHECKS_S + 1)
         self.infer_ms = 0.0
         self.capacity_share = 1.0
         self.model: str | None = None
@@ -133,12 +138,29 @@ class Scheduler:
             return 0.0
         return self.capacity_share * self._platform.workers * 1000.0 / self.infer_ms
 
+    def _count_check(self, completed_at: float) -> None:
+        second = int(completed_at - self._started_at)
+        count = 1
+        if self._checks_by_second and self._checks_by_second[-1][0] == second:
+            count += self._checks_by_second.pop()[1]
+        self._checks_by_second.append((second, count))
+
+    def _checks_per_second(self, current_second: int, window_s: int) -> float:
+        complete_seconds = min(window_s, current_second)
+        if not complete_seconds:
+            return 0.0
+        first_second = current_second - complete_seconds
+        return sum(count for second, count in self._checks_by_second if first_second <= second < current_second) / complete_seconds
+
     def stats(self) -> dict[str, Any]:
-        """Live scheduler statistics for the state event."""
+        """Hub speeds over complete seconds, alongside the scheduler's capacity estimate."""
+        current_second = int(time.monotonic() - self._started_at)
         return {
             "inference_device": self._platform.inference_device,
             "infer_ms": round(self.infer_ms, 1),
             "capacity_fps": round(self.capacity_fps(), 2),
+            "checks_per_second": round(self._checks_per_second(current_second, RECENT_CHECKS_S), 2),
+            "checks_per_second_minute": round(self._checks_per_second(current_second, MINUTE_CHECKS_S), 2),
         }
 
     def allocate(self) -> None:
@@ -250,6 +272,7 @@ class Scheduler:
                 else (1 - LATENCY_SMOOTHING) * self.infer_ms + LATENCY_SMOOTHING * elapsed_ms
             )
             camera.mark_inferred(result)
+            self._count_check(camera.last_done)
             await self._on_result(camera, replace(frame, rgb=rgb), result, supports)
         except Exception as exc:
             camera.next_due = time.monotonic() + STALE_RETRY_S

@@ -83,6 +83,13 @@ test("a failing print is caught end to end", async ({ page, baseURL, cameraUrl }
   await expect.poll(async () => (await risk(page, "Failing print")) - (await risk(page, "Healthy print")), { timeout: 90_000 }).toBeGreaterThan(0);
   await page.waitForTimeout(HEALTHY_WATCH_MS);
   await expect(row(page, "Healthy print").getByText("defect", { exact: true })).toBeHidden();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("link", { name: "Detection", exact: true }).click();
+  for (const label of ["Live", "Last minute"]) {
+    const speed = page.getByRole("main").getByText(label, { exact: true }).locator("xpath=following-sibling::dd");
+    await expect(speed).toHaveText(/^(?!0\.0 )\d+\.\d checks\/s$/);
+  }
+  await page.getByRole("link", { name: "Monitors", exact: true }).click();
   await page.screenshot({ path: test.info().outputPath("dashboard.png") });
   expect(crashes).toEqual([]);
 });

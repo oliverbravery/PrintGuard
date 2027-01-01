@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { camera, dashboard, emit, engine, hub, monitor, pastDoublePress, printer, review, sent } from "./fixtures";
+import { camera, dashboard, emit, engine, hub, monitor, pastDoublePress, printer, review, sent, stats } from "./fixtures";
 import { zipSync } from "fflate";
 
 const EMPTY_ZIP = "UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==";
@@ -3852,6 +3852,24 @@ test("a phone can take or discard a bed photo and send the usual feedback withou
   await emit(page, { event: "review", req_id: remove.req_id, ...review(), frames: picked, timeline: [] });
   await page.getByRole("button", { name: "Send 3 frames" }).click();
   expect((await sent(page, "review.send")).bed).toBeUndefined();
+});
+
+test("the header and Detection show the live and last minute speeds", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await dashboard(page, { engine: engine({ stats: stats({ infer_ms: 72, checks_per_second: 12.34, checks_per_second_minute: 9.96, capacity_fps: 44 }) }) }, "/settings/detection");
+  const header = page.getByRole("banner");
+  await expect(header.getByText("12.3 checks/s")).toBeVisible();
+  await expect(header.getByText("10.0 checks/s")).toBeVisible();
+  await expect(page.getByText("Capacity")).toHaveCount(0);
+
+  await page.setViewportSize({ width: 320, height: 700 });
+  const readout = (label: string) => page.getByRole("main").getByText(label, { exact: true }).locator("xpath=following-sibling::dd");
+  await expect(readout("Live")).toHaveText("12.3 checks/s");
+  await expect(readout("Last minute")).toHaveText("10.0 checks/s");
+  await expect(readout("Latency")).toHaveText("72 ms");
+  const [compute, live, minute] = await Promise.all(["Active compute", "Live", "Last minute"].map(async (label) => (await readout(label).boundingBox())!));
+  expect(live.y).toBe(compute.y);
+  expect(minute.y).toBeGreaterThan(live.y);
 });
 
 async function scriptedFeeds(page: Page, { start = 1000, listed = true } = {}) {

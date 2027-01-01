@@ -393,6 +393,9 @@ In `GET /state`, `settings.model` is the saved choice. It defaults to `standard-
 
 | Field | What it tells you |
 |---|---|
+| `stats.checks_per_second` | Frames checked per second across all cameras over the last three complete seconds |
+| `stats.checks_per_second_minute` | The same rate over the last 60 complete seconds. Both rates include idle time and use the available seconds after startup |
+| `stats.capacity_fps` | The [scheduler's estimate](architecture.md#scheduling-inference) based on recent latency |
 | `detection.downloads` | For each model ID, `installed`, `download_bytes` remaining, whether the download is `resumable`, `required_bytes` and `free_bytes`. A reason in `blocked` means you need more space |
 | `detection.install` | The last download you requested outside the benchmark, or `null`. Includes `model`, `run_id`, `progress` from 0 to 1, `status` (`downloading`, `done`, `cancelled` or `error`) and any `error` message |
 | `detection.benchmark_downloads` | `added_bytes` shows what each missing model adds to the test. Each entry in `choices` lists the `models`, their combined `download_bytes` and `required_bytes`, and whether the selection `fits` |

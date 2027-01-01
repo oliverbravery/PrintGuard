@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { expect, test } from "@playwright/test";
-import { detection } from "./fixtures";
+import { detection, stats } from "./fixtures";
 
 const PROBE = `
 plugin.render((ctx) => ({
@@ -343,7 +343,7 @@ async function dashboardWithPlugin(
   await page.goto("/");
   await page.waitForFunction(() => Boolean((window as any).__pg.getState().link));
   await page.evaluate(
-    ({ plugin, permissions, code, granted, surfaces, monitor, assets, file, secretsSet, detection }) => {
+    ({ plugin, permissions, code, granted, surfaces, monitor, assets, file, secretsSet, detection, stats }) => {
       const win = window as any;
       const sent: any[] = [];
       win.__sent = sent;
@@ -361,7 +361,7 @@ async function dashboardWithPlugin(
           ],
           printers: [], prints: [], reviews: [], monitors: [monitor], tokens: [], integrations: [], notifiers: [],
           settings: { notifiers: {}, update_check: true, theme: "dark", themes: [], layout: {} },
-          stats: { inference_device: "CPU", infer_ms: 1, capacity_fps: 1 }, detection,
+          stats, detection,
           plugins: [{ ...plugin, manifest: { ...plugin.manifest, surfaces, events: ["result", "http"] }, granted, files: [file], secrets_set: secretsSet }],
           plugin_permissions: permissions,
           plugin_events: { state: [], result: ["monitor_id", "prediction"], http: ["tag", "status", "body"] },
@@ -372,7 +372,7 @@ async function dashboardWithPlugin(
       const request = sent.find((c) => c.cmd === "plugin.code");
       win.__pgEvent({ event: "plugin_code", id: "pip", sources: { [file]: code }, assets, req_id: request?.req_id });
     },
-    { plugin: PLUGIN, permissions: PERMISSIONS, code, granted, surfaces, monitor: MONITOR, assets, file, secretsSet, detection: detection() },
+    { plugin: PLUGIN, permissions: PERMISSIONS, code, granted, surfaces, monitor: MONITOR, assets, file, secretsSet, detection: detection(), stats: stats() },
   );
   if (file === "panel.html") await expect(page.locator("iframe[title='Picture in picture panel']")).toBeAttached();
   else await expect.poll(() => page.evaluate(() => Object.keys((window as any).__pg.getState().pluginTrees).length)).toBeGreaterThan(0);

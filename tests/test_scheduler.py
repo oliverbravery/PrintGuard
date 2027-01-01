@@ -11,10 +11,11 @@ from typing import Any
 import numpy as np
 import pytest
 
+from printguard.engine import registry, scheduler
 from printguard.engine.benchmark import RESERVE
 from printguard.engine.platform import Frame
 from printguard.engine.registry import Camera
-from printguard.engine.scheduler import CATCH_UP_INTERVALS, STALE_RETRY_S, Scheduler
+from printguard.engine.scheduler import CATCH_UP_INTERVALS, MINUTE_CHECKS_S, STALE_RETRY_S, Scheduler, infer_squares
 
 RGB = np.zeros((8, 8, 3), np.uint8)
 QUICK_S, SLOW_S = 0.02, 0.26
@@ -70,6 +71,17 @@ class Rig:
         async with self.scheduler.drained(1.0):
             pass
 
+    async def check_all(self) -> None:
+        for camera in self.cameras:
+            camera.next_due = camera.dispatched_at = 0.0
+        for _ in self.cameras:
+            await self.scheduler.dispatch()
+        await asyncio.gather(*self.scheduler._jobs)
+
+    def speeds(self) -> tuple[float, float]:
+        stats = self.scheduler.stats()
+        return stats["checks_per_second"], stats["checks_per_second_minute"]
+
     def gaps(self, camera: Camera) -> list[float]:
         return [later - earlier for earlier, later in itertools.pairwise(self.started[camera.id])]
 
@@ -122,3 +134,98 @@ async def test_only_a_benchmarked_setup_catches_up_and_only_so_far(share: float,
     await rig.scheduler.dispatch()
     assert before + (1 - behind) * 0.1 <= camera.next_due <= time.monotonic() + (1 - behind) * 0.1
     await asyncio.gather(*rig.scheduler._jobs)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    clock = SimpleNamespace(now=1000.25)
+    fake_time = SimpleNamespace(monotonic=lambda: clock.now)
+    monkeypatch.setattr(scheduler, "time", fake_time)
+    monkeypatch.setattr(registry, "time", fake_time)
+    return clock
+
+
+async def test_speed_averages_only_the_complete_seconds_since_startup(clock: SimpleNamespace) -> None:
+    rig = Rig([60.0], (0.0,))
+    await rig.check_all()
+    clock.now += 0.5
+    await rig.check_all()
+    assert rig.speeds() == (0.0, 0.0)
+    clock.now += 0.5
+    assert rig.speeds() == (2.0, 2.0)
+    await rig.check_all()
+    assert rig.speeds() == (2.0, 2.0)
+    clock.now += 1.0
+    assert rig.speeds() == (1.5, 1.5)
+    clock.now += 1.0
+    assert rig.speeds() == (1.0, 1.0)
+
+
+async def test_speed_expires_through_idle_seconds_and_long_gaps(clock: SimpleNamespace) -> None:
+    rig = Rig([60.0], (0.0,))
+    for _ in range(2 * MINUTE_CHECKS_S):
+        await rig.check_all()
+        clock.now += 1.0
+    assert rig.speeds() == (1.0, 1.0)
+    assert len(rig.scheduler._checks_by_second) == MINUTE_CHECKS_S + 1
+    clock.now += 1.0
+    assert rig.speeds() == (0.67, 0.98)
+    clock.now += 2.0
+    assert rig.speeds() == (0.0, 0.95)
+    clock.now += 56.0
+    assert rig.speeds() == (0.0, 0.02)
+    clock.now += 1.0
+    assert rig.speeds() == (0.0, 0.0)
+    clock.now += 10_000.0
+    await rig.check_all()
+    clock.now += 1.0
+    assert rig.speeds() == (0.33, 0.02)
+
+
+async def test_speed_counts_each_camera_frame_once_however_it_is_scored_or_shared(clock: SimpleNamespace) -> None:
+    rig = Rig([60.0, 60.0], (0.0,))
+    passes: list[str] = []
+
+    class Model:
+        async def screen(self, frame: np.ndarray) -> bool:
+            passes.append("screen")
+            return True
+
+        async def infer(self, frame: np.ndarray) -> dict[str, Any]:
+            passes.append("infer")
+            return {"defect_score": 0.0}
+
+    async def evaluate(camera: Camera, rgb: np.ndarray, watching: dict[str, Any]) -> tuple[dict[str, Any], dict[str, float]]:
+        return await infer_squares(Model(), [rgb] * 3, screen=True), dict.fromkeys(watching, 0.0)
+
+    rig.scheduler._watching = lambda camera: {"first": None, "second": None}
+    rig.scheduler._evaluate = evaluate
+    await rig.check_all()
+    clock.now += 1.0
+    assert len(passes) == 12 and not rig.errors
+    assert rig.speeds() == (2.0, 2.0)
+
+
+async def test_speed_leaves_out_duplicate_missing_and_failed_frames(clock: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    rig = Rig([60.0], (0.0,))
+    source = rig.cameras[0].frame_source
+    await rig.check_all()
+    source.frozen = True
+    await rig.check_all()
+    source.frozen = False
+    rig.fails = True
+    await rig.check_all()
+    rig.fails = False
+
+    async def missing() -> None:
+        return None
+
+    async def broken() -> None:
+        raise RuntimeError("no frame")
+
+    for grab in (missing, broken):
+        monkeypatch.setattr(source, "grab", grab)
+        await rig.check_all()
+    clock.now += 1.0
+    assert len(rig.started["0"]) == 2
+    assert rig.speeds() == (1.0, 1.0)

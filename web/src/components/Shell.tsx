@@ -2,6 +2,7 @@ import { Bug, Camera, CircleHelp, Layers, type LucideIcon, Printer, ScanEye, Set
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Link, Outlet, useLocation } from "react-router";
+import { speedReadouts } from "../detection";
 import { COPY } from "../detectionCopy";
 import { useStore } from "../store";
 import { applyTheme, GLASS, nextScheme } from "../theme";
@@ -90,14 +91,12 @@ function Readouts() {
         <span>{compute.toLowerCase()}</span>
         <span className="label">Compute</span>
       </Link>
-      <div className="topbar-readout">
-        <span>{stats.capacity_fps.toFixed(1)} fps</span>
-        <span className="label">Capacity</span>
-      </div>
-      <div className="topbar-readout">
-        <span>{stats.infer_ms.toFixed(0)} ms</span>
-        <span className="label">Latency</span>
-      </div>
+      {speedReadouts(stats).map(({ label, value }) => (
+        <div key={label} className={`topbar-readout ${label === "Latency" ? "topbar-latency" : ""}`}>
+          <span>{value}</span>
+          <span className="label">{label}</span>
+        </div>
+      ))}
     </div>
   );
 }

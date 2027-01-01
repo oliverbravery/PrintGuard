@@ -192,7 +192,7 @@ Fields inside `state_event()` ([`engine/engine.py`](../printguard/engine/engine.
 | `startup_warnings` | Boot-time warnings (skipped GPU, reset setting, dropped record) retained until restart and toasted once per page load |
 | `settings` | Public settings (notifier configs without secrets, MQTT without password, theme/custom themes/glass/layout, model, runtime, catalogue URL, grace period, preheat presets, update check and automatic installs, skipped release, the last release whose highlights were shown, feedback/recording settings) |
 | `secrets_set` | Map of stored secret field names for notifiers and MQTT (`{"notifiers": {...}, "mqtt": [...]}`) |
-| `stats` | `inference_device`, `infer_ms` and `capacity_fps` |
+| `stats` | `inference_device`, `infer_ms`, `capacity_fps`, `checks_per_second` and `checks_per_second_minute` |
 | `integrations`, `notifiers` | Adapter schemas driving UI forms |
 | `plugin_permissions`, `plugin_events`, `plugin_event_permissions`, `plugin_oauth_callback`, `plugin_platforms`, `plugin_assets` | Shared plugin sandbox policy |
 
@@ -260,6 +260,8 @@ New cameras start with a 15 fps placeholder until attached, updating native FPS 
 2. Capacity is water-filled across active cameras using max-min fairness, capped by each camera's native FPS and user `detect_fps`.
 3. A free worker takes the latest frame from the most overdue camera. Sequence numbers prevent duplicate checks. Otherwise the dispatcher waits for a camera or worker.
 4. After a long check, a hub using benchmark settings can catch up by four intervals at most, within each camera's rate and detection cap. It never queues old frames.
+
+The scheduler counts each camera frame once after scoring, even when a second model checks it or several monitors share it. `checks_per_second` and `checks_per_second_minute` use the last 3 and 60 complete seconds respectively, including idle seconds. Both use the time available since startup. Only `capacity_fps` affects scheduling.
 
 The current model keeps running while the next one loads. The scheduler then waits up to `RUNTIME_DRAIN_TIMEOUT_S` (10 s) for checks to finish. If they time out or a monitored print starts, the hub keeps the current model.
 

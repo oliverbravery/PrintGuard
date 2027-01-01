@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { candidateFor, configLabel, duration, percent, providerLabel } from "../detection";
+import { candidateFor, checksPerSecond, configLabel, duration, percent, providerLabel } from "../detection";
 import { COPY } from "../detectionCopy";
 import { MODEL_NAMES, type DetectorId } from "../models";
 import type { Benchmark, BenchmarkCandidate } from "../types";
@@ -22,7 +22,7 @@ export function HubResults({ candidate }: { candidate: BenchmarkCandidate }) {
         <span className="mono text-xs font-normal text-text-1">{configLabel(config)}</span>
       </h4>
       <dl className="grid grid-cols-2 gap-3 @xl:grid-cols-3">
-        <Reading label={COPY.selectedSetup} value={`${candidate.checks_per_second.toFixed(1)} ${COPY.checks}`} />
+        <Reading label={COPY.selectedSetup} value={checksPerSecond(candidate.checks_per_second)} />
         <Reading label={COPY.slowest} value={duration(longest_ms)} />
         <Reading label={COPY.twice} value={percent(extra_pct)} />
       </dl>

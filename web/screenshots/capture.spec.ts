@@ -101,7 +101,7 @@ function engine(): EngineState {
       monitor("m3", "Bambu X1C", "c3", ""),
     ],
     settings: { notifiers: {}, update_check: true, auto_update: false, skipped_version: "", whats_new_seen: VERSION, theme: "dark", themes: [], glass: { opacity: 0, tone: 0 }, model: "standard-3.3", detection_priority: "accuracy", inference: TWO_CHECKS_AT_ONCE, inference_runtime: "auto", catalogue_url: "", fault_grace_s: 120, preheat: PREHEAT, feedback: "ask", recording_days: 7 },
-    tokens: [], stats: { inference_device: "CPU", infer_ms: 18, capacity_fps: 1783 }, integrations: INTEGRATIONS, notifiers: [], detection: DETECTION,
+    tokens: [], stats: { inference_device: "CPU", infer_ms: 18, capacity_fps: 44.4, checks_per_second: 15, checks_per_second_minute: 14.8 }, integrations: INTEGRATIONS, notifiers: [], detection: DETECTION,
     plugins: [], plugin_permissions: PERMISSIONS, plugin_events: {}, plugin_platforms: PLATFORMS,
     plugin_event_permissions: { state: "state:read", frame: "camera:frames", history: "history:read" },
     plugin_oauth_callback: "", plugin_assets: {},
@@ -258,7 +258,7 @@ const SCENES: Scene[] = [
   { name: "history", width: 1360, height: 860, theme: "dark", route: "/monitors/m2/history", mutate: (e) => void (e.reviews = PRINTS_KEPT), prepare: openHistory },
   { name: "camera-editor", width: 1360, height: 760, theme: "dark", route: "/cameras/c1" },
   { name: "settings-storage", width: 1360, height: 860, theme: "dark", route: "/settings/storage", mutate: (e) => void (e.reviews = PRINTS_KEPT) },
-  { name: "settings-detection", width: 1360, height: 1104, theme: "dark", route: "/settings/detection" },
+  { name: "settings-detection", width: 1360, height: 1320, theme: "dark", route: "/settings/detection" },
 
   { name: "dashboard", width: 1360, height: 900, theme: "dark", route: "/monitors/m2" },
   { name: "dashboard-light", width: 1360, height: 900, theme: "light", route: "/monitors/m2" },

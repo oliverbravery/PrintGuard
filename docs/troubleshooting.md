@@ -65,7 +65,7 @@ Start with the message on the dashboard. If you need to report a bug, you can [d
 | Error ending "No space left on device" | `/data` volume is full, blocking saves and frame storage | Detection, pausing and alerts keep working (the error repeats every 30s). Free up disk space on `/data` |
 | Video plays normally, though defect score never updates | Monitor is on standby because the linked printer reports it isn't printing | Intended behaviour. See [failing safely](architecture.md#failing-safely) |
 | Warning starting "Cannot tell whether the printer for" | Monitor is watching, though PrintGuard can't read printer status (network issue, rejected key or unknown state) | Intended behaviour: PrintGuard keeps watching, though auto-pause won't work until reconnected. Check **Printers**; the warning sends once the [fault grace period](notifications.md#faults-and-the-grace-period) elapses |
-| Smooth with one camera, choppy with several | Inference capacity is split across all active cameras | Check **Capacity** and **Latency**, then see [Hardware](hardware.md#how-much-hardware-you-need) |
+| Checks slow down when you add a camera | Active cameras share the hub | Compare Live with Last minute under [Detection in Settings](hardware.md#live-speed) and check each camera's detection limit |
 
 ## Printers
 
