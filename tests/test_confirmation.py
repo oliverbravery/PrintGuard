@@ -257,7 +257,8 @@ def break_reads(platform: FakePlatform, how: str, times: int = 1000, then_job: s
                 await asyncio.Event().wait()
             if how == "failed":
                 raise OSError("unreachable")
-            return 200, {"state": "Offline" if how == "disconnected" else "Something new", "job": {"file": {"name": "old.gcode" if how == "disconnected" else None}}}
+            state = {"disconnected": "Offline", "unplaced": "Something new", "unnamed": "Printing"}[how]
+            return 200, {"state": state, "job": {"file": {"name": "old.gcode" if how == "disconnected" else None}}}
         return await http(method, url, **asked)
 
     platform.http = broken
@@ -272,7 +273,7 @@ def unpolled(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize("action", ["pause", "cancel"])
-@pytest.mark.parametrize("how", ["hung", "failed", "disconnected", "unplaced"])
+@pytest.mark.parametrize("how", ["hung", "failed", "disconnected", "unplaced", "unnamed"])
 async def test_nothing_is_sent_to_a_printer_that_cannot_say_which_print_it_is_on(unpolled, how: str, action: str) -> None:
     platform = on_model()
     platform.device_job = "old.gcode"
@@ -292,7 +293,7 @@ async def test_nothing_is_sent_to_a_printer_that_cannot_say_which_print_it_is_on
 
 
 @pytest.mark.parametrize("action", ["pause", "cancel"])
-@pytest.mark.parametrize("how", ["hung", "failed"])
+@pytest.mark.parametrize("how", ["hung", "failed", "unnamed"])
 @pytest.mark.parametrize(("job", "sent"), [("old.gcode", 1), ("new.gcode", 0)])
 async def test_an_action_waits_for_a_read_that_works(unpolled, action: str, how: str, job: str, sent: int) -> None:
     platform = on_model()
@@ -338,20 +339,35 @@ async def test_a_refused_action_is_not_tried_again_once_the_print_cannot_be_chec
 
 @pytest.mark.parametrize("action", ["pause", "cancel"])
 @pytest.mark.parametrize("asks", [False, True])
-async def test_an_older_model_only_needs_the_print_checked_after_a_verifier(unpolled, asks: bool, action: str) -> None:
+@pytest.mark.parametrize("how", ["failed", "unnamed"])
+async def test_an_older_model_only_needs_the_print_checked_after_a_verifier(unpolled, how: str, asks: bool, action: str) -> None:
     platform = with_verifier(AsyncMock(return_value="confirmed"))
     platform.state["settings"]["model"] = "light"
     async with running_engine(platform, [15.0]) as (engine, events):
         mid = await (verified if asks else pausing)(engine, platform, on_defect=action, consecutive=1)
         await engine.watchdog.refresh(engine.printers.values()[0])
-        break_reads(platform, "failed")
+        break_reads(platform, how)
         assert await score(engine, mid, 0.9, 100.0)
         await until(lambda: _of(events, "alert"))
         assert len(actions(platform)) == int(not asks)
     assert _of(events, "alert")[0]["action"] == ("failed" if asks else action)
 
 
-@pytest.mark.parametrize("how", ["hung", "failed"])
+@pytest.mark.parametrize("action", ["pause", "cancel"])
+async def test_a_printer_that_never_names_its_print_is_still_stopped(unpolled, action: str) -> None:
+    platform = on_model()
+    platform.device_job = None
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await pausing(engine, platform, on_defect=action)
+        await engine.watchdog.refresh(engine.printers.values()[0])
+        await score(engine, mid, 0.9, 100.0)
+        await score(engine, mid, 0.9, 102.1)
+        await until(lambda: _pushes(platform))
+        assert len(actions(platform)) == 1
+    assert [alert["action"] for alert in _of(events, "alert")] == [action]
+
+
+@pytest.mark.parametrize("how", ["hung", "failed", "unnamed"])
 async def test_a_camera_loss_pause_is_sent_even_if_the_print_cannot_be_checked(unpolled, how: str) -> None:
     platform = on_model()
     async with running_engine(platform, [15.0]) as (engine, _):

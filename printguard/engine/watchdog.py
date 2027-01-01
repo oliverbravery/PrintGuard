@@ -1069,13 +1069,15 @@ class Watchdog:
         Returns:
             Whether its answer tells which print it is on. A status the adapter
             cannot place does only when it comes with a job, as a Prusa showing
-            a warning over a running print gives.
+            a warning over a running print gives. An answer that leaves out
+            the name of a print that had one does not, since the next print may
+            have started.
         """
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(DEVICE_POLL_S):
                 await self.refresh(printer)
                 state = printer.device_state or {}
-                return printer.online or (state.get("status") == DeviceStatus.UNKNOWN.value and bool(state.get("job")))
+                return printer.identified and (printer.online or (state.get("status") == DeviceStatus.UNKNOWN.value and bool(state.get("job"))))
         return False
 
     async def _act(self, monitor: dict[str, Any], wanted: Callable[[], str], read_first: bool, read_required: bool = False) -> tuple[str, str | None]:

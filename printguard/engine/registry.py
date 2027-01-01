@@ -311,6 +311,11 @@ class Printer:
         """Whether the service last reported a reachable state."""
         return bool(self.device_state) and self.device_state["status"] not in ("offline", "unknown")
 
+    @property
+    def identified(self) -> bool:
+        """Whether its last answer named the print it is on, which one that never named its print does not have to."""
+        return self._last_job is None or bool(self.device_state and self.device_state.get("job"))
+
     def observe(self, state: dict[str, Any]) -> bool:
         """Records a state just read from the service.
 
