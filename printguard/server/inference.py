@@ -15,7 +15,7 @@ import sys
 import sysconfig
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
@@ -489,12 +489,12 @@ class DetectorSession:
             threads: How many CPU threads a check can use on its own.
 
         Returns:
-            Sessions by stage, empty if only the main sessions could load.
+            Sessions by stage. An empty result means the memory check or load failed.
         """
-        free = available_memory()
-        if free is not None and free < memory_needed(self._model, 1):
-            return {}
         try:
+            free = available_memory()
+            if free is not None and free < memory_needed(self._model, 1):
+                return {}
             return {index: _open_stage(data_dir, stage, CPU, threads, 1)[0] for index, stage in enumerate(self._stages)}
         except Exception as exc:
             logger.warning("%s could not load the extra CPU sessions: %s", self._model, logs.describe(exc))
@@ -508,6 +508,9 @@ class DetectorSession:
 
     def run_stage(self, index: int, rgb: np.ndarray) -> np.ndarray:
         """Prepares one RGB frame for a stage and runs it.
+
+        If the extra session fails, the worker drops it and retries the same
+        frame on its own session.
 
         Args:
             index: 0 for the stage every frame goes through, 1 for the full check.
@@ -524,28 +527,40 @@ class DetectorSession:
             if replica is None:
                 raise RuntimeError("the detector is closed")
             frame = detector.preprocess(rgb, self._stages[index])
-            chain = replica[index]
-            if self._replicas.qsize() == self.workers - 1:
-                chain = self._alone.get(index, chain)
-            return _run_chain(chain, frame)
+            if index in self._alone and self._replicas.qsize() == self.workers - 1:
+                try:
+                    return _run_chain(self._alone[index], frame)
+                except Exception as exc:
+                    del self._alone[index]
+                    logger.warning("%s retrying stage %d on the configured CPU threads: %s", self._model, index, logs.describe(exc))
+            return _run_chain(replica[index], frame)
         finally:
             self._replicas.put(replica)
 
-    def validate(self, profile: str) -> None:
+    def validate(self, profiles: Iterable[str], outputs: dict[tuple[str, bytes], np.ndarray]) -> list[str]:
         """Checks the detector and keeps extra threads only where the outputs match.
 
         Args:
-            profile: Which reference decisions the detector needs to reproduce.
+            profiles: The sets of reference decisions to check.
+            outputs: Stage outputs for this setup, filled in as each frame runs.
+
+        Returns:
+            The profiles that reproduced their reference decisions.
 
         Raises:
-            ValueError: The configured detector failed a reference check.
+            ValueError: No profile passed.
         """
         untested, self._untested = self._untested, {}
         matched: dict[int, bool] = {}
+        compared: set[tuple[str, bytes]] = set()
 
         def run(index: int, rgb: np.ndarray) -> np.ndarray:
-            output = self.run_stage(index, rgb)
-            if matched.get(index, index in untested):
+            key = self._stages[index]["name"], hashlib.sha256(np.ascontiguousarray(rgb)).digest()
+            if key not in outputs:
+                outputs[key] = self.run_stage(index, rgb)
+            output = outputs[key]
+            if key not in compared and matched.get(index, index in untested):
+                compared.add(key)
                 try:
                     alone = _run_chain(untested[index], detector.preprocess(rgb, self._stages[index]))
                     matched[index] = np.array_equal(alone, output)
@@ -554,8 +569,19 @@ class DetectorSession:
                     matched[index] = False
             return output
 
-        detector.validate(self._model, profile, run)
-        self._alone |= {index: untested[index] for index, same in matched.items() if same}
+        valid: list[str] = []
+        failure = ""
+        for profile in profiles:
+            try:
+                detector.validate(self._model, profile, run)
+            except ValueError as exc:
+                failure = failure or str(exc)
+            else:
+                valid.append(profile)
+        if not valid:
+            raise ValueError(failure)
+        self._alone = {index: untested[index] for index, same in matched.items() if same}
+        return valid
 
     def close(self) -> None:
         """Waits for the calls in flight, then releases the sessions and provider runtimes."""
@@ -708,7 +734,7 @@ class DetectorInference(_Runtime):
             raise ValueError(f"{model} has no {self._profile} profile")
         self._session = DetectorSession(data_dir, model, config)
         try:
-            self._session.validate(self._profile)
+            self._session.validate([self._profile], {})
         except BaseException:
             self._session.close()
             raise

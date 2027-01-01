@@ -72,6 +72,8 @@ class FakeProbe:
         self.model = self.provider = ""
         self.threads = 1
         self.device_speed = 0.1
+        self.refused: dict[tuple[str, int], set[str]] = {}
+        self.loaded = 0.0
 
     def __call__(self, data_dir: Path) -> FakeProbe:
         self.started += 1
@@ -82,13 +84,21 @@ class FakeProbe:
         if name == self.block_on:
             self.blocked.set()
             await asyncio.Event().wait()
+        if name == "close":
+            self.loaded = 0.0
         if name == "open":
             self.model, config = arguments
             self.provider, self.threads = config["provider"], config["threads"]
+            self.loaded = inference.memory_needed(self.model, config["workers"] if self.threads > 1 else 1)
         if fault := self.faults.get((name, self.model, self.provider)):
             raise fault
         if name == "providers":
             return self.devices
+        if name == "validate":
+            refused = self.refused.get((self.model, self.threads), set())
+            if not (valid := [profile for profile in MODELS[self.model]["profiles"] if profile not in refused]):
+                raise ValueError("took the wrong route")
+            return valid
         if name == "measure":
             first, verify = (value * (4 / self.threads if self.provider == "cpu" else self.device_speed) for value in PI[self.model])
             return {"first_ms": first, "verify_ms": verify, "full_ms": first + verify, "longest_ms": first + verify + 1}
@@ -300,6 +310,23 @@ async def test_wrong_answers_leave_a_device_out(tmp_path, probe):
     assert {(item["model"], item["provider"]) for item in result["skipped"]} == {(STANDARD, "gpu"), (HEAVY, "gpu")}
 
 
+async def test_only_the_profiles_that_pass_on_a_cpu_split_are_offered(tmp_path, probe):
+    probe.refused = {(HEAVY, 4): {"normal"}, (HEAVY, 2): set(MODELS[HEAVY]["profiles"])}
+    benchmarked = Benchmark(tmp_path, FakeStore(*MODELS))
+    await benchmarked.run([], lambda _: None)
+    measured = json.loads((tmp_path / "benchmarks.json").read_text())["diagnostics"]["measurements"]
+    heavy = {item["config"]["threads"]: item["profiles"] for item in measured if item["model"] == HEAVY}
+    assert heavy == {4: [name for name in MODELS[HEAVY]["profiles"] if name != "normal"], 1: list(MODELS[HEAVY]["profiles"])}
+    offered = {(item["config"]["threads"], item["profile"]) for item in benchmarked.snapshot()["candidates"] if item["model"] == HEAVY}
+    assert offered and not offered & {(4, "normal"), *((2, name) for name in MODELS[HEAVY]["profiles"])}
+
+
+async def test_a_model_refused_on_every_cpu_split_is_skipped_with_the_reason(tmp_path, probe):
+    probe.refused = {(LIGHT, threads): set(MODELS[LIGHT]["profiles"]) for threads in (4, 2, 1)}
+    result = await Benchmark(tmp_path, FakeStore()).run([], lambda _: None)
+    assert result["skipped"] == [{"model": LIGHT, "provider": "cpu", "reason": "took the wrong route"}]
+
+
 async def test_heavy_is_only_compiled_for_an_accelerator_that_beat_the_processor(tmp_path, probe):
     probe.devices = ["cpu", "gpu"]
     probe.device_speed = 2.0
@@ -336,6 +363,23 @@ async def test_a_model_that_does_not_fit_in_memory_is_never_loaded(tmp_path, pro
     assert [item["model"] for item in result["skipped"]] == [HEAVY]
     assert "free memory" in result["skipped"][0]["reason"]
     assert HEAVY not in {model for model, _ in probe.named("open")}
+
+
+@pytest.mark.parametrize(("copies", "tried"), [(2, [4, 2, 1]), (1, [4, 1])])
+async def test_memory_is_checked_once_the_last_split_is_released(tmp_path, probe, monkeypatch, copies, tried):
+    total = inference.memory_needed(HEAVY, copies) + 1
+    monkeypatch.setattr(benchmark, "available_memory", lambda: total - probe.loaded)
+    await Benchmark(tmp_path, FakeStore(*MODELS)).run([], lambda _: None)
+    assert [config["threads"] for model, config in probe.named("open") if model == HEAVY] == tried
+
+
+async def test_an_unreadable_memory_limit_does_not_stop_the_test(tmp_path, probe, monkeypatch):
+    def unreadable() -> None:
+        raise PermissionError("memory.stat")
+
+    monkeypatch.setattr(benchmark, "available_memory", unreadable)
+    result = await Benchmark(tmp_path, FakeStore()).run([], lambda _: None)
+    assert result["status"] == "done" and not result["skipped"]
 
 
 async def test_nothing_working_is_an_error(tmp_path, probe):
@@ -597,21 +641,8 @@ class FakeSession:
             self.together -= 1
         return np.linspace(-5, -4, self.stages[index]["outputs"])
 
-    def validate(self, profile: str) -> None:
-        self.validated = profile
-
     def close(self) -> None:
         pass
-
-
-@pytest.mark.parametrize(("config", "validated"), [({}, False), ({"threads": 1, "workers": 4}, True), ({"provider": "gpu", "workers": 4}, False)])
-def test_several_cpu_workers_are_proven_before_they_are_timed(tmp_path, monkeypatch, config, validated):
-    """The benchmark must use the same thread counts as live detection."""
-    monkeypatch.setattr(benchmark, "DetectorSession", FakeSession)
-    probe = Probe(tmp_path)
-    probe.open(LIGHT, {**CPU, **config})
-    assert hasattr(probe._session, "validated") is validated
-    assert probe._warm == ({0, 1} if validated else set())
 
 
 def test_measuring_includes_the_same_image_adjustments_on_every_worker(tmp_path, monkeypatch):
@@ -653,14 +684,30 @@ def test_a_failing_worker_does_not_leave_the_others_running(tmp_path, monkeypatc
         probe.measure(3)
 
 
-def test_heavy_profiles_share_their_validation_runs(tmp_path, monkeypatch):
-    monkeypatch.setattr(benchmark, "DetectorSession", FakeSession)
-    monkeypatch.setattr(benchmark, "validate", lambda model, profile, run: [run(stage, np.zeros((4, 4, 3), np.uint8)) for stage in (0, 1)])
-    probe = Probe(tmp_path)
-    probe.open(HEAVY, CPU)
-    probe.validate("normal")
-    probe.validate("fewer")
-    assert [index for index, _ in probe._session.runs] == [0, 1]
+def test_profiles_and_models_share_validation_runs_on_the_same_cpu_split(tiny_models, monkeypatch):
+    runs: list[tuple[str, int]] = []
+    run_stage = inference.DetectorSession.run_stage
+
+    def counted(self: inference.DetectorSession, index: int, rgb: np.ndarray) -> np.ndarray:
+        runs.append((self._model, index))
+        return run_stage(self, index, rgb)
+
+    def validate(model: str, profile: str, run: Any) -> None:
+        for stage in (0, 1):
+            run(stage, benchmark.synthetic(0))
+
+    monkeypatch.setattr(inference.DetectorSession, "run_stage", counted)
+    monkeypatch.setattr(inference.detector, "validate", validate)
+    monkeypatch.setattr(inference.os, "cpu_count", lambda: 4)
+    probe = Probe(tiny_models)
+    for model, threads in ((STANDARD, 1), (HEAVY, 1), (HEAVY, 2)):
+        probe.open(model, {**CPU, "threads": threads})
+        assert probe.validate() == list(MODELS[model]["profiles"])
+    probe.close()
+    names = [stage["name"] for stage in MODELS[STANDARD]["stages"]]
+    fresh = [(HEAVY, index) for index, stage in enumerate(MODELS[HEAVY]["stages"]) if stage["name"] not in names]
+    assert len(fresh) == 1
+    assert runs == [(STANDARD, 0), (STANDARD, 1), *fresh, (HEAVY, 0), (HEAVY, 1)]
 
 
 async def test_the_real_process_answers_reports_errors_and_dies_when_stopped(tmp_path):

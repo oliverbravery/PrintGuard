@@ -14,7 +14,9 @@ import statistics
 import threading
 import time
 import uuid
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from importlib import metadata
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -23,7 +25,7 @@ from typing import Any, Callable, Iterator
 import numpy as np
 
 from ..engine import benchmark, logs, vision
-from ..engine.detector import HEAVY, MODELS, STANDARD, Detector, synthetic, validate
+from ..engine.detector import HEAVY, MODELS, STANDARD, Detector, synthetic
 from .inference import CPU, MAX_DEVICE_WORKERS, DetectorSession, available_memory, cpu_allowance, memory_needed, providers
 from .model_store import ModelStore, _board, _until_stopped
 
@@ -160,46 +162,40 @@ class Probe:
         self._data_dir = data_dir
         self._session: DetectorSession | None = None
         self._model = ""
-        self._provider = ""
+        self._setup = "", 0, 0
         self._frames = [synthetic(index) for index in range(SYNTHETIC_FRAMES)]
         self._warm: set[int] = set()
-        self._outputs: dict[tuple[str, str, bytes], np.ndarray] = {}
+        self._outputs: defaultdict[tuple[str, int, int], dict[tuple[str, bytes], np.ndarray]] = defaultdict(dict)
 
     def providers(self) -> list[str]:
         """Lists the devices that can be tested."""
         return providers()
 
-    def open(self, model: str, config: dict[str, Any]) -> None:
-        """Loads a model, releasing the last one first."""
+    def close(self) -> None:
+        """Releases the model before the next memory check."""
         if self._session is not None:
             self._session.close()
             self._session = None
+
+    def open(self, model: str, config: dict[str, Any]) -> None:
+        """Loads a model, releasing the last one first."""
+        self.close()
         self._warm.clear()
         self._session = DetectorSession(self._data_dir, model, config)
-        self._model, self._provider = model, config["provider"]
-        if self._provider == CPU.id and config["workers"] > 1:
-            self._session.validate("normal")
-            self._warm |= {0, 1}
+        self._model = model
+        self._setup = config["provider"], config["threads"], config["workers"]
 
-    def _run(self, stage: int, rgb: np.ndarray) -> np.ndarray:
-        self._warm.add(stage)
-        return self._session.run_stage(stage, rgb)
+    def validate(self) -> list[str]:
+        """Returns the profiles that passed on this setup.
 
-    def validate(self, profile: str) -> None:
-        """Checks that the loaded model reaches the decisions it should on this device.
-
-        Outputs are kept, so profiles and models that share a stage don't run it
-        again on the same picture.
+        Models sharing a stage can reuse its outputs with the same provider,
+        thread count and worker count.
         """
-
-        def run(stage: int, rgb: np.ndarray) -> np.ndarray:
-            name = MODELS[self._model]["stages"][stage]["name"]
-            key = self._provider, name, hashlib.sha256(np.ascontiguousarray(rgb)).digest()
-            if key not in self._outputs:
-                self._outputs[key] = self._run(stage, rgb)
-            return self._outputs[key]
-
-        validate(self._model, profile, run)
+        outputs = self._outputs[self._setup]
+        kept = {name for name, _ in outputs}
+        profiles = self._session.validate(MODELS[self._model]["profiles"], outputs)
+        self._warm = {index for index, stage in enumerate(MODELS[self._model]["stages"]) if stage["name"] not in kept}
+        return profiles
 
     def measure(self, workers: int) -> dict[str, float]:
         """Times checks with every worker busy.
@@ -217,7 +213,7 @@ class Probe:
             plus the longest check seen. The first check includes image adjustments.
         """
         for stage in {0, 1} - self._warm:
-            self._run(stage, self._frames[0])
+            self._session.run_stage(stage, self._frames[0])
         start = threading.Barrier(workers)
         busy = set(range(workers))
 
@@ -238,9 +234,9 @@ class Probe:
                     frame = self._frames[(worker + count) % SYNTHETIC_FRAMES]
                     began = time.perf_counter()
                     rgb = vision.transform(frame, **TEST_VIEW)
-                    detector.check(self._run(0, rgb), force=full)
+                    detector.check(self._session.run_stage(0, rgb), force=full)
                     screened = time.perf_counter()
-                    detector.finish(self._run(1, rgb) if full else None)
+                    detector.finish(self._session.run_stage(1, rgb) if full else None)
                     finished = time.perf_counter()
                     samples.append(((screened - began) * 1000, (finished - screened) * 1000 if full else None))
             finally:
@@ -509,7 +505,7 @@ class Benchmark:
             [
                 benchmark.candidate(item["model"], profile, item["config"], item)
                 for item in measurements
-                for profile in MODELS[item["model"]]["profiles"]
+                for profile in item["profiles"]
             ]
         )
         results = {
@@ -519,11 +515,35 @@ class Benchmark:
         }
         return results, {"measurements": measurements, "cores": cpu_allowance(), "conditions": conditions}
 
+    async def _load(self, model: str, config: dict[str, Any]) -> list[str]:
+        """Loads a detector after checking how much memory the last one freed.
+
+        Args:
+            model: The detector to test.
+            config: The provider, threads and workers to use.
+
+        Returns:
+            Profiles that reproduced the reference decisions.
+
+        Raises:
+            ValueError: The detector won't fit, failed to load or passed no profile.
+            ProbeStopped: The test process stopped.
+        """
+        await self._call("close")
+        needed = memory_needed(model, config["workers"] if config["provider"] == CPU.id and config["threads"] > 1 else 1)
+        free = None
+        with suppress(OSError):
+            free = available_memory()
+        if free is not None and free < needed:
+            raise ValueError(f"it needs about {needed / 1e6:.0f} MB of free memory. Only {free / 1e6:.0f} MB is available")
+        await self._call("open", model, config)
+        return await self._call("validate")
+
     async def _measure(self, model: str, device: str, measurements: list[dict[str, Any]]) -> None:
         """Times each CPU split and increases accelerator concurrency while throughput improves.
 
-        Heavy shares a stage with Standard. Skip compiling Heavy on an accelerator
-        that was slower on that stage.
+        The test skips CPU setups that fail and tries the next split. Heavy
+        skips accelerators that ran its shared stage slower on Standard.
 
         Args:
             model: The model to test.
@@ -532,7 +552,7 @@ class Benchmark:
                 added to, so a crash on a later one doesn't lose it.
 
         Raises:
-            ValueError: The model doesn't fit, doesn't load or gives the wrong answers here.
+            ValueError: No CPU setup worked or the accelerator couldn't run the test.
             ProbeStopped: The test process crashed.
         """
         cores = cpu_allowance()
@@ -547,23 +567,23 @@ class Benchmark:
                 raise ValueError("Heavy was skipped here because another device ran Standard's second check faster")
         extra_pct = MODELS[model]["profiles"]["normal"]["extra_pct"]
         best = 0.0
+        problem = ""
         for threads, workers in shapes:
             config = {"provider": device, "threads": threads, "workers": workers, "profile": "normal"}
-            if device == CPU.id or not best:
-                copies = workers if device == CPU.id and threads > 1 else 1
-                needed = memory_needed(model, copies)
-                free = available_memory()
-                if free is not None and free < needed:
-                    if best:
-                        continue
-                    raise ValueError(f"it needs about {needed / 1e6:.0f} MB of free memory. Only {free / 1e6:.0f} MB is available")
-                await self._call("open", model, config if device == CPU.id else {**config, "workers": limit})
-            if not best:
-                for profile in MODELS[model]["profiles"]:
-                    await self._call("validate", profile)
-            timing = await self._call("measure", workers)
-            measurements.append({"model": model, "config": config, **timing})
+            try:
+                if device == CPU.id or not best:
+                    profiles = await self._load(model, config if device == CPU.id else {**config, "workers": limit})
+                timing = await self._call("measure", workers)
+            except ValueError as exc:
+                if device != CPU.id:
+                    raise
+                logger.warning("Benchmark skipped %s on %s with %d threads and %d workers: %s", model, device, threads, workers, exc)
+                problem = problem or str(exc)
+                continue
+            measurements.append({"model": model, "config": config, "profiles": profiles, **timing})
             speed = benchmark.throughput(timing, workers, extra_pct)
             if device != CPU.id and speed <= best:
                 break
             best = speed
+        if problem and not best:
+            raise ValueError(problem)

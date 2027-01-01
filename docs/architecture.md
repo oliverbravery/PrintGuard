@@ -373,7 +373,7 @@ Use `models.cancel` to stop a download and `models.rescan` to check files copied
 
 The hub times the same synthetic frames on each setup with all workers busy. Timing includes rotation, cropping, brightness, contrast and sharpening. Each worker runs at least three full checks unless the round times out. The [throughput estimate](hardware.md#benchmarking-your-hub) divides the worker count by the mean seconds per check, weighted by how often the second stage ran on saved prints.
 
-Live detection and the benchmark use the same `DetectorSession`. On a CPU with several workers, a check running alone can use up to four threads. The hub tests each stage at both thread counts and only uses the extra threads if the outputs match exactly. Overlapping checks use the configured thread count.
+Live detection and the benchmark use the same `DetectorSession`. The hub checks each model profile on each CPU setup before timing it. When a worker starts a stage and the others are free, it can use up to four threads. The hub only does this if the stage gave identical outputs on the reference frames at both thread counts. If the extra session fails, the worker retries the frame with its usual settings.
 
 `detection.benchmark` lists setups in order of throughput. A slower setup stays in the list if it finishes a full check sooner. The dashboard can switch between `speed`, `balanced` and `accuracy` without another run. `benchmark.apply` takes `run_id`, `candidate_id` and `priority`. Changing cameras leaves the results valid.
 

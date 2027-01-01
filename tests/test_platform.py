@@ -234,7 +234,7 @@ def test_a_check_gets_more_threads_only_while_it_is_alone_and_once_they_are_prov
 
     detecting.run_stage(0, frame)
     assert used == [shared[0]]
-    detecting.validate("normal")
+    detecting.validate(["normal"], {})
     alone = detecting._alone
     assert [chain[0][0].get_session_options().intra_op_num_threads for chain in alone.values()] == [4, 4]
     used.clear()
@@ -254,7 +254,7 @@ def test_a_check_gets_more_threads_only_while_it_is_alone_and_once_they_are_prov
 
 async def test_closing_waits_for_a_check_running_alone(tiny_models: Path, four_cores: None) -> None:
     detecting = _two_workers(tiny_models)
-    detecting.validate("normal")
+    detecting.validate(["normal"], {})
     entered, release = threading.Event(), threading.Event()
     (session, names), *later = detecting._alone[0]
 
@@ -287,7 +287,7 @@ def test_a_stage_that_reads_any_differently_on_more_threads_keeps_its_own(
 
     _altered(monkeypatch, drift)
     detecting = _two_workers(tiny_models)
-    detecting.validate("normal")
+    detecting.validate(["normal"], {})
     assert list(detecting._alone) == [1]
     detecting.close()
 
@@ -309,8 +309,95 @@ def test_a_detector_still_runs_without_room_for_the_extra_sessions(
     if fault == "no room":
         monkeypatch.setattr(server_inference, "available_memory", lambda: server_inference.memory_needed("light-3.3", 1) - 1)
     detecting = _two_workers(tiny_models)
-    detecting.validate("normal")
+    detecting.validate(["normal"], {})
     assert bool(opened) is (fault != "no room") and not detecting._alone
+    assert np.isfinite(detecting.run_stage(0, detector.synthetic(0))).all()
+    detecting.close()
+
+
+def test_drift_on_a_later_profile_drops_only_that_extra_session(
+    tiny_models: Path, four_cores: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = detector.MODELS["light-3.3"]["stages"][0]["name"]
+    calls = []
+
+    def validate(model: str, profile: str, run: Callable[[int, np.ndarray], np.ndarray]) -> None:
+        for index in (0, 1):
+            run(index, detector.synthetic(0 if profile == "normal" else 5))
+
+    def drift(stage: dict, chains: list) -> list:
+        if stage["name"] != first:
+            return chains
+        (session, names), *later = chains[0]
+
+        def run(*args: object) -> list[np.ndarray]:
+            calls.append(args)
+            outputs = session.run(*args)
+            return outputs if len(calls) == 1 else [np.nextafter(output, np.float32(np.inf)) for output in outputs]
+
+        return [[(SimpleNamespace(run=run), names), *later]]
+
+    _altered(monkeypatch, drift)
+    monkeypatch.setattr(detector, "validate", validate)
+    detecting = _two_workers(tiny_models)
+    assert detecting.validate(["normal", "fewer"], {}) == ["normal", "fewer"]
+    assert len(calls) == 2 and list(detecting._alone) == [1]
+    detecting.close()
+
+
+def test_an_extra_session_that_fails_later_is_dropped_and_the_frame_still_scored(
+    tiny_models: Path, four_cores: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    detecting = _two_workers(tiny_models)
+    frame = detector.synthetic(0)
+    expected = detecting.run_stage(0, frame)
+    detecting.validate(["normal"], {})
+
+    def broken(*_: object) -> None:
+        raise RuntimeError("bad allocation")
+
+    detecting._alone[0] = [(SimpleNamespace(run=broken), ["frame"])]
+    for _ in range(2):
+        assert np.array_equal(detecting.run_stage(0, frame), expected)
+    assert list(detecting._alone) == [1]
+    assert caplog.text.count("bad allocation") == 1
+    detecting.close()
+
+
+@pytest.mark.parametrize("refused", [{"normal"}, {"normal", "fewer"}])
+def test_a_refused_profile_does_not_keep_closed_sessions_in_memory(
+    tiny_models: Path, four_cores: None, monkeypatch: pytest.MonkeyPatch, refused: set[str]
+) -> None:
+    def validate(model: str, profile: str, run: Callable[[int, np.ndarray], np.ndarray]) -> None:
+        for index in (0, 1):
+            run(index, detector.synthetic(0))
+        if profile in refused:
+            raise ValueError("took the wrong route")
+
+    monkeypatch.setattr(detector, "validate", validate)
+    detecting = _two_workers(tiny_models)
+    extra = [weakref.ref(session) for chain in detecting._untested.values() for session, _ in chain]
+    assert extra
+    gc.disable()
+    try:
+        with pytest.raises(ValueError, match="wrong route") if len(refused) == 2 else contextlib.nullcontext():
+            assert detecting.validate(["normal", "fewer"], {}) == ["fewer"]
+        detecting.close()
+        assert not any(session() for session in extra)
+    finally:
+        gc.enable()
+
+
+def test_an_unreadable_memory_limit_only_costs_the_extra_sessions(
+    tiny_models: Path, four_cores: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreadable() -> None:
+        raise PermissionError("memory.stat")
+
+    monkeypatch.setattr(server_inference, "available_memory", unreadable)
+    detecting = _two_workers(tiny_models)
+    detecting.validate(["normal"], {})
+    assert not detecting._alone
     assert np.isfinite(detecting.run_stage(0, detector.synthetic(0))).all()
     detecting.close()
 
