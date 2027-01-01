@@ -1135,7 +1135,10 @@ test("a feed the browser cannot stream itself is asked for again after it fails"
     delete (window as any).ManagedMediaSource;
     delete (window as any).WebKitMediaSource;
   });
-  await page.route(/\/hls\/c1\//, (route) => (asked++, route.fulfill({ status: 404, body: "" })));
+  await page.route(/\/hls\/c1\//, (route) => {
+    if (route.request().resourceType() !== "fetch") asked++;
+    return route.fulfill({ status: 404, body: "" });
+  });
   await dashboard(page);
 
   await expect.poll(() => asked, { timeout: 10_000 }).toBeGreaterThan(1);
@@ -3851,8 +3854,8 @@ test("a phone can take or discard a bed photo and send the usual feedback withou
   expect((await sent(page, "review.send")).bed).toBeUndefined();
 });
 
-async function scriptedFeeds(page: Page) {
-  await page.addInitScript(() => {
+async function scriptedFeeds(page: Page, { start = 1000, listed = true } = {}) {
+  await page.addInitScript((start) => {
     const win = window as any;
     for (const source of ["MediaSource", "ManagedMediaSource", "WebKitMediaSource"]) delete win[source];
     const waiting = new WeakMap<HTMLVideoElement, VideoFrameRequestCallback>();
@@ -3864,18 +3867,41 @@ async function scriptedFeeds(page: Page) {
       cancelVideoFrameCallback(this: HTMLVideoElement) {
         waiting.delete(this);
       },
-      getStartDate: () => new Date(win.__startDate),
+      getStartDate: () => new Date(Math.round(win.__startDate / 1000) * 1000),
       load() {},
       play: () => Promise.resolve(),
     });
-    win.__startDate = 1_000_000;
-    win.__present = (selector: string, mediaTime: number) => {
+    win.__startDate = start * 1000;
+    const unread = new Map<string, number>();
+    const count = (url: string, change: number) => {
+      const camera = url.split("/").at(-2)!;
+      unread.set(camera, (unread.get(camera) ?? 0) + change);
+    };
+    const { fetch } = window;
+    window.fetch = (input, init) => {
+      if (String(input).endsWith("/index.m3u8")) count(String(input), 1);
+      return fetch(input, init);
+    };
+    const text = Response.prototype.text;
+    Response.prototype.text = function () {
+      const body = text.call(this);
+      if (this.url.endsWith("/stream.m3u8")) void body.then(() => count(this.url, -1));
+      return body;
+    };
+    win.__present = async (selector: string, mediaTime: number) => {
       const video = document.querySelector<HTMLVideoElement>(selector)!;
+      while (unread.get(video.closest<HTMLElement>("[data-camera]")!.dataset.camera!) !== 0) await new Promise(requestAnimationFrame);
       waiting.get(video)!(0, { mediaTime } as VideoFrameCallbackMetadata);
     };
     win.__media = (selector: string, event: string) => document.querySelector(selector)!.dispatchEvent(new Event(event));
+  }, start);
+  const dated = (date: number) => `#EXT-X-PROGRAM-DATE-TIME:${new Date(date * 1000).toISOString()}\n#EXTINF:1.3,\n${date}.mp4\n`;
+  await page.route(/\/hls\//, (route) => {
+    if (route.request().resourceType() !== "fetch") return route.abort();
+    if (route.request().url().endsWith("/index.m3u8")) return route.fulfill({ body: "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nstream.m3u8\n" });
+    if (!listed) return route.fulfill({ status: 404, body: "" });
+    return route.fulfill({ body: `#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.3,\nfirst.mp4\n${dated(start + 1.3)}${dated(start + 100)}` });
   });
-  await page.route(/\/hls\//, (route) => route.abort());
 }
 
 const HERO_VIDEO = 'section[aria-label$="selected monitor"] video';
@@ -3904,6 +3930,37 @@ test("the risk shown belongs to the picture on screen, not the newest check", as
   await expect(heroRisk(page, "risk 11%")).toBeVisible();
   await present(page, 5.999);
   await expect(heroRisk(page, "risk 92%")).toBeVisible();
+});
+
+for (const start of [1000.4, 1000.6]) {
+  test(`a feed the browser plays itself is dated by its first segment when that began at ${start}`, async ({ page }) => {
+    await scriptedFeeds(page, { start });
+    await dashboard(page, {}, "/monitors/m1");
+    await scored(page, start + 1, 0.11);
+    await present(page, 0.98);
+    await expect(heroRisk(page, "risk unknown")).toBeVisible();
+    await present(page, 1);
+    await expect(heroRisk(page, "risk 11%")).toBeVisible();
+  });
+}
+
+test("a feed whose segments can't be read never shows a risk early", async ({ page }) => {
+  const start = 1000.5;
+  await scriptedFeeds(page, { start, listed: false });
+  await dashboard(page, {}, "/monitors/m1");
+  await scored(page, start + 1, 0.11);
+  await present(page, 0.98);
+  await expect(heroRisk(page, "risk unknown")).toBeVisible();
+  await present(page, 1);
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+});
+
+test("a browser that can't report frames shows the newest check", async ({ page }) => {
+  await scriptedFeeds(page);
+  await page.addInitScript(() => delete (HTMLVideoElement.prototype as any).requestVideoFrameCallback);
+  await dashboard(page, {}, "/monitors/m1");
+  await scored(page, 1005, 0.11);
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
 });
 
 test("a buffering or paused feed holds its risk, and one that reconnects starts again", async ({ page }) => {

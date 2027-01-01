@@ -1,4 +1,4 @@
-import Hls from "hls.js";
+import Hls, { M3U8Parser, type PlaylistLevelType } from "hls.js";
 import { cameraApi } from "./media";
 import { readStored, writeStored } from "./storage";
 import type { Camera } from "./types";
@@ -16,12 +16,21 @@ const PUBLISHERS_KEY = "pg-publishers";
 const PUBLISHED_ELSEWHERE = "another tab on this device is already publishing this camera";
 const LIVE_RESYNC_S = 2;
 const HLS_RETRY_MS = 3000;
+const START_DATE_ROUNDING_S = 0.5;
 
 export const published = new Map<string, () => void>();
 const frameDates = new WeakMap<HTMLVideoElement, (mediaTime: number) => number | undefined>();
 
 export function frameDate(video: HTMLVideoElement, mediaTime: number): number | null {
   return frameDates.get(video)?.(mediaTime) || null;
+}
+
+async function segmentDates(url: string): Promise<number[]> {
+  const index = await fetch(url);
+  const [level] = M3U8Parser.parseMasterPlaylist(await index.text(), index.url).levels;
+  const playlist = await (await fetch(level.url)).text();
+  const { fragments } = M3U8Parser.parseLevelPlaylist(playlist, level.url, 0, "main" as PlaylistLevelType, 0, null);
+  return fragments.map((fragment) => (fragment.programDateTime ?? 0) / 1000);
 }
 
 function loadPublishers(): Record<string, string> {
@@ -58,6 +67,7 @@ export function hlsUrl(path: string): string {
 export function playHls(video: HTMLVideoElement, url: string, onRefused?: () => void): () => void {
   let hls: Hls | null = null;
   let retry: number | undefined;
+  let segments: number[] = [];
   const resume = () => {
     const edge = hls?.liveSyncPosition ?? (video.seekable.length ? video.seekable.end(video.seekable.length - 1) : null);
     if (edge !== null && edge - video.currentTime > LIVE_RESYNC_S) video.currentTime = edge;
@@ -72,14 +82,16 @@ export function playHls(video: HTMLVideoElement, url: string, onRefused?: () => 
   const native = !Hls.isSupported();
   frameDates.set(video, (mediaTime) => {
     if (native) {
-      const start = (video as HTMLVideoElement & { getStartDate?(): Date }).getStartDate?.().getTime();
-      return start && start / 1000 + mediaTime;
+      const rounded = ((video as HTMLVideoElement & { getStartDate?(): Date }).getStartDate?.().getTime() ?? 0) / 1000;
+      const start = segments.find((date) => Math.abs(date - rounded) <= START_DATE_ROUNDING_S);
+      return rounded && (start ?? rounded - START_DATE_ROUNDING_S) + mediaTime;
     }
     return hls?.playingDate ? hls.playingDate.getTime() / 1000 + mediaTime - video.currentTime : undefined;
   });
   const start = () => {
     if (native) {
       video.src = url;
+      void segmentDates(url).then((dates) => (segments = dates), () => undefined);
       return resume();
     }
     hls = new Hls({

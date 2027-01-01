@@ -275,7 +275,7 @@ flowchart LR
 
 Because MediaMTX bursts its buffered GOP on RTSP connect, stream FPS comes from SDP `average_rate` when available (otherwise measured after warm-up; Bambu A1/P1 MJPEG streams are always measured because the raw demuxer reports a dummy 25 fps).
 
-The dashboard uses the HLS `EXT-X-PROGRAM-DATE-TIME` tag to find the last score at or before the picture on screen. The hub uses the video packet's timestamp when available, otherwise the capture time. If you run MediaMTX separately, keep its clock in sync with the hub's.
+The dashboard uses the HLS `EXT-X-PROGRAM-DATE-TIME` tag to find the last score at or before the picture on screen. The hub uses the video packet's timestamp when available, otherwise the capture time. WebKit rounds the native player's start time to the nearest second. The dashboard reads the segment date from the playlist to recover the fraction. If you run MediaMTX separately, keep its clock in sync with the hub's.
 
 Capture is demand-driven: cameras stay awake only while an enabled monitor is watching or an HLS viewer is connected. If MediaMTX crashes and the supervisor restarts it, the hub re-registers all pull paths automatically once it answers.
 

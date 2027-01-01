@@ -19,6 +19,7 @@ export function useShownScores(monitorId: string, videoRef: RefObject<HTMLVideoE
 
   useEffect(() => {
     const video = videoRef.current!;
+    if (!("requestVideoFrameCallback" in video)) return;
     const onFrame: VideoFrameRequestCallback = (_now, { mediaTime }) => {
       const date = frameDate(video, mediaTime);
       const scores = useStore.getState().history[monitorId] ?? NO_SCORES;
