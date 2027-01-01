@@ -535,14 +535,14 @@ async def test_a_result_that_cannot_be_saved_is_still_reported(tmp_path, probe):
 
 async def test_cancelling_twice_still_kills_the_test_process(tmp_path, monkeypatch):
     started: list[ProbeProcess] = []
-    joining = threading.Event()
+    joining, release = threading.Event(), threading.Event()
 
     class Slow(ProbeProcess):
         def __init__(self, data_dir: Path) -> None:
             super().__init__(data_dir)
             started.append(self)
             join = self._process.join
-            self._process.join = lambda timeout=None: (joining.set(), time.sleep(0.1), join(timeout))
+            self._process.join = lambda timeout=None: (joining.set(), release.wait(10), join(timeout))
 
     monkeypatch.setattr(benchmark, "ProbeProcess", Slow)
     benchmarked = Benchmark(tmp_path, FakeStore())
@@ -550,11 +550,13 @@ async def test_cancelling_twice_still_kills_the_test_process(tmp_path, monkeypat
     while not started:
         await asyncio.sleep(0.01)
     task.cancel()
-    await asyncio.to_thread(joining.wait, 10)
+    assert await asyncio.to_thread(joining.wait, 10)
     task.cancel()
+    await asyncio.sleep(0.02)
+    assert not task.done()
+    release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
-    started[0]._process.join()
     assert not started[0]._process.is_alive() and benchmarked.snapshot()["status"] == "cancelled"
 
 
@@ -590,8 +592,8 @@ async def test_heat_is_watched_during_the_test(tmp_path, probe, monkeypatch):
     seen = threading.Event()
 
     def condition() -> dict[str, Any]:
-        reading = next(peak, 70.0)
-        if reading == 85.0:
+        reading = next(peak, None)
+        if reading is None:
             seen.set()
         return {"temperature_c": reading, "throttled": None}
 
@@ -682,6 +684,25 @@ def test_a_failing_worker_does_not_leave_the_others_running(tmp_path, monkeypatc
     probe.open(LIGHT, CPU)
     with pytest.raises(ValueError, match="non-finite"):
         probe.measure(3)
+
+
+def test_a_worker_that_cannot_start_does_not_leave_the_others_waiting(tmp_path, monkeypatch):
+    start_thread, barrier, limit = threading.Thread.start, threading.Barrier, 5.0
+
+    def start(thread: threading.Thread) -> None:
+        if thread.name.startswith("ThreadPoolExecutor") and thread.name.endswith("_1"):
+            raise RuntimeError("can't start new thread")
+        start_thread(thread)
+
+    monkeypatch.setattr(benchmark, "DetectorSession", FakeSession)
+    monkeypatch.setattr(threading, "Barrier", lambda parties: barrier(parties, timeout=limit))
+    monkeypatch.setattr(threading.Thread, "start", start)
+    probe = Probe(tmp_path)
+    probe.open(LIGHT, CPU)
+    began = time.monotonic()
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        probe.measure(2)
+    assert time.monotonic() - began < limit
 
 
 def test_profiles_and_models_share_validation_runs_on_the_same_cpu_split(tiny_models, monkeypatch):

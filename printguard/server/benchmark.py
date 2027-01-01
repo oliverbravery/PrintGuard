@@ -243,7 +243,12 @@ class Probe:
                 busy.discard(worker)
 
         with ThreadPoolExecutor(workers) as pool:
-            samples = [sample for done in pool.map(work, range(workers)) for sample in done]
+            try:
+                running = pool.map(work, range(workers))
+            except BaseException:
+                start.abort()
+                raise
+            samples = [sample for done in running for sample in done]
         return {
             "first_ms": statistics.fmean(first for first, _ in samples),
             "verify_ms": statistics.fmean(verify for _, verify in samples if verify is not None),
@@ -297,9 +302,9 @@ class ProbeProcess:
         return value
 
     async def stop(self) -> None:
-        """Ends the process at once, whatever it's running."""
+        """Kills the test process and waits up to STOP_WAIT_S even if cancelled again."""
         self._process.kill()
-        await asyncio.to_thread(self._process.join, STOP_WAIT_S)
+        await _until_stopped(lambda _: self._process.join(STOP_WAIT_S))
 
 
 class Benchmark:
