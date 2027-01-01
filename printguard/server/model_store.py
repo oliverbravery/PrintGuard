@@ -113,12 +113,12 @@ def matches(path: Path, pinned: dict[str, Any], stop: threading.Event | None = N
 
 
 def _response_start(response: httpx.Response, offset: int, total: int) -> int:
-    """Finds where a download's bytes belong in the file, before any of it is overwritten.
+    """Checks the server's reply before overwriting a partial download.
 
     Args:
         response: The reply, with its body still unread.
-        offset: The offset asked for.
-        total: The size of the whole file.
+        offset: Number of bytes already downloaded.
+        total: Expected file size in bytes.
 
     Returns:
         ``offset``, or 0 if the server sent the whole file.
@@ -183,7 +183,7 @@ class ModelStore:
         board = _board()
         self._estimated_fps = next((rates for name, rates in ESTIMATED_FPS.items() if board.startswith(name)), {})
         self.damage_at_start = self._verify()
-        """Names the files that failed the first check, or None if none did."""
+        """Startup warning for model files that failed verification."""
         self.refresh()
 
     def status(self) -> dict[str, dict[str, Any]]:
@@ -286,7 +286,7 @@ class ModelStore:
 
     @staticmethod
     def _signature(path: Path) -> tuple[int, int, int]:
-        """Identifies a file's contents, raising OSError if it's missing or can't be opened."""
+        """Returns the inode, size and modification time of a readable file."""
         with path.open("rb") as handle:
             described = os.fstat(handle.fileno())
         return described.st_ino, described.st_size, described.st_mtime_ns
@@ -301,8 +301,8 @@ class ModelStore:
         """Hashes each file that has changed since it was last checked.
 
         Returns:
-            A message naming the files that can't be read or aren't the ones
-            PrintGuard expects, or None. Missing files aren't named.
+            A warning listing unreadable or incorrect files, or None.
+            Missing files are expected until the user downloads a model.
         """
         stop = stop or threading.Event()
         damaged = []
@@ -318,9 +318,9 @@ class ModelStore:
             except (FileNotFoundError, NotADirectoryError):
                 continue
             except OSError as exc:
-                logger.warning("%s could not be read: %s", file, logs.describe(exc))
+                logger.warning("could not read %s: %s", file, logs.describe(exc))
             damaged.append(file)
-        return f"These model files are damaged or from another version: {', '.join(damaged)}" if damaged else None
+        return f"PrintGuard couldn't verify {', '.join(damaged)}" if damaged else None
 
     def _missing(self, models: Iterable[str]) -> list[dict[str, Any]]:
         """Lists the files these models still need, with one they share listed once."""
@@ -381,10 +381,10 @@ class ModelStore:
 
     @asynccontextmanager
     async def _source(self, pinned: dict[str, Any], offset: int) -> AsyncIterator[tuple[int, AsyncIterator[bytes]]]:
-        """Opens a file's release asset part way through.
+        """Opens a model file at the requested offset.
 
         Args:
-            pinned: The file, with its size.
+            pinned: File details from the model inventory.
             offset: The bytes already downloaded.
 
         Yields:
@@ -421,7 +421,7 @@ class ModelStore:
                 async with self._source(pinned, offset) as (received, chunks):
                     progress(received)
                     if not received:
-                        # One that can't be opened can still be deleted.
+                        # An unreadable partial can still be replaced.
                         partial.unlink(missing_ok=True)
                     with partial.open("ab") as handle:
                         async for chunk in chunks:
@@ -442,11 +442,11 @@ class ModelStore:
         try:
             intact = await _until_stopped(lambda stop: matches(partial, pinned, stop))
         except OSError as exc:
-            logger.warning("%s could not be read: %s", partial.name, logs.describe(exc))
+            logger.warning("could not read %s: %s", partial.name, logs.describe(exc))
             intact = False
         if not intact:
             partial.unlink(missing_ok=True)
-            raise ValueError("The file was damaged. Download it again.")
+            raise ValueError("PrintGuard couldn't verify the file. Download it again.")
         await _until_stopped(lambda _: self._place(partial, self._root / pinned["file"]))
 
     def _place(self, partial: Path, path: Path) -> None:

@@ -336,11 +336,10 @@ class Engine:
         from, and any other would refuse every edit after it. A hub with no
         saved state installs its updates automatically, while one saved before
         that setting existed keeps installing them by hand until it is turned on.
-        New hubs have Standard 3.3 selected. Hubs saved before the model picker
-        keep Standard 3.2. Light 3.2 keeps Legacy's threshold and streak rule.
-        A missing model stays selected until the user chooses another. A new
-        hub's detection stays off, even with the model downloaded, until the
-        user first puts one to use. Hubs saved before that was recorded already had.
+        New hubs suggest Standard 3.3 but leave detection off until the user
+        starts a model. Upgrades load the saved model if it's installed.
+        Hubs saved before the model picker keep Standard 3.2. Light 3.2
+        keeps Legacy's threshold and streak rule.
         A hub with no saved state has also seen its own version's highlights, so
         only a hub that was updated is shown what's new.
         """
@@ -444,7 +443,7 @@ class Engine:
         return config is None or (model in detector.MODELS and config["profile"] in detector.MODELS[model]["profiles"])
 
     async def _load_detection(self) -> None:
-        """Loads the model the user chose, starting the hub even if it is missing or fails to load."""
+        """Tries to load the chosen model without stopping the hub if it fails."""
         if not self._model_chosen:
             return
         if not self._installed(self.settings["model"]):
@@ -1150,12 +1149,10 @@ class Engine:
         return self._should_watch(monitor) or (monitor_on(monitor) and printer is not None and printer.reported_status in ("paused", "preparing"))
 
     async def _install_update_when_idle(self) -> None:
-        """Restarts into a downloaded update while the hub installs its own, once no monitor holds a print and no benchmark or model download is running.
+        """Installs a desktop update once the grace period ends and the hub is idle.
 
-        The user gets a while to restart into it themselves first, so an idle
-        hub does not restart the moment the download lands under someone
-        reading the dashboard. Switching off either automatic installs or the
-        daily check stops it, since the dashboard shows them as one switch.
+        Automatic restarts wait for monitored prints, benchmarks and model
+        downloads. The user can still install the update straight away.
         """
         if not (self.settings["auto_update"] and self.settings["update_check"]) or not self._ready_update() or time.time() < self._install_update_after:
             return
@@ -2720,7 +2717,7 @@ class Engine:
         await asyncio.wait({self._install})
 
     async def _cmd_models_rescan(self, message: dict[str, Any]) -> None:
-        """Checks for models added to or removed from the data directory, warning of any damaged file.
+        """Checks the model folder and warns about files that fail verification.
 
         Raises:
             RuntimeError: If a benchmark or a download is running.

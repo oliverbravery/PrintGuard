@@ -387,7 +387,7 @@ async def test_damaged_download_is_deleted_and_never_installed(hub: Hub, release
     whole = CONTENTS[WEIGHTS]
     release.assets[hub.asset.name] = whole[:-1] + bytes([whole[-1] ^ 1])
     store = hub.store()
-    with pytest.raises(ValueError, match="damaged"):
+    with pytest.raises(ValueError, match="couldn't verify"):
         await hub.install(store)
     assert list(hub.folder.iterdir()) == []
     assert store.installed(HEAVY) is False
@@ -398,7 +398,7 @@ async def test_damaged_download_is_deleted_and_never_installed(hub: Hub, release
 
 async def test_oversized_download_is_refused(hub: Hub, release: Release) -> None:
     release.assets[hub.asset.name] += b"x" * 50_000
-    with pytest.raises(ValueError, match="damaged"):
+    with pytest.raises(ValueError, match="couldn't verify"):
         await hub.install(hub.store())
     assert list(hub.folder.iterdir()) == []
 
@@ -448,7 +448,7 @@ async def test_wrong_file_is_refused_until_an_install_replaces_it(hub: Hub, loca
     hub.weights.write_bytes(content)
     store = hub.store()
     assert store.installed(HEAVY) is False
-    with pytest.raises(ValueError, match="damaged or from another version: heavy-3.3/d2dense8.onnx"):
+    with pytest.raises(ValueError, match="couldn't verify heavy-3.3/d2dense8.onnx"):
         store.rescan()
     assert hub.weights.read_bytes() == content
     await hub.install(store)
@@ -579,8 +579,8 @@ async def test_an_unreadable_file_only_takes_its_own_model_out_until_it_is_repai
     _break(monkeypatch, hub.weights, step, code)
     store = hub.store()
     assert [model for model in (*MODELS, *PREVIOUS_FILES) if not store.installed(model)] == [HEAVY]
-    assert store.damage_at_start == f"These model files are damaged or from another version: {WEIGHTS}"
-    with pytest.raises(ValueError, match=f"damaged or from another version: {WEIGHTS}$"):
+    assert store.damage_at_start == f"PrintGuard couldn't verify {WEIGHTS}"
+    with pytest.raises(ValueError, match=f"couldn't verify {WEIGHTS}$"):
         store.rescan()
     await hub.install(store)
     assert store.installed(HEAVY) and hub.store().damage_at_start is None
@@ -594,7 +594,7 @@ async def test_a_file_that_stops_opening_is_no_longer_installed(hub: Hub, local_
     _break(monkeypatch, hub.weights, "open", code)
     store.refresh()
     assert [model for model in (*MODELS, *PREVIOUS_FILES) if not store.installed(model)] == [HEAVY]
-    with pytest.raises(ValueError, match="damaged"):
+    with pytest.raises(ValueError, match="couldn't verify"):
         store.rescan()
     await hub.install(store)
     assert store.installed(HEAVY)
@@ -631,7 +631,7 @@ async def test_a_finished_download_that_cannot_be_read_is_deleted(hub: Hub, rele
     hub.partial.write_bytes(CONTENTS[WEIGHTS])
     _break(monkeypatch, hub.partial, "read", errno.EIO)
     store = hub.store()
-    with pytest.raises(ValueError, match="damaged"):
+    with pytest.raises(ValueError, match="couldn't verify"):
         await hub.install(store)
     assert not hub.partial.exists() and not store.installed(HEAVY)
     await hub.install(store)

@@ -475,7 +475,7 @@ async def test_a_damaged_model_file_is_noticed_at_start_and_the_others_still_run
     target.unlink()
     target.write_bytes(b"cut short")
     platform = ServerPlatform(tiny_models, "http://localhost:9997", "rtsp://localhost:8554")
-    assert platform.take_notices() == [Notice(f"These model files are damaged or from another version: {damaged}")]
+    assert platform.take_notices() == [Notice(f"PrintGuard couldn't verify {damaged}")]
     await platform.configure(_detector_settings())
     await platform.close()
 

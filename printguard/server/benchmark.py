@@ -384,7 +384,7 @@ class Benchmark:
             self._state = self._blank("idle", "", 0)
 
     async def _save(self, identity: str, result: dict[str, Any], diagnostics: dict[str, Any]) -> None:
-        """Saves a result, keeping the last one if it's cancelled. Nothing is awaited once the file is replaced."""
+        """Keeps the last result on disk until the new one is ready to replace it."""
         partial = self._path.with_suffix(".tmp")
         try:
             await _until_stopped(lambda _: partial.write_text(json.dumps({"identity": identity, "result": result, "diagnostics": diagnostics})))
@@ -395,19 +395,17 @@ class Benchmark:
     def snapshot(self) -> dict[str, Any]:
         """Describes the test that's running, or the last one that finished.
 
-        A test that was cancelled or failed leaves the results and run ID of
-        the one before it. ``skipped`` has a failed test's own reasons.
+        Failed and cancelled tests keep the last completed results and run ID.
+        On failure, ``skipped`` lists the reasons from the failed test.
         """
         return dict(self._state)
 
     async def run(self, camera_count: int, install: list[str], cameras: list[dict[str, Any]], progress: Progress) -> dict[str, Any]:
         """Tests each model on each device and recommends one for every priority.
 
-        Every installed 3.3 model is tested, and one that's missing is only
-        downloaded if it's in ``install``. Cancelling the task stops the test
-        at once. The outcome is only reported once the test process has stopped
-        and the result is saved, with nothing awaited after it, so whoever
-        hears of it can apply it or start another test.
+        Tests installed 3.3 models and downloads only those in ``install``.
+        Report the outcome last so the dashboard can apply a result or
+        start another test immediately.
 
         Args:
             camera_count: How many cameras to test for.
@@ -468,9 +466,12 @@ class Benchmark:
             raise
 
     async def _models(self, install: list[str], skipped: list[dict[str, str]], report: Callable[..., None]) -> list[str]:
-        """Installs the requested models and lists the ones the hub can test, adding why the others can't be to ``skipped``.
+        """Installs the requested models and records why any were skipped.
 
         Skip Heavy if Standard failed to install. Its test needs Standard's timings.
+
+        Returns:
+            The models the hub can test.
 
         Raises:
             NothingTested: The download needs more space or no model can run.
@@ -509,7 +510,7 @@ class Benchmark:
     async def _test(
         self, cameras: list[dict[str, Any]], install: list[str], skipped: list[dict[str, str]], report: Callable[..., None]
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Times every model on every device, adding what fails to ``skipped`` with its reason.
+        """Times each model on each device and records any failures in ``skipped``.
 
         Returns:
             What the dashboard is told, and the raw readings kept in the file.

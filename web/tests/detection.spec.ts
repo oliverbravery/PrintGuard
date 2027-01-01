@@ -225,8 +225,8 @@ test("a download can be cancelled and carried on, and says why it failed", async
   await answer(page, empty({ install: install({ status: "cancelled" }), downloads: partly }, "light-3.3"), req_id);
   await expect(page.getByText(/^Download cancelled/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Resume download (24 MB left)" })).toBeFocused();
-  await answer(page, empty({ install: install({ status: "error", error: "The file was damaged. Download it again." }) }, "light-3.3"));
-  await expect(page.getByText("Download failed. The file was damaged. Download it again.")).toBeVisible();
+  await answer(page, empty({ install: install({ status: "error", error: "PrintGuard couldn't verify the file. Download it again." }) }, "light-3.3"));
+  await expect(page.getByText("Download failed. PrintGuard couldn't verify the file. Download it again.")).toBeVisible();
   await page.getByRole("button", { name: "Download (40 MB)" }).click();
   expect(await sent(page, "models.install")).toMatchObject({ model: "light-3.3" });
 });
@@ -315,8 +315,8 @@ test("a run shows its progress, can be cancelled, and leaves the current model a
 });
 
 test("a failed run says why", async ({ page }) => {
-  await dashboard(page, { engine: withModel("standard-3.3", { detection: detection({ benchmark: untested({ status: "error", error: "a print is running" }) }) }) }, "/settings/detection");
-  await expect(page.getByRole("status").filter({ hasText: "a print is running" })).toBeVisible();
+  await dashboard(page, { engine: withModel("standard-3.3", { detection: detection({ benchmark: untested({ status: "error", error: "The disk filled up." }) }) }) }, "/settings/detection");
+  await expect(page.getByRole("status").filter({ hasText: "The disk filled up" })).toHaveText("The benchmark stopped. The disk filled up.");
 });
 
 for (const [name, over] of [["no earlier results", { candidates: [], recommendations: untested().recommendations }], ["earlier results", {}], ["out of date results", { stale: true }]] satisfies [string, Partial<Benchmark>][]) {
@@ -328,9 +328,9 @@ for (const [name, over] of [["no earlier results", { candidates: [], recommendat
   });
 }
 
-for (const [status, message] of [["cancelled", "Benchmark cancelled."], ["error", "The benchmark stopped. a monitor started"]] as const) {
+for (const [status, message] of [["cancelled", "Benchmark cancelled."], ["error", "The benchmark stopped. Free up space on the hub or choose fewer models."]] as const) {
   test(`a run that ends as ${status} keeps the last completed test`, async ({ page }) => {
-    await dashboard(page, { engine: withModel("standard-3.3", { detection: tested({ status, error: status === "error" ? "a monitor started" : null }) }, { inference }) }, "/settings/detection");
+    await dashboard(page, { engine: withModel("standard-3.3", { detection: tested({ status, error: status === "error" ? "Free up space on the hub or choose fewer models" : null }) }, { inference }) }, "/settings/detection");
     await expect(page.getByText(`${message} Showing your last completed test.`)).toBeVisible();
     await expect(page.getByText(/Benchmark complete/)).toHaveCount(0);
     await card(page, "Light").click();
@@ -613,7 +613,7 @@ for (const width of [390, 1280]) {
     await answer(page, withModel("standard", { version: "3.3.0", detection: tested() }, { whats_new_seen: "3.2.0" }));
     const news = page.getByRole("dialog", { name: "What's new" });
     await expect(news.getByRole("heading", { name: "Choose a detection model" })).toBeVisible();
-    await expect(news.getByText(/I removed Legacy/)).toContainText("I've kept your settings for Light 3.2");
+    await expect(news.getByText(/I removed Legacy/)).toContainText("kept its settings for Light 3.2");
     await expect(news.getByText("Two out of three")).toHaveCount(0);
     await news.getByRole("button", { name: /Show Standard/ }).click();
     await news.getByRole("button", { name: "Use recommendation" }).click();

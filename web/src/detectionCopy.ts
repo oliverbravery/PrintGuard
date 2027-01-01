@@ -19,11 +19,11 @@ export const COPY = {
   levels: ["Quietest", "Quieter", "Balanced", "More sensitive", "Most sensitive"],
   run: "Run benchmark",
   cancel: "Cancel",
-  staysInUse: "The test won't switch models.",
+  staysInUse: "The test won't start detection or switch models.",
   chooseTitle: "Choose a detection model",
-  whatsNew: "Models are now separate downloads. Check a model is running before your next print. I removed Legacy. If you used it, I've kept your settings for Light 3.2.",
+  whatsNew: "If your model isn't installed, download it here and select it before your next print. I removed Legacy and kept its settings for Light 3.2.",
 
-  introPage: "I'd start with Standard. Download it and choose Use Standard, or run the benchmark to see which model suits your hub.",
+  introPage: "I'd start with Standard. Download it and click Use Standard, or run the benchmark and click Use recommendation.",
   priority: "Priority",
   priorityHints: {
     speed: "Get as many checks a second as possible on your slowest camera.",
@@ -38,7 +38,7 @@ export const COPY = {
   lastTest: "Showing your last completed test.",
   stale: "Your cameras have changed. Run the benchmark again.",
   slowed: "Heat or low power may have slowed the test. Check the power supply and let the hub cool before trying again.",
-  failed: (error: string) => `The benchmark stopped. ${error}`,
+  failed: (error: string) => `The benchmark stopped. ${error.replace(/([^.!?])$/, "$1.")}`,
   isRecommended: (model: string) => `${model} is recommended.`,
   estimatedRate: (rate: string, cameras: number) => `Expect about ${rate} checks/s${cameras > 1 ? " on your slowest camera" : ""}.`,
   caughtMore: (change: string, other: string) => `It caught ${change} more failures than ${other} on my saved prints.`,
