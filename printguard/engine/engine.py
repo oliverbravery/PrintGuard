@@ -2525,19 +2525,20 @@ class Engine:
         return self._benchmark is not None and not self._benchmark.done()
 
     def _monitoring_wanted(self) -> bool:
-        """Whether a monitor needs the hardware now, or will once a print that is starting shows up."""
-        return bool(self._starting) or self._monitored_print() is not None or any(map(self._holds_a_print, self.monitors.values()))
+        """Whether detection or a print takes priority over the benchmark."""
+        return bool(self._starting) or self._monitored_print() is not None or any(map(self._watching, self.monitors.values()))
 
     def _yield_to_monitoring(self) -> None:
         """Stops a benchmark as soon as a monitor needs the hardware."""
         if self._benchmarking and not self._benchmark.cancelling() and self._monitoring_wanted():
             self._benchmark.cancel()
-            self.emit({"event": "warning", "message": "The benchmark stopped so PrintGuard could monitor a print.", "recovered": False})
+            self.emit({"event": "warning", "message": "The benchmark stopped because a monitor needs to check a print.", "recovered": False})
 
     async def _cmd_benchmark_start(self, message: dict[str, Any]) -> None:
-        """Starts measuring the detectors in the background, while no monitor needs the hardware.
+        """Starts the benchmark if detection and monitored printers are idle.
 
-        Its progress is in ``detection.benchmark`` of the state event.
+        A camera on its own can stay on until a model loads. The state
+        event reports progress in ``detection.benchmark``.
 
         Raises:
             ValueError: The model list is invalid, there's

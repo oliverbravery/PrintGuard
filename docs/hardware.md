@@ -28,7 +28,9 @@ PrintGuard [shares processing time](architecture.md#scheduling-inference) across
 
 ### Benchmarking your hub
 
-Open Detection in Settings and choose Benchmark while your monitors are idle. You can also run it during setup or from What's new. Starting detection stops the test.
+Open Detection in Settings and choose Benchmark. You can also run it during setup or from What's new.
+
+Wait for any prints to finish and stop detection first. If you only use a camera and haven't loaded a model yet, you can leave the monitor on.
 
 1. Pick a priority. You can change it afterwards without running the test again.
 2. Tick any models you want to download. PrintGuard tests the 3.3 models you've already installed. Include Standard to test Heavy.

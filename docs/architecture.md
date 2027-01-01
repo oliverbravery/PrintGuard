@@ -373,7 +373,9 @@ Use `models.cancel` to stop a download and `models.rescan` to check files copied
 
 ### Running a benchmark
 
-`benchmark.start` tests the installed 3.3 models. Pass an optional `install` list of model IDs to download first. Starting detection stops the test. To cancel it yourself, send `benchmark.cancel` with the current `run_id`.
+`benchmark.start` tests the installed 3.3 models. Pass an optional `install` list of model IDs to download first. To cancel the test, send `benchmark.cancel` with the current `run_id`.
+
+The hub won't start a benchmark while it's checking frames, starting a print or waiting for a monitored printer to finish. If any of these happen during the test, the hub stops it. A monitor without a linked printer only blocks the test once a model is running.
 
 The hub times the same synthetic frames on each setup with all workers busy. Timing includes rotation, cropping, brightness, contrast and sharpening. Each worker runs at least three full checks unless the round times out. The [throughput estimate](hardware.md#benchmarking-your-hub) divides the worker count by the mean seconds per check, weighted by how often the second stage ran on saved prints.
 

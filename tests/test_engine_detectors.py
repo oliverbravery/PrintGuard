@@ -680,6 +680,22 @@ async def test_monitoring_comes_before_a_benchmark(quick) -> None:
         assert len([event for event in _of(events, "warning") if "benchmark stopped" in event["message"]]) == 1
 
 
+async def test_a_camera_without_a_model_can_be_benchmarked_until_a_linked_printer_prints(quick) -> None:
+    platform = without_models()
+    start = {"cmd": "benchmark.start", "install": ["standard-3.3"]}
+    async with running_engine(platform, [15.0]) as (engine, events):
+        await engine.request(start)
+        await engine.request({"cmd": "settings.update", "patch": {"theme": "dark"}})
+        await asyncio.sleep(0.2)
+        assert loaded(engine) is None and platform.benchmark_state["status"] == "running"
+        await _linked_monitor(engine, platform, "Printing")
+        await until(lambda: platform.benchmark_state["status"] == "cancelled")
+        assert [event["message"] for event in _of(events, "warning") if "benchmark" in event["message"]] == ["The benchmark stopped because a monitor needs to check a print."]
+        with pytest.raises(RuntimeError, match="stop monitoring"):
+            await engine.request(start)
+    assert len(platform.benchmark_calls) == 1
+
+
 async def test_stopping_the_hub_stops_its_benchmark() -> None:
     platform = on_model()
     async with running_engine(platform, []) as (engine, _):
