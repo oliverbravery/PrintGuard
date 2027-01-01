@@ -2196,7 +2196,7 @@ class Engine:
         if not monitor_on(updated):
             self.bed_photos.pending.pop(message["id"], None)
         vote = self.watchdog.uses_vote(updated)
-        rule_changed = vote != self.watchdog.uses_vote(existing) or (not vote and updated["consecutive"] != existing["consecutive"])
+        rule_changed = vote != self.watchdog.uses_vote(existing) or (not vote and self._alert_rule(updated)["consecutive"] != self._alert_rule(existing)["consecutive"])
         if not monitor_watching(updated, self.printers):
             self.watchdog.stand_down(updated["id"])
         elif rule_changed or self.alert_threshold(updated) != self.alert_threshold(existing):
