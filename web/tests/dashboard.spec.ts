@@ -3871,6 +3871,8 @@ async function scriptedFeeds(page: Page, { start = 1000, listed = true } = {}) {
       load() {},
       play: () => Promise.resolve(),
     });
+    win.__paused = false;
+    Object.defineProperty(HTMLMediaElement.prototype, "paused", { get: () => win.__paused });
     win.__startDate = start * 1000;
     const unread = new Map<string, number>();
     const count = (url: string, change: number) => {
@@ -3908,6 +3910,8 @@ const HERO_VIDEO = 'section[aria-label$="selected monitor"] video';
 const present = (page: Page, mediaTime: number, selector = HERO_VIDEO) =>
   page.evaluate(([selector, mediaTime]) => (window as any).__present(selector, mediaTime), [selector, mediaTime] as const);
 const media = (page: Page, event: string) => page.evaluate(([selector, event]) => (window as any).__media(selector, event), [HERO_VIDEO, event] as const);
+const setPaused = (page: Page, paused: boolean) => page.evaluate((paused) => ((window as any).__paused = paused), paused);
+const scoresOf = (page: Page, id: string) => page.evaluate((id) => ((window as any).__pg.getState().history[id] ?? []).map((point: any) => point.score), id);
 const scored = (page: Page, frame_ts: number, score: number, monitor_id = "m1") =>
   emit(page, { event: "result", monitor_id, ts: frame_ts + 0.3, frame_ts, score });
 const heroRisk = (page: Page, text: string) => page.getByRole("region", { name: /selected monitor$/ }).getByRole("img", { name: text, exact: true });
@@ -4052,4 +4056,111 @@ test("a feed taken down while a dialog covers it stops dating the risk", async (
   await expect(page.getByRole("dialog")).toBeVisible();
   await present(page, 1.1);
   await expect(risk).toHaveAttribute("aria-label", "risk 92%");
+});
+
+test("a late check of the frame on screen shows without another frame, and later ones wait", async ({ page }) => {
+  await scriptedFeeds(page);
+  await dashboard(page, {}, "/monitors/m1");
+  await scored(page, 1001, 0.07);
+  await present(page, 5);
+  await expect(heroRisk(page, "risk 7%")).toBeVisible();
+
+  await media(page, "waiting");
+  await scored(page, 1005, 0.95);
+  await expect(heroRisk(page, "risk 95%")).toBeVisible();
+  await scored(page, 1006, 0.23);
+  await expect.poll(() => scoresOf(page, "m1")).toEqual([0.07, 0.95, 0.23]);
+  await expect(heroRisk(page, "risk 95%")).toBeVisible();
+
+  await present(page, 6);
+  await expect(heroRisk(page, "risk 23%")).toBeVisible();
+});
+
+test("a feed that can't autoplay shows the newest check until it plays, then holds its risk when paused", async ({ page }) => {
+  await scriptedFeeds(page);
+  await dashboard(page, {}, "/monitors/m1");
+  await setPaused(page, true);
+  await scored(page, 1001, 0.11);
+  await present(page, 1);
+  await scored(page, 1060, 0.9);
+  await expect(heroRisk(page, "risk 90%")).toBeVisible();
+
+  await setPaused(page, false);
+  await media(page, "playing");
+  await present(page, 1.1);
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+
+  await setPaused(page, true);
+  await media(page, "pause");
+  await scored(page, 1061, 0.8);
+  await expect.poll(() => scoresOf(page, "m1")).toEqual([0.11, 0.9, 0.8]);
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+
+  await setPaused(page, false);
+  await media(page, "playing");
+  await present(page, 61);
+  await expect(heroRisk(page, "risk 80%")).toBeVisible();
+});
+
+const bothMonitors = (settings = {}, over = {}) => {
+  const base = engine({ cameras: [camera(), camera({ id: "c2", name: "Garage" })], monitors: [monitor(over), monitor({ id: "m2", name: "Voron", camera_id: "c2" })] });
+  return { event: "state", ...base, settings: { ...base.settings, ...settings } };
+};
+const fewerViews = { inference: { provider: "cpu", threads: 1, workers: 1, profile: "fewer" } };
+const everyView = { inference: { ...fewerViews.inference, profile: "normal" } };
+
+for (const { change, settings = {}, over = {}, others } of [
+  { change: "model", settings: { model: "light" }, others: [] },
+  { change: "inference profile", settings: fewerViews, others: [] },
+  { change: "camera", over: { camera_id: "c2" }, others: [0.33] },
+]) {
+  test(`changing the ${change} drops the scores made before it`, async ({ page }) => {
+    await page.addInitScript(() => delete (HTMLVideoElement.prototype as any).requestVideoFrameCallback);
+    await dashboard(page, {}, "/monitors/m1");
+    await emit(page, bothMonitors());
+    await page.evaluate(() => (window as any).__pg.setState({ historyData: { m1: { now: 1001, buckets: [], snaps: [], alerts: [], stats: {} } } }));
+    await scored(page, 1001, 0.95);
+    await scored(page, 1001, 0.33, "m2");
+    await emit(page, bothMonitors(everyView));
+    await expect(heroRisk(page, "risk 95%")).toBeVisible();
+
+    await emit(page, bothMonitors(settings, over));
+    await expect(heroRisk(page, "risk unknown")).toBeVisible();
+    expect(await scoresOf(page, "m2")).toEqual(others);
+    expect(await page.evaluate(() => Object.keys((window as any).__pg.getState().historyData))).toEqual(["m1"]);
+
+    await emit(page, bothMonitors());
+    await scored(page, 1002, 0.95);
+    await emit(page, bothMonitors(settings, { ...over, result: { ts: 1003.3, frame_ts: 1003, score: 0.12 } }));
+    await expect(heroRisk(page, "risk 12%")).toBeVisible();
+    expect(await scoresOf(page, "m1")).toEqual([0.12]);
+  });
+}
+
+test("scores the hub has forgotten are dropped for that monitor only", async ({ page }) => {
+  await dashboard(page, {}, "/monitors/m1");
+  await emit(page, bothMonitors({}, { result: { ts: 1001.3, frame_ts: 1001, score: 0.95 } }));
+  await scored(page, 1001, 0.33, "m2");
+  expect(await scoresOf(page, "m1")).toEqual([0.95]);
+  await emit(page, bothMonitors());
+  expect(await scoresOf(page, "m1")).toEqual([]);
+  expect(await scoresOf(page, "m2")).toEqual([0.33]);
+});
+
+test("a camera change keeps its scores until the hub accepts it", async ({ page }) => {
+  await dashboard(page, {}, "/monitors/m1");
+  await emit(page, bothMonitors());
+  await scored(page, 1001, 0.95);
+  await page.evaluate(() => {
+    const store = (window as any).__pg.getState();
+    store.updateMonitor("m1", { camera_id: "c2" });
+    store.flushUpdates();
+  });
+  await emit(page, bothMonitors());
+  expect(await page.evaluate(() => (window as any).__pg.getState().engine.monitors[0].camera_id)).toBe("c2");
+  expect(await scoresOf(page, "m1")).toEqual([0.95]);
+
+  const { req_id } = await sent(page, "monitor.update");
+  await emit(page, { ...bothMonitors({}, { camera_id: "c2" }), req_id });
+  expect(await scoresOf(page, "m1")).toEqual([]);
 });

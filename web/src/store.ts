@@ -38,6 +38,18 @@ function appendScore(history: Record<string, ScorePoint[]>, monitorId: string, p
   return { ...history, [monitorId]: [...points, point].slice(-HISTORY_LIMIT) };
 }
 
+function scoringChanged(before: EngineState | null, now: EngineState, monitor: Monitor): boolean {
+  const previous = before?.monitors.find(({ id }) => id === monitor.id);
+  if (!before || !previous) return false;
+  const profileOf = ({ settings }: EngineState) => settings.inference?.profile ?? "normal";
+  return (
+    before.settings.model !== now.settings.model ||
+    profileOf(before) !== profileOf(now) ||
+    previous.camera_id !== monitor.camera_id ||
+    Boolean(previous.result && !monitor.result)
+  );
+}
+
 function saveBase64(filename: string, base64: string, type: string) {
   const url = URL.createObjectURL(new Blob([Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))], { type }));
   const anchor = document.createElement("a");
@@ -264,6 +276,7 @@ export const useStore = create<PgStore>((set, get) => {
           location.reload();
           return;
         }
+        const previousSnapshot = lastSnapshot;
         lastSnapshot = server;
         const optimistic = event.req_id == null ? get().optimistic : settle(get().optimistic, event.req_id);
         const acknowledged = Object.keys(get().optimistic).filter((key) => !(key in optimistic));
@@ -277,6 +290,7 @@ export const useStore = create<PgStore>((set, get) => {
         const engine = Object.keys(optimistic).length ? applyOptimistic(server, optimistic) : server;
         let history = get().history;
         for (const monitor of server.monitors) {
+          if (scoringChanged(previousSnapshot, server, monitor)) history = withoutKeys(history, [monitor.id]);
           if (monitor.result) history = appendScore(history, monitor.id, monitor.result);
         }
         applyTheme(engine.settings?.theme ?? "system", engine.settings?.themes ?? [], engine.settings?.glass);

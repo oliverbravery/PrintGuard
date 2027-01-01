@@ -20,18 +20,29 @@ export function useShownScores(monitorId: string, videoRef: RefObject<HTMLVideoE
   useEffect(() => {
     const video = videoRef.current!;
     if (!("requestVideoFrameCallback" in video)) return;
-    const onFrame: VideoFrameRequestCallback = (_now, { mediaTime }) => {
-      const date = frameDate(video, mediaTime);
+    let shownDate: number | null = null;
+    const follow = () => {
       const scores = useStore.getState().history[monitorId] ?? NO_SCORES;
-      setShownTs(date === null ? null : (scores[countUpTo(scores, date + DATE_ROUNDING_S) - 1]?.frame_ts ?? BEFORE_ANY_SCORE));
+      setShownTs(shownDate === null ? null : (scores[countUpTo(scores, shownDate + DATE_ROUNDING_S) - 1]?.frame_ts ?? BEFORE_ANY_SCORE));
+    };
+    const show = (date: number | null) => {
+      shownDate = date;
+      follow();
+    };
+    const onFrame: VideoFrameRequestCallback = (_now, { mediaTime }) => {
+      if (shownDate !== null || !video.paused) show(frameDate(video, mediaTime));
       request = video.requestVideoFrameCallback(onFrame);
     };
-    const onPlaying = () => setShownTs((ts) => ts ?? BEFORE_ANY_SCORE);
-    const onEmptied = () => setShownTs(null);
+    const onPlaying = () => show(shownDate ?? BEFORE_ANY_SCORE);
+    const onEmptied = () => show(null);
     let request = video.requestVideoFrameCallback(onFrame);
+    const unsubscribe = useStore.subscribe((now, before) => {
+      if (now.history[monitorId] !== before.history[monitorId]) follow();
+    });
     video.addEventListener("playing", onPlaying);
     video.addEventListener("emptied", onEmptied);
     return () => {
+      unsubscribe();
       video.cancelVideoFrameCallback(request);
       video.removeEventListener("playing", onPlaying);
       video.removeEventListener("emptied", onEmptied);

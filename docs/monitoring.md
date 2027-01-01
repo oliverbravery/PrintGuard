@@ -118,7 +118,7 @@ Lower Detection rate to reduce CPU use on a shared server or Raspberry Pi. Check
 
 The risk bar and graph follow the picture. If the video is a few seconds behind, you might get an alert before you see the fault.
 
-If your browser can't report frame times, you see the latest score. In Safari the score can lag by up to a second if PrintGuard can't read the segment dates.
+If you see Tap to play or your browser can't report frame times, you see the latest score. In Safari the score can lag by up to a second if PrintGuard can't read the segment dates.
 
 The graph shows the last 240 readings, about 48 seconds at five updates a second. Click **History** for the full record.
 

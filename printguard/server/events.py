@@ -84,9 +84,8 @@ class ConflatedEventQueue:
     def put(self, event: dict[str, Any]) -> None:
         """Queues an event, conflating replaceable state and result updates.
 
-        A command's state is newer than a tick's state still waiting, so it
-        drops that one, which would otherwise be delivered after it and undo
-        the command on screen until the next tick.
+        A command replaces any queued snapshot. Each snapshot drops outdated
+        scores but keeps matching results for plugins that use their timings.
         """
         if self._overflowed.is_set():
             return
@@ -95,6 +94,9 @@ class ConflatedEventQueue:
             self._events.clear()
             return
         kind = event.get("event")
+        if kind == "state" and self._results:
+            latest = {(monitor["id"], monitor["camera_id"], monitor["result"]["ts"]) for monitor in event.get("monitors", []) if monitor["result"]}
+            self._results = {key: result for key, result in self._results.items() if (key, result["camera_id"], result["ts"]) in latest}
         if kind == "result":
             self._results[event["monitor_id"]] = event
         elif kind == "state" and event.get("req_id") is None:

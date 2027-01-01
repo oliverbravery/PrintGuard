@@ -196,7 +196,7 @@ Fields inside `state_event()` ([`engine/engine.py`](../printguard/engine/engine.
 | `integrations`, `notifiers` | Adapter schemas driving UI forms |
 | `plugin_permissions`, `plugin_events`, `plugin_event_permissions`, `plugin_oauth_callback`, `plugin_platforms`, `plugin_assets` | Shared plugin sandbox policy |
 
-[`server/events.py`](../printguard/server/events.py) gives each WebSocket its own queue: ordered events and command responses flush first without dropping, while slow clients conflate ticker `state` snapshots and per-monitor `result` events.
+[`server/events.py`](../printguard/server/events.py) gives each WebSocket its own queue. Alerts and command replies go first. If a client falls behind, the queue keeps the latest `state` snapshot and drops any pending `result` it supersedes.
 
 Each WebSocket command runs in its own task, up to 16 per tab. You can still pause a print while a camera stream opens. Updates that don't yield finish in order.
 
