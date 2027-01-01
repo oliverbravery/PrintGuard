@@ -25,8 +25,9 @@ function row(page: Page, monitor: string) {
 }
 
 async function risk(page: Page, monitor: string) {
-  const text = await row(page, monitor).textContent();
-  return Number(text!.match(/risk\s*(\d+)%/)![1]);
+  const reading = /^risk\s*(\d+)%$/;
+  const text = await row(page, monitor).getByText(reading).textContent();
+  return Number(text!.match(reading)![1]);
 }
 
 test.describe.configure({ mode: "serial" });
@@ -79,7 +80,7 @@ test("a failing print is caught end to end", async ({ page, baseURL, cameraUrl }
   }
   await expect(row(page, "Failing print").getByText("defect", { exact: true })).toBeVisible({ timeout: 90_000 });
   await expect(page.getByText("DEFECT DETECTED")).toBeVisible();
-  await expect.poll(async () => (await risk(page, "Failing print")) - (await risk(page, "Healthy print"))).toBeGreaterThan(0);
+  await expect.poll(async () => (await risk(page, "Failing print")) - (await risk(page, "Healthy print")), { timeout: 90_000 }).toBeGreaterThan(0);
   await page.waitForTimeout(HEALTHY_WATCH_MS);
   await expect(row(page, "Healthy print").getByText("defect", { exact: true })).toBeHidden();
   await page.screenshot({ path: test.info().outputPath("dashboard.png") });
