@@ -551,12 +551,13 @@ class Unreadable(io.FileIO):
 
 
 def _break(monkeypatch: pytest.MonkeyPatch, path: Path, step: str, code: int) -> None:
-    """Fails one step of reading the file at a path, until another file replaces it."""
-    broken = os.stat(path).st_ino
+    """Keep a link to the broken file so its replacement can't reuse the inode."""
+    broken = path.with_suffix(".broken")
+    broken.hardlink_to(path)
     real = {name: getattr(Path, name) for name in ("open", "stat")}
 
     def failing(name: str, self: Path, *args: Any, **kwargs: Any) -> Any:
-        if self != path or not os.path.exists(path) or os.stat(path).st_ino != broken:
+        if self != path or not os.path.exists(path) or not os.path.samefile(path, broken):
             return real[name](self, *args, **kwargs)
         if step == "read" and name == "open":
             return Unreadable(path)
