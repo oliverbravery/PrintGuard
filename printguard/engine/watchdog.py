@@ -94,10 +94,12 @@ class _Check:
     Attributes:
         alert: The alert, which takes the diagnosis when there is one.
         pending: Whether its push waits for the verdict.
+        wanted: The action the alert called for.
     """
 
     alert: dict[str, Any]
     pending: bool
+    wanted: str
 
 
 @dataclass(eq=False)
@@ -1181,7 +1183,7 @@ class Watchdog:
             requested = selection["identify"] or (wait and selection["verify"])
             if requested and not watch.check and now - watch.last_checked >= NOTIFY_COOLDOWN_S:
                 watch.last_checked = now
-                watch.check = _Check(alert, wait)
+                watch.check = _Check(alert, wait, wanted)
                 self._schedule(f"checking an alert for '{monitor['name']}'", self._verify(monitor, selection, watch, watch.check, score, frame, image))
                 if wait:
                     return
@@ -1241,7 +1243,7 @@ class Watchdog:
             covering = ("none", "pause", "cancel", "failed") if "unconfirmed" in check.alert else ("none",)
             last_push = max(self._last_notified.get((mid, action), float("-inf")) for action in covering)
             if check.pending and current["notify"] and time.monotonic() - last_push >= NOTIFY_COOLDOWN_S:
-                await self._push(monitor, score, check.alert, "none", image)
+                await self._push(monitor, score, check.alert, check.wanted, image)
         finally:
             watch.check = None
 

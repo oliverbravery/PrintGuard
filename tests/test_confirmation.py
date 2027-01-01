@@ -376,3 +376,18 @@ async def test_a_camera_loss_pause_is_sent_even_if_the_print_cannot_be_checked(u
         break_reads(platform, how)
         engine.watchdog._pause_for_lost_camera(engine.monitors[mid], offline=True, stalled=False)
         await until(lambda: actions(platform))
+
+
+@pytest.mark.parametrize("action", ["pause", "cancel", "none"])
+@pytest.mark.parametrize("verdict", ["confirmed", "unavailable", "dismissed"])
+async def test_a_checked_alert_with_no_second_frame_says_which_action_was_not_sent(quick, verdict: str, action: str) -> None:
+    check = AsyncMock(side_effect=RuntimeError("no answer")) if verdict == "unavailable" else AsyncMock(return_value=verdict)
+    platform = with_verifier(check)
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await verified(engine, platform, on_defect=action)
+        await score(engine, mid, 0.9, 100.0)
+        await until(lambda: _of(events, "alert") and not engine.watchdog.responding and not engine.watchdog.watch_of(engine.monitors[mid]).check)
+        assert check.await_count == 1 and not actions(platform)
+    bodies = [request["headers"]["Message"] for request in platform.http_requests if request["url"] == "http://ntfy/topic"]
+    sent = "Alert only: no printer action configured" if action == "none" else f"No {action} sent. A second frame didn't confirm the failure. Check the printer"
+    assert bodies == ([] if verdict == "dismissed" else [sent])
