@@ -313,7 +313,7 @@ class Printer:
 
     @property
     def identified(self) -> bool:
-        """Whether its last answer named the print it is on, which one that never named its print does not have to."""
+        """Whether the printer still reports the job name, if it ever gave one for this print."""
         return self._last_job is None or bool(self.device_state and self.device_state.get("job"))
 
     def observe(self, state: dict[str, Any]) -> bool:

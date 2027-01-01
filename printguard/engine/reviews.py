@@ -157,10 +157,10 @@ class Review:
         frames: The kept frames in capture order. A bed photo has its capture
             stage instead of a score. Print frames have their id, time, score,
             kind (alert, streak, spike, near, spaced or added from the
-            recording), stored size and ``Scoring``. An alert frame has its
-            action, whether no second frame confirmed it and, after a pause,
-            where that pause got to, a frame that built an alert names it, and
-            an added frame has the label it was added with.
+            recording), stored size and ``Scoring``. Alert frames record the
+            action, the status of any pause and ``unconfirmed`` if no second
+            frame confirmed the fault. Earlier frames that triggered the alert
+            carry its ID. Manually added frames keep their original label.
         underway: Whether the printer has reported the print past 0%, which
             spaced frames and near misses wait for.
         outcome: How the print ended, as far as its printer said.

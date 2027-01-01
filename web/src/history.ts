@@ -44,7 +44,7 @@ export function groupBuckets(buckets: HistoryBucket[], period: Period, now: numb
 const ALERT_OUTCOMES: Record<string, string> = {
   pause: "print paused",
   cancel: "print cancelled",
-  failed: "the printer did not take the command",
+  failed: "printer action failed",
 };
 
 function alertOutcome(action: string): string {

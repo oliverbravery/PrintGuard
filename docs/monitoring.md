@@ -28,9 +28,11 @@ Unconfirmed alerts appear in History. Their cooldown only silences other unconfi
 
 [Second opinion](../plugins/second-opinion) can [check an alert](notifications.md#checking-an-alert) before PrintGuard sends a notification or acts on the printer. A [pause on camera loss](notifications.md#faults-and-the-grace-period) works separately.
 
+After waiting for a frame or a verifier, PrintGuard checks the same print is still running. If the printer stops reporting the job name, PrintGuard tries again. If it still can't tell, it reports the failed action without sending the command. Printers that never report a job name still work.
+
 ### After an upgrade
 
-If you're coming from 3.2 or earlier, the old app or Docker image held your model. Replacing it removes those files. You can [copy them across before updating](deployment.md#installing-models-offline) or download your model again under Detection in Settings. Check it's running before your next print.
+If you're coming from 3.2 or earlier, your model came with the app or Docker image. PrintGuard remembers your choice and loads it at startup if you [copied the 3.2 files across](deployment.md#installing-models-offline). Otherwise, download and select a model under Detection in Settings before your next print.
 
 I removed Legacy in 3.3. If you had it selected, your hub keeps your threshold, consecutive count and runtime for Light 3.2.
 
@@ -121,7 +123,7 @@ The selected monitor shows its live risk bar under the feed, above a sparkline o
 | Stat tiles | Average and peak score, percentage of frames above threshold, total frames scored, alerts fired and watch time |
 | Risk per period | Risk score over the last 1 hour, 6 hours, 24 hours or all stored buckets |
 | Prints | Finished prints kept from this monitor, with frame counts and review status (prints still running aren't shown yet) |
-| Risky moments | Every alert snapshot captured by this monitor |
+| Risky moments | Alert snapshots, including any where a second frame didn't confirm the fault |
 
 Watch time counts whole minutes of active monitoring; any gap longer than 30 seconds (such as standby or a camera outage) is excluded.
 

@@ -1069,11 +1069,9 @@ class Watchdog:
         """Reads a printer again, waiting no longer than DEVICE_POLL_S.
 
         Returns:
-            Whether its answer tells which print it is on. A status the adapter
-            cannot place does only when it comes with a job, as a Prusa showing
-            a warning over a running print gives. An answer that leaves out
-            the name of a print that had one does not, since the next print may
-            have started.
+            Whether the reply identifies the print. Once the printer gives a
+            job name, omitting it could hide a change of print. An unknown
+            status also requires a name, as on a Prusa showing a warning.
         """
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(DEVICE_POLL_S):

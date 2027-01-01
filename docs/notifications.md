@@ -42,7 +42,7 @@ Dismissed alerts still appear on the dashboard and in History. MQTT and other pl
 
 ### How long a check takes
 
-With a 3.3 model, PrintGuard waits for [a second frame](monitoring.md#how-a-defect-becomes-an-alert) before asking a plugin to check a pause or cancellation. If no frame confirms the fault, the plugin can still check the notification.
+With a 3.3 model, PrintGuard waits for [a second frame](monitoring.md#how-a-defect-becomes-an-alert) before asking a plugin to check a pause or cancellation. If no frame confirms the fault, the notification says which action PrintGuard skipped. The plugin can still dismiss it.
 
 Your print carries on while the plugin verifies an alert. PrintGuard waits up to 20 seconds by default. Set Wait up to between 10 and 60 seconds for the next check. The hub runs two checks at once, so time in the queue counts towards the limit.
 
@@ -52,7 +52,7 @@ If the model's unsure, the picture is missing or the check fails or times out, P
 
 PrintGuard drops a pending pause or cancellation if the print stops, another one starts or you switch off detection. The notification tells you the printer was left alone.
 
-After waiting for a frame or plugin, PrintGuard checks the same print is still running. If it can't read the status after retrying, it reports the failed action without sending the command.
+If PrintGuard [can't tell which print is running](monitoring.md#how-a-defect-becomes-an-alert) after retrying, it reports the failed action without sending the command.
 
 Some slicers start counting layers from one for each object on the plate. If the layer number goes backwards, PrintGuard treats it as a new print only if progress also drops or reads zero. This works even if you're printing the same file again.
 
@@ -89,7 +89,7 @@ Checks on the same print start at least 30 seconds apart. A monitor set to pause
 | Recovery | The fault clears | Sent quietly on channels that support quiet notices (see [Channels](#channels)) |
 | Plugin notice | Sent by a [plugin](plugins.md) with `alert:send` permission | The plugin's title and message, no snapshot, sent quietly like a recovery |
 
-If the monitor is set to Alert only, the notification says the print is still running. For a pause or cancellation, PrintGuard makes up to three attempts over 45 seconds. Elegoo printers get up to 135 seconds because a Centauri Carbon 2 finishes its current move before replying.
+For a pause or cancellation, PrintGuard makes up to three attempts over 45 seconds. Elegoo printers get up to 135 seconds because a Centauri Carbon 2 finishes its current move before replying.
 
 If the print has finished or the printer is already paused when asked to pause, PrintGuard counts the action as done. Stopping detection or choosing a less disruptive action also applies to pending retries. If the command fails, the notification names the last command PrintGuard tried, even if you've since switched to Alert only.
 

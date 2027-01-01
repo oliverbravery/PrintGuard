@@ -2514,7 +2514,7 @@ test("a print that kept no frames is not offered for review, and a snapshot is o
   await expect.poll(asked).toBeGreaterThan(onOpening);
 
   await sheet.getByRole("button", { name: /Snapshot at 90% risk/ }).click();
-  const enlarged = page.getByRole("dialog", { name: /90% · 40s ago, the printer did not take the command/ });
+  const enlarged = page.getByRole("dialog", { name: /90% · 40s ago, printer action failed/ });
   await expect(enlarged.getByRole("button", { name: "Close snapshot" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(enlarged).toBeHidden();
