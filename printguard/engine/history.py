@@ -85,7 +85,7 @@ class MonitorHistory:
         }
         return {
             "buckets": buckets,
-            "snaps": [{key: s[key] for key in ("id", "ts", "score", "action", "diagnosis") if key in s} for s in snaps],
+            "snaps": [{key: s[key] for key in ("id", "ts", "score", "action", "diagnosis", "unconfirmed") if key in s} for s in snaps],
             "alerts": list(self.alerts),
             "stats": stats,
         }

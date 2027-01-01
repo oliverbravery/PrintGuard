@@ -391,3 +391,24 @@ async def test_a_checked_alert_with_no_second_frame_says_which_action_was_not_se
     bodies = [request["headers"]["Message"] for request in platform.http_requests if request["url"] == "http://ntfy/topic"]
     sent = "Alert only: no printer action configured" if action == "none" else f"No {action} sent. A second frame didn't confirm the failure. Check the printer"
     assert bodies == ([] if verdict == "dismissed" else [sent])
+
+
+async def test_history_marks_the_unconfirmed_alerts_and_keeps_the_mark_through_a_restart(quick) -> None:
+    async def snaps(engine: Engine, mid: str) -> list[tuple[float, bool | None]]:
+        [history] = [event for event in await engine.request({"cmd": "history.get", "monitor_id": mid}) if event["event"] == "history"]
+        return [(snap["score"], snap.get("unconfirmed")) for snap in history["snaps"]]
+
+    platform = on_model()
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await pausing(engine, platform, cooldown_s=600)
+        for risk, captured in ((0.8, 100.0), (0.85, 110.0)):
+            await score(engine, mid, risk, captured)
+            await until(lambda: not engine.watchdog.responding)
+        assert len(_of(events, "alert")) == 1, "the second is only recorded"
+        await score(engine, mid, 0.9, 120.0)
+        await score(engine, mid, 0.9, 120.3)
+        await until(lambda: actions(platform) and not engine.watchdog.responding)
+        expected = [(0.8, True), (0.85, True), (0.9, None)]
+        assert await snaps(engine, mid) == expected
+    async with running_engine(platform, []) as (restarted, _):
+        assert await snaps(restarted, mid) == expected
