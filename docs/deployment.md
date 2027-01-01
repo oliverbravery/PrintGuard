@@ -226,7 +226,14 @@ If you're updating the 3.2 Docker container, you can keep your current model. Be
 docker exec printguard sh -c 'mkdir -p /data/models/standard && cp /app/models/standard/* /data/models/standard/'
 ```
 
-For Light, change `standard` to `light` throughout. On a 3.2 desktop install, copy the `light` or `standard` folder from the app's `models` folder into `models` under [your data directory](#your-data-and-backups). Check the model is running under Detection in Settings after updating.
+For Light, change `standard` to `light` throughout.
+
+On desktop, copy the `light` or `standard` folder into `models` under [your data directory](#your-data-and-backups) before updating.
+
+- On macOS, right-click PrintGuard, choose Show Package Contents and open `Contents/Resources/models`.
+- On Windows, open `_internal\models` beside `PrintGuard.exe`. The 3.2 Windows build used different line endings in `metadata.json`, so the file won't pass verification. Replace the copy in your data directory with [light-metadata.json](https://github.com/oliverbravery/PrintGuard/releases/download/models-3.3/light-metadata.json) or [standard-metadata.json](https://github.com/oliverbravery/PrintGuard/releases/download/models-3.3/standard-metadata.json) and name it `metadata.json`.
+
+After updating, check which model is running under Detection in Settings.
 
 For a new install, download the files you need from the [models release](https://github.com/oliverbravery/PrintGuard/releases/tag/models-3.3) on a machine with internet access. Keep the [licences](../models/LICENSE.md) with them. Choose files by the start of each filename.
 
