@@ -26,7 +26,7 @@ On the same [saved prints](docs/hardware.md#how-i-tested-them), Standard 3.3 cau
 | Good prints flagged | 3.7% | 2.6% | 3.0% |
 | Checks per second on my Raspberry Pi 5 | 36.6 | 14.4 | 1.6 |
 
-I'd start with Standard. Heavy caught more failures, but one frame took 2.3 seconds on my Pi. I measured speed separately with test images. [Benchmark your hub](docs/hardware.md#benchmarking-your-hub) to see how often it can check each camera.
+I'd start with Standard. Heavy caught more failures, but one frame took 2.3 seconds on my Pi. I measured speed separately with test images. [Benchmark your hub](docs/hardware.md#benchmarking-your-hub) to see how many frames a second it can check with each model.
 
 Built with DINOv3. The hub downloads [the models you choose](docs/hardware.md#detection-models) from GitHub Releases. Once installed, they work offline.
 

@@ -22,7 +22,8 @@ for (const count of [0, 3]) {
     const cameras = Array.from({ length: count }, (_, i) => camera({ id: `c${i}`, max_fps: 1.6 }));
     await dashboard(page, { engine: withModel("standard-3.3", { cameras, monitors: [] }) }, "/settings/detection");
     await expect(card(page, "Standard")).toContainText("Speed unknown");
-    await expect(card(page, "Heavy")).toContainText("~1.1");
+    await expect(card(page, "Heavy")).toContainText("Speed unknown");
+    await expect(card(page, "Heavy")).not.toContainText("1.1");
     await page.getByRole("button", { name: "Benchmark", exact: true }).click();
     await expect(page).toHaveURL(/#\/settings\/detection\/benchmark$/);
     await expect(page.getByRole("combobox")).toHaveCount(0);

@@ -232,7 +232,7 @@ function Picker({
           {DETECTORS.map((model) => {
             const [caught, flagged] = ratesOf(model)[levelOf(model)];
             const result = candidateOf(model);
-            const { installed, blocked, estimated_fps } = downloads[model];
+            const { installed, blocked } = downloads[model];
             const isRecommended = result !== undefined && result === recommended;
             const fastest = peaks.find((item) => item.model === model);
             return (
@@ -249,8 +249,8 @@ function Picker({
                   : result ? COPY.testedHere
                   : COPY.untested
                 }
-                speed={fastest ? fastest.checks_per_second.toFixed(1) : estimated_fps === null ? undefined : `~${estimated_fps.toFixed(1)}`}
-                unit={fastest ? COPY.checks : estimated_fps === null ? COPY.unknownSpeed : COPY.estimatedChecks}
+                speed={fastest?.checks_per_second.toFixed(1)}
+                unit={fastest ? COPY.checks : COPY.unknownSpeed}
                 caught={caught}
                 flagged={flagged}
                 onSelect={() => selected !== model && setPicked(model)}

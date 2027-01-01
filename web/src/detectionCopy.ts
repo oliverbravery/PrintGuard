@@ -21,7 +21,7 @@ export const COPY = {
   chooseTitle: "Choose a detection model",
   whatsNew: "If your model isn't installed, download it here and select it before your next print. I removed Legacy and kept its settings for Light 3.2.",
 
-  introPage: "I'd start with Standard. Download it and click Use Standard, or run the benchmark and click Use recommendation.",
+  introPage: "I'd start with Standard. Select it, then click Download and Use Standard. You can also run the benchmark to compare models.",
   priority: "Priority",
   priorityHints: {
     speed: "Check as many frames a second as possible.",
@@ -47,7 +47,6 @@ export const COPY = {
   hubSpeed: "Maximum checks per second across the hub",
   selectedSetup: "Selected setup",
   checks: "checks/s",
-  estimatedChecks: "checks/s est.",
   caught: "Failures caught",
   flagged: "Good prints flagged",
   savedPrints: "These percentages come from my saved prints.",
@@ -55,7 +54,7 @@ export const COPY = {
   slowest: "Slowest frame",
   twice: "Saved frames checked twice",
   fullCheck: (time: string) => `Checking a frame twice took ${time} on average.`,
-  heavyEstimate: (rate: number) => `About ${Number(rate.toFixed(2))} checks/s based on my tests on similar hardware.`,
+  heavyEstimate: (rate: number) => `I got ${Number(rate.toFixed(2))} checks/s with one camera on similar hardware.`,
   heavyUnknown: "I don't have a speed estimate for this hardware.",
   space: (required: string, free: string) => `${required} needed, ${free} free.`,
   downloadOf: (model: string) => `${model} download`,
