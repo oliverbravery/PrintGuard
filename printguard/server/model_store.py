@@ -8,6 +8,7 @@ import hashlib
 import itertools
 import logging
 import os
+import re
 import shutil
 import threading
 from contextlib import asynccontextmanager, contextmanager, suppress
@@ -48,6 +49,7 @@ SPARE_BYTES = 64 * 1024 * 1024
 """Space an install leaves free, so the hub can still save its settings."""
 
 CPU_INFO = Path("/proc/cpuinfo")
+CONTENT_RANGE = re.compile(r"bytes (\d+)-(\d+)/(\d+|\*)", re.IGNORECASE)
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +112,34 @@ def matches(path: Path, pinned: dict[str, Any], stop: threading.Event | None = N
     return digest.hexdigest() == pinned["sha256"]
 
 
+def _response_start(response: httpx.Response, offset: int, total: int) -> int:
+    """Finds where a download's bytes belong in the file, before any of it is overwritten.
+
+    Args:
+        response: The reply, with its body still unread.
+        offset: The offset asked for.
+        total: The size of the whole file.
+
+    Returns:
+        ``offset``, or 0 if the server sent the whole file.
+
+    Raises:
+        httpx.HTTPError: The reply is an error, a web page or the wrong part of the file.
+    """
+    response.raise_for_status()
+    start = end = 0
+    if response.status_code == httpx.codes.OK:
+        end = total
+    elif response.status_code == httpx.codes.PARTIAL_CONTENT:
+        part = CONTENT_RANGE.fullmatch(response.headers.get("Content-Range", f"bytes {offset}-{total - 1}/{total}"))
+        if part and int(part[1]) == offset and part[3] in ("*", str(total)):
+            start, end = offset, int(part[2]) + 1
+    length = str(end - start)
+    if not start < end <= total or "html" in response.headers.get("Content-Type", "").lower() or response.headers.get("Content-Length", length) != length:
+        raise httpx.RemoteProtocolError("The server didn't send the model file")
+    return start
+
+
 async def _until_stopped(work: Callable[[threading.Event], Any]) -> Any:
     """Runs work on a thread and, however often it's cancelled, waits for the thread to stop.
 
@@ -152,8 +182,8 @@ class ModelStore:
         self._busy = threading.Lock()
         board = _board()
         self._estimated_fps = next((rates for name, rates in ESTIMATED_FPS.items() if board.startswith(name)), {})
-        if damaged := self._verify():
-            logger.warning("these model files aren't the ones PrintGuard expects: %s", ", ".join(damaged))
+        self.damage_at_start = self._verify()
+        """Names the files that failed the first check, or None if none did."""
         self.refresh()
 
     def status(self) -> dict[str, dict[str, Any]]:
@@ -202,8 +232,8 @@ class ModelStore:
             RuntimeError: An install is running.
         """
         with self._exclusive():
-            if damaged := self._verify():
-                raise ValueError(f"These model files are damaged or from another version: {', '.join(damaged)}")
+            if damage := self._verify():
+                raise ValueError(damage)
 
     async def install(self, model: str, progress: Callable[[float], None]) -> None:
         """Downloads the files a model still needs, doing nothing if it's already installed.
@@ -256,31 +286,41 @@ class ModelStore:
 
     @staticmethod
     def _signature(path: Path) -> tuple[int, int, int]:
-        described = path.stat()
+        """Identifies a file's contents, raising OSError if it's missing or can't be opened."""
+        with path.open("rb") as handle:
+            described = os.fstat(handle.fileno())
         return described.st_ino, described.st_size, described.st_mtime_ns
 
     def _is_verified(self, file: str) -> bool:
         path = self._root / file
-        return path.is_file() and self._verified.get(path) == self._signature(path)
+        with suppress(OSError):
+            return path in self._verified and self._verified[path] == self._signature(path)
+        return False
 
-    def _verify(self, stop: threading.Event | None = None) -> list[str]:
+    def _verify(self, stop: threading.Event | None = None) -> str | None:
         """Hashes each file that has changed since it was last checked.
 
         Returns:
-            The files that aren't the ones PrintGuard expects.
+            A message naming the files that can't be read or aren't the ones
+            PrintGuard expects, or None. Missing files aren't named.
         """
         stop = stop or threading.Event()
         damaged = []
         for file, pinned in self._inventory.items():
             path = self._root / file
-            if stop.is_set() or not path.is_file() or self._is_verified(file):
+            if stop.is_set() or self._is_verified(file):
                 continue
-            signature = self._signature(path)
-            if matches(path, pinned, stop):
-                self._verified[path] = signature
-            else:
-                damaged.append(file)
-        return damaged
+            try:
+                signature = self._signature(path)
+                if matches(path, pinned, stop):
+                    self._verified[path] = signature
+                    continue
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError as exc:
+                logger.warning("%s could not be read: %s", file, logs.describe(exc))
+            damaged.append(file)
+        return f"These model files are damaged or from another version: {', '.join(damaged)}" if damaged else None
 
     def _missing(self, models: Iterable[str]) -> list[dict[str, Any]]:
         """Lists the files these models still need, with one they share listed once."""
@@ -292,9 +332,11 @@ class ModelStore:
         return path.with_name(f"{path.name}.part")
 
     def _received(self, pinned: dict[str, Any]) -> int:
-        """Returns the resume offset, ignoring oversized partial files."""
-        partial = self._partial(pinned["file"])
-        size = partial.stat().st_size if partial.is_file() else 0
+        """Returns the resume offset, ignoring partial files that are oversized or can't be opened."""
+        try:
+            _, size, _ = self._signature(self._partial(pinned["file"]))
+        except OSError:
+            return 0
         return size if size <= pinned["bytes"] else 0
 
     def _size(self, models: Iterable[str]) -> tuple[int, int]:
@@ -338,16 +380,17 @@ class ModelStore:
         return shutil.disk_usage(self._root).free
 
     @asynccontextmanager
-    async def _source(self, asset: str, offset: int) -> AsyncIterator[tuple[int, AsyncIterator[bytes]]]:
-        """Opens a release asset part way through.
+    async def _source(self, pinned: dict[str, Any], offset: int) -> AsyncIterator[tuple[int, AsyncIterator[bytes]]]:
+        """Opens a file's release asset part way through.
 
         Args:
-            asset: The asset's name.
+            pinned: The file, with its size.
             offset: The bytes already downloaded.
 
         Yields:
             Where the bytes begin, which is 0 if the server ignored the offset, and the bytes.
         """
+        asset = asset_name(pinned["file"])
         if self._feed:
             with (Path(self._feed) / asset).open("rb") as handle:
                 handle.seek(offset)
@@ -358,8 +401,7 @@ class ModelStore:
             httpx.AsyncClient(follow_redirects=True, timeout=DOWNLOAD_TIMEOUT_S) as client,
             client.stream("GET", f"{RELEASE_URL}/{asset}", headers=headers) as response,
         ):
-            response.raise_for_status()
-            yield offset if response.status_code == httpx.codes.PARTIAL_CONTENT else 0, response.aiter_raw(CHUNK_BYTES)
+            yield _response_start(response, offset, pinned["bytes"]), response.aiter_raw(CHUNK_BYTES)
 
     async def _fetch(self, pinned: dict[str, Any], progress: Callable[[int], None]) -> None:
         """Downloads one file, moving it into place once it's checked and synced.
@@ -376,9 +418,12 @@ class ModelStore:
         offset = self._received(pinned)
         try:
             if offset < total:
-                async with self._source(asset_name(pinned["file"]), offset) as (received, chunks):
+                async with self._source(pinned, offset) as (received, chunks):
                     progress(received)
-                    with partial.open("ab" if received else "wb") as handle:
+                    if not received:
+                        # One that can't be opened can still be deleted.
+                        partial.unlink(missing_ok=True)
+                    with partial.open("ab") as handle:
                         async for chunk in chunks:
                             received += len(chunk)
                             if received > total:
@@ -394,8 +439,13 @@ class ModelStore:
                 raise
             partial.unlink(missing_ok=True)
             raise RuntimeError("The disk filled up. Free some space and try again.") from exc
-        if not await _until_stopped(lambda stop: matches(partial, pinned, stop)):
-            partial.unlink()
+        try:
+            intact = await _until_stopped(lambda stop: matches(partial, pinned, stop))
+        except OSError as exc:
+            logger.warning("%s could not be read: %s", partial.name, logs.describe(exc))
+            intact = False
+        if not intact:
+            partial.unlink(missing_ok=True)
             raise ValueError("The file was damaged. Download it again.")
         await _until_stopped(lambda _: self._place(partial, self._root / pinned["file"]))
 

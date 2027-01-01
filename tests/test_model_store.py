@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import hashlib
+import io
 import os
 import shutil
 import threading
@@ -19,6 +20,7 @@ from typing import Any
 import httpx
 import pytest
 import stage_models
+from test_state_file import needs_an_unprivileged_user
 from tiny_models import repin
 
 from printguard.engine.detector import HEAVY, MODELS, STANDARD, synthetic
@@ -52,6 +54,7 @@ class Release:
         self.cut_after: int | None = None
         self.stall = False
         self.status = 200
+        self.headers: dict[str, str] = {}
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -59,9 +62,9 @@ class Release:
         if request.url.host == "github.com":
             return httpx.Response(302, headers={"Location": f"https://storage.test/{asset}"})
         if self.status != 200:
-            return httpx.Response(self.status)
+            return httpx.Response(self.status, headers=self.headers, content=b"<html>Sign in</html>")
         start = int(request.headers["Range"].removeprefix("bytes=").removesuffix("-")) if self.ranges and "Range" in request.headers else 0
-        return httpx.Response(206 if start else 200, stream=Body(self, self.assets[asset][start:]))
+        return httpx.Response(206 if start else 200, headers=self.headers, stream=Body(self, self.assets[asset][start:]))
 
     def asked_for(self) -> list[str]:
         """Lists the pinned URLs requested, in order."""
@@ -281,6 +284,72 @@ async def test_download_that_ends_early_without_an_error_is_kept(hub: Hub, relea
     assert store.installed(HEAVY) is True
 
 
+@pytest.mark.parametrize(
+    ("ranges", "headers"),
+    [
+        (False, {"Content-Type": "text/html; charset=utf-8"}),
+        (False, {"Content-Type": "Application/XHTML+xml"}),
+        (False, {"Content-Length": "21"}),
+        (True, {"Content-Type": "text/html"}),
+        (True, {"Content-Length": "299999"}),
+        (True, {"Content-Range": "bytes 0-299998/299999"}),
+        (True, {"Content-Range": "bytes 100000-299998/300000"}),
+        (True, {"Content-Range": "bytes 100000-299999/*"}),
+        (True, {"Content-Range": "bytes 100000-99999/299999"}),
+        (True, {"Content-Range": "bytes */299999"}),
+        (True, {"Content-Range": "bytes 100000-199999/299999", "Content-Length": "199999"}),
+    ],
+)
+async def test_a_reply_that_is_not_the_file_never_touches_a_partial_download(hub: Hub, release: Release, ranges: bool, headers: dict[str, str]) -> None:
+    hub.partial.write_bytes(CONTENTS[WEIGHTS][:100_000])
+    release.ranges, release.headers = ranges, headers
+    store = hub.store()
+    with pytest.raises(RuntimeError, match="didn't send the model file"):
+        await hub.install(store)
+    assert hub.partial.read_bytes() == CONTENTS[WEIGHTS][:100_000]
+    release.ranges, release.headers = True, {}
+    await hub.install(store)
+    assert release.requests[-1].headers["Range"] == "bytes=100000-"
+    assert store.installed(HEAVY)
+
+
+@pytest.mark.parametrize("status", [203, 204])
+async def test_only_a_whole_or_partial_reply_is_downloaded(hub: Hub, release: Release, status: int) -> None:
+    hub.partial.write_bytes(CONTENTS[WEIGHTS][:100_000])
+    release.status = status
+    with pytest.raises(RuntimeError, match="didn't send the model file"):
+        await hub.install(hub.store())
+    assert hub.partial.stat().st_size == 100_000
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Content-Range": "bytes 100000-299998/299999", "Content-Length": "199999", "Content-Type": "application/octet-stream"},
+        {"Content-Range": "Bytes 100000-299998/*"},
+    ],
+)
+async def test_a_reply_that_describes_the_rest_of_the_file_resumes_it(hub: Hub, release: Release, headers: dict[str, str]) -> None:
+    hub.partial.write_bytes(CONTENTS[WEIGHTS][:100_000])
+    release.headers = headers
+    store = hub.store()
+    await hub.install(store)
+    assert store.installed(HEAVY)
+
+
+async def test_a_server_can_send_less_of_the_file_than_was_asked_for(hub: Hub, release: Release) -> None:
+    hub.partial.write_bytes(CONTENTS[WEIGHTS][:100_000])
+    release.headers = {"Content-Range": "bytes 100000-199999/299999", "Content-Length": "100000"}
+    release.assets[hub.asset.name] = CONTENTS[WEIGHTS][:200_000]
+    store = hub.store()
+    with pytest.raises(RuntimeError, match="cut off"):
+        await hub.install(store)
+    assert hub.partial.read_bytes() == CONTENTS[WEIGHTS][:200_000]
+    release.headers, release.assets[hub.asset.name] = {}, CONTENTS[WEIGHTS]
+    await hub.install(store)
+    assert store.installed(HEAVY)
+
+
 async def test_local_feed_resumes_a_partial_download(hub: Hub, local_feed: Release) -> None:
     store = hub.store()
     hub.partial.write_bytes(hub.asset.read_bytes()[:120_000])
@@ -467,6 +536,108 @@ async def test_a_damaged_shared_file_takes_both_models_out_until_one_is_repaired
     assert store.status()[STANDARD]["download_bytes"] == len(CONTENTS[SHARED[0]])
     await hub.install(store, STANDARD)
     assert store.installed(STANDARD) and store.installed(HEAVY)
+
+
+class Unreadable(io.FileIO):
+    """A file on a failing card, which opens and then can't be read."""
+
+    def read(self, size: int = -1) -> bytes:
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+
+def _break(monkeypatch: pytest.MonkeyPatch, path: Path, step: str, code: int) -> None:
+    """Fails one step of reading the file at a path, until another file replaces it."""
+    broken = os.stat(path).st_ino
+    real = {name: getattr(Path, name) for name in ("open", "stat")}
+
+    def failing(name: str, self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self != path or not os.path.exists(path) or os.stat(path).st_ino != broken:
+            return real[name](self, *args, **kwargs)
+        if step == "read" and name == "open":
+            return Unreadable(path)
+        if step == name:
+            raise OSError(code, os.strerror(code), str(path))
+        return real[name](self, *args, **kwargs)
+
+    for name in real:
+        monkeypatch.setattr(Path, name, lambda self, *args, _name=name, **kwargs: failing(_name, self, *args, **kwargs))
+
+
+FAULTS = [("open", errno.EACCES), ("open", errno.EIO), ("stat", errno.EACCES), ("stat", errno.EIO), ("read", errno.EIO)]
+
+
+@pytest.mark.parametrize(("step", "code"), FAULTS)
+async def test_an_unreadable_file_only_takes_its_own_model_out_until_it_is_repaired(
+    hub: Hub, local_feed: Release, monkeypatch: pytest.MonkeyPatch, step: str, code: int
+) -> None:
+    hub.put(*CONTENTS)
+    _break(monkeypatch, hub.weights, step, code)
+    store = hub.store()
+    assert [model for model in (*MODELS, *PREVIOUS_FILES) if not store.installed(model)] == [HEAVY]
+    assert store.damage_at_start == f"These model files are damaged or from another version: {WEIGHTS}"
+    with pytest.raises(ValueError, match=f"damaged or from another version: {WEIGHTS}$"):
+        store.rescan()
+    await hub.install(store)
+    assert store.installed(HEAVY) and hub.store().damage_at_start is None
+    assert hub.weights.read_bytes() == CONTENTS[WEIGHTS]
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EIO])
+async def test_a_file_that_stops_opening_is_no_longer_installed(hub: Hub, local_feed: Release, monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    hub.put(*CONTENTS)
+    store = hub.store()
+    _break(monkeypatch, hub.weights, "open", code)
+    store.refresh()
+    assert [model for model in (*MODELS, *PREVIOUS_FILES) if not store.installed(model)] == [HEAVY]
+    with pytest.raises(ValueError, match="damaged"):
+        store.rescan()
+    await hub.install(store)
+    assert store.installed(HEAVY)
+
+
+@needs_an_unprivileged_user
+def test_a_closed_folder_does_not_stop_the_hub(hub: Hub) -> None:
+    hub.put(*CONTENTS)
+    hub.folder.chmod(0)
+    try:
+        store = hub.store()
+        assert [model for model in (*MODELS, *PREVIOUS_FILES) if not store.installed(model)] == [HEAVY]
+        assert WEIGHTS in store.damage_at_start
+    finally:
+        hub.folder.chmod(0o755)
+    store.rescan()
+    assert store.installed(HEAVY)
+
+
+@pytest.mark.parametrize("size", [100_000, len(CONTENTS[WEIGHTS])])
+@pytest.mark.parametrize(("step", "code"), [("open", errno.EACCES), ("open", errno.EIO)])
+async def test_a_partial_download_that_cannot_be_opened_starts_again(
+    hub: Hub, release: Release, monkeypatch: pytest.MonkeyPatch, step: str, code: int, size: int
+) -> None:
+    hub.partial.write_bytes(CONTENTS[WEIGHTS][:size])
+    _break(monkeypatch, hub.partial, step, code)
+    store = hub.store()
+    assert store.status()[HEAVY]["resumable"] is False
+    await hub.install(store)
+    assert "Range" not in release.requests[-1].headers and store.installed(HEAVY)
+
+
+async def test_a_finished_download_that_cannot_be_read_is_deleted(hub: Hub, release: Release, monkeypatch: pytest.MonkeyPatch) -> None:
+    hub.partial.write_bytes(CONTENTS[WEIGHTS])
+    _break(monkeypatch, hub.partial, "read", errno.EIO)
+    store = hub.store()
+    with pytest.raises(ValueError, match="damaged"):
+        await hub.install(store)
+    assert not hub.partial.exists() and not store.installed(HEAVY)
+    await hub.install(store)
+    assert store.installed(HEAVY)
+
+
+def test_missing_files_are_not_damage(hub: Hub) -> None:
+    store = hub.store()
+    assert store.damage_at_start is None
+    shutil.rmtree(hub.models)
+    store.rescan()
 
 
 @pytest.mark.parametrize(

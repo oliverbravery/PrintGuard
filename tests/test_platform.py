@@ -35,6 +35,7 @@ from test_state_file import needs_an_unprivileged_user
 
 from printguard.engine import detector, reports, vision
 from printguard.engine.engine import Engine
+from printguard.engine.platform import Notice
 from printguard.server import inference as server_inference
 from printguard.server.inference import (
     DetectorSession,
@@ -464,6 +465,25 @@ async def test_the_benchmark_and_model_store_are_reached_through_the_platform(tm
     await platform.close()
 
     assert rescanned == ["files", "benchmark"] and progress == [{"progress": 0.5, "asked": (2, ["heavy-3.3"], [{"width": 848}])}]
+
+
+@pytest.mark.parametrize("damaged", ["light/metadata.json", "standard-3.3/first-middle-features.onnx"])
+async def test_a_damaged_model_file_is_noticed_at_start_and_the_others_still_run(
+    tiny_models: Path, unvalidated: None, damaged: str
+) -> None:
+    target = tiny_models / "models" / damaged
+    target.unlink()
+    target.write_bytes(b"cut short")
+    platform = ServerPlatform(tiny_models, "http://localhost:9997", "rtsp://localhost:8554")
+    assert platform.take_notices() == [Notice(f"These model files are damaged or from another version: {damaged}")]
+    await platform.configure(_detector_settings())
+    await platform.close()
+
+
+async def test_missing_model_files_are_not_a_notice(tmp_path: Path) -> None:
+    platform = _platform(tmp_path)
+    assert platform.take_notices() == []
+    await platform.close()
 
 
 async def test_a_login_in_the_video_servers_addresses_is_one_the_engine_scrubs(tmp_path: Path) -> None:

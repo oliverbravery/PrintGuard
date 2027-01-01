@@ -793,7 +793,7 @@ class ServerPlatform:
         self.secrets = frozenset(url_secrets(mediamtx_api) | url_secrets(mediamtx_rtsp) | url_secrets(mediamtx_hls) | set((mediamtx_login or ())[1:]))
         self._sources: dict[str, AVSource] = {}
         self._closing: dict[str, AVSource] = {}
-        self._notices: list[Notice] = []
+        self._notices = [Notice(damage)] if (damage := self._model_store.damage_at_start) else []
         self._state_file = StateFile(
             data_dir / "state.json", lambda message, recovered: self._notices.append(Notice(message, recovered))
         )
