@@ -1,7 +1,8 @@
+import { useId } from "react";
 import { candidateFor, configLabel, duration, percent, providerLabel, slowestRate } from "../detection";
 import { COPY } from "../detectionCopy";
-import { MODEL_NAMES } from "../models";
-import type { BenchmarkCandidate, EngineState } from "../types";
+import { MODEL_NAMES, type DetectorId } from "../models";
+import type { Benchmark, BenchmarkCandidate, EngineState } from "../types";
 
 function Reading({ label, value }: { label: string; value: string }) {
   return (
@@ -72,25 +73,47 @@ function ResultsTable({ label, rows }: { label: string; rows: { id: string; name
   );
 }
 
+export function Skipped({ skipped }: { skipped: NonNullable<Benchmark["skipped"]> }) {
+  const headingId = useId();
+  return (
+    <div>
+      <h4 id={headingId} className="label mb-1">
+        {COPY.skipped}
+      </h4>
+      <ul aria-labelledby={headingId} className="space-y-1 text-sm text-text-1">
+        {skipped.map(({ model, provider, reason }) => (
+          <li key={`${model}:${provider}:${reason}`}>
+            <span className="font-semibold">{MODEL_NAMES[model]}</span>
+            {provider && ` · ${providerLabel(provider)}`} · {reason}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+export const CURRENT_SETUP = "current";
+
 export function Comparison({
-  engine,
+  model,
   tested,
   shown,
   selected,
   recommended,
-  chosenId,
+  hardware,
+  unmeasured,
   onHardware,
 }: {
-  engine: EngineState;
+  model?: DetectorId;
   tested: BenchmarkCandidate[];
   shown: BenchmarkCandidate[];
   selected?: BenchmarkCandidate;
   recommended?: BenchmarkCandidate;
-  chosenId?: string;
-  onHardware: (id?: string) => void;
+  hardware: string;
+  unmeasured: boolean;
+  onHardware: (id: string) => void;
 }) {
-  const skipped = engine.detection.benchmark.skipped ?? [];
-  const settings = selected ? tested.filter(({ model }) => model === selected.model) : [];
+  const settings = tested.filter((candidate) => candidate.model === model);
   return (
     <details className="border-t border-line-0">
       <summary className="cursor-pointer py-3 text-sm font-semibold">{COPY.compare}</summary>
@@ -99,22 +122,13 @@ export function Comparison({
           label={COPY.onHub}
           rows={shown.map((candidate) => ({ id: candidate.id, name: MODEL_NAMES[candidate.model], candidate, selected: candidate === selected }))}
         />
-        {skipped.length > 0 && (
-          <ul aria-label={COPY.skipped} className="space-y-1 text-sm text-text-1">
-            {skipped.map(({ model, provider, reason }) => (
-              <li key={`${model}:${provider}:${reason}`}>
-                <span className="font-semibold">{MODEL_NAMES[model]}</span>
-                {provider && ` · ${providerLabel(provider)}`} · {reason}
-              </li>
-            ))}
-          </ul>
-        )}
-        {selected && settings.length > 1 && (
+        {model && settings.length > (unmeasured ? 0 : 1) && (
           <>
             <label className="block">
-              <span className="label mb-1.5 block">{COPY.hardwareFor(MODEL_NAMES[selected.model])}</span>
-              <select className="field" value={chosenId ?? ""} onChange={(event) => onHardware(event.target.value || undefined)}>
-                <option value="">{COPY.hardwareAuto(configLabel(candidateFor(selected.model, tested, recommended)!.config))}</option>
+              <span className="label mb-1.5 block">{COPY.hardwareFor(MODEL_NAMES[model])}</span>
+              <select className="field" value={hardware} onChange={(event) => onHardware(event.target.value)}>
+                {unmeasured && <option value={CURRENT_SETUP}>{COPY.inUse}</option>}
+                <option value="">{COPY.hardwareAuto(configLabel(candidateFor(model, tested, recommended)!.config))}</option>
                 {settings.map(({ id, config }) => (
                   <option key={id} value={id}>
                     {configLabel(config)}

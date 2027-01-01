@@ -59,6 +59,6 @@ export function sensitivityLevel(monitor: Monitor | undefined, model: DetectorId
   return monitor?.sensitivity_by_model?.[model] ?? info.recommended;
 }
 
-export function sensitivityPatch(monitor: Monitor, model: DetectorId, level: number): Pick<Monitor, "sensitivity_by_model"> {
-  return { sensitivity_by_model: { ...monitor.sensitivity_by_model, [model]: level } };
+export function sensitivityPatch(model: DetectorId, level: number): Pick<Monitor, "sensitivity_by_model"> {
+  return { sensitivity_by_model: { [model]: level } };
 }

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { ModelId } from "../src/models";
 import type { Benchmark, Detection, ModelInstall } from "../src/types";
-import { ALL_MODELS, benchmark, camera, candidate, dashboard, detection, downloads, emit, engine, hub, monitor, sent, untested, WITHOUT_HEAVY } from "./fixtures";
+import { ALL_MODELS, benchmark, camera, candidate, dashboard, detection, downloads, emit, engine, hub, monitor, printer, sent, untested, WITHOUT_HEAVY } from "./fixtures";
 
 const inference = { provider: "cpu", threads: 4, workers: 1, profile: "normal" };
 const withModel = (model: ModelId, { detection: described = detection(), ...over }: { detection?: Detection; [key: string]: unknown } = {}, settings = {}) =>
@@ -30,6 +30,18 @@ test("a benchmark starts with the registered cameras, and changing the number on
   expect(await sent(page, "benchmark.start")).toMatchObject({ camera_count: 5, install: [] });
   expect(await sent(page, "camera.update")).toBeUndefined();
   expect(await sent(page, "settings.update")).toBeUndefined();
+});
+
+test("a benchmark never offers more cameras than the hub accepts", async ({ page }) => {
+  const cameras = Array.from({ length: 65 }, (_, index) => camera({ id: `c${index}` }));
+  await dashboard(page, { engine: withModel("standard-3.3", { cameras }) }, "/settings/detection/benchmark");
+  const choice = page.getByRole("combobox", { name: /Cameras to test/ });
+  await expect(choice).toHaveValue("64");
+  await expect(choice.getByRole("option")).toHaveCount(64);
+  await page.getByRole("button", { name: "Run benchmark" }).click();
+  expect(await sent(page, "benchmark.start")).toMatchObject({ camera_count: 64 });
+  await dashboard(page, { engine: withModel("standard-3.3", { detection: detection({ benchmark_cameras_max: 4 }) }) }, "/settings/detection/benchmark");
+  await expect(choice.getByRole("option")).toHaveCount(4);
 });
 
 test("a hub without cameras tests one", async ({ page }) => {
@@ -174,6 +186,29 @@ test("nothing is downloaded or used until the user downloads a model and then us
   await expect.poll(() => sent(page, "settings.update")).toMatchObject({ patch: { model: "light-3.3" } });
 });
 
+test("focus moves to Use when a download started from the keyboard finishes", async ({ page }) => {
+  await dashboard(page, { engine: empty({}, "light-3.3") }, "/settings/detection");
+  await page.getByRole("button", { name: "Download (40 MB)" }).press("Enter");
+  await answer(page, empty({ install: install() }, "light-3.3"), (await sent(page, "models.install")).req_id);
+  await expect(page.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await answer(page, empty({ install: install({ status: "done", progress: 1 }), downloads: downloads(["light-3.3"]) }, "light-3.3"));
+  await expect(page.getByRole("button", { name: "Use Light" })).toBeFocused();
+});
+
+test("a finished download keeps focus nearby when there's nothing to press, and leaves it alone elsewhere", async ({ page }) => {
+  const light = (status: ModelInstall["status"]) => withModel("standard-3.3", { detection: detection({ install: install({ status }) }) });
+  await dashboard(page, { engine: light("downloading") }, "/settings/detection");
+  await page.getByRole("button", { name: "Cancel" }).focus();
+  await answer(page, light("done"));
+  await expect(page.getByRole("group", { name: "Model", exact: true })).toBeFocused();
+
+  await answer(page, light("downloading"));
+  await card(page, "Standard").focus();
+  await answer(page, light("done"));
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+  await expect(card(page, "Standard")).toBeFocused();
+});
+
 test("a model that's already selected can be put to use once it's downloaded", async ({ page }) => {
   await dashboard(page, { engine: empty({ downloads: downloads(["standard-3.3"]) }) }, "/settings/detection");
   await expect(card(page, "Standard")).toHaveAttribute("aria-pressed", "true");
@@ -215,7 +250,7 @@ test("a previous model can be downloaded and used", async ({ page }) => {
 for (const width of [390, 1280]) {
   test(`every page warns while no model is running, and links to the picker, at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
-    const idle = { ...empty(), monitors: [monitor({ detecting: false, watching: false })] };
+    const idle = { ...empty(), monitors: [monitor({ detecting: false, wants_detection: true, watching: false })] };
     await dashboard(page, { engine: idle }, "/monitors/m1");
     await expect(missingBanner(page)).toBeVisible();
     await expect(page.getByText("no model", { exact: true }).last()).toBeVisible();
@@ -229,12 +264,19 @@ for (const width of [390, 1280]) {
 }
 
 test("a monitor can be stopped but not started while no model is running", async ({ page }) => {
-  const watched = (over = {}) => ({ ...empty(), monitors: [monitor({ detecting: false, watching: false, ...over })] });
+  const watched = (over = {}) => ({ ...empty(), monitors: [monitor({ detecting: false, wants_detection: true, watching: false, ...over })] });
   await dashboard(page, { engine: watched() }, "/monitors/m1");
   await page.getByRole("button", { name: "Stop detection" }).click();
   expect(await sent(page, "monitor.update")).toMatchObject({ patch: { override: false } });
-  await answer(page, watched({ override: false }), (await sent(page, "monitor.update")).req_id);
+  await answer(page, watched({ override: false, wants_detection: false }), (await sent(page, "monitor.update")).req_id);
   await expect(page.getByRole("button", { name: "Start detection" })).toBeDisabled();
+});
+
+test("an idle printer isn't offered Stop while no model is running", async ({ page }) => {
+  const idle = printer({ device_state: { ...printer().device_state, status: "idle" } });
+  await dashboard(page, { engine: { ...empty(), printers: [idle], monitors: [monitor({ printer_id: "p1", detecting: false, wants_detection: false, watching: false })] } }, "/monitors/m1");
+  await expect(page.getByRole("button", { name: "Start detection" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Stop detection" })).toHaveCount(0);
 });
 
 test("the setup checklist asks for a model until one is running", async ({ page }) => {
@@ -276,6 +318,15 @@ test("a failed run says why", async ({ page }) => {
   await dashboard(page, { engine: withModel("standard-3.3", { detection: detection({ benchmark: untested({ status: "error", error: "a print is running" }) }) }) }, "/settings/detection");
   await expect(page.getByRole("status").filter({ hasText: "a print is running" })).toBeVisible();
 });
+
+for (const [name, over] of [["no earlier results", { candidates: [], recommendations: untested().recommendations }], ["earlier results", {}], ["out of date results", { stale: true }]] satisfies [string, Partial<Benchmark>][]) {
+  test(`a run that couldn't test any model says why with ${name}`, async ({ page }) => {
+    const failed = tested({ status: "error", error: "None of the models ran", skipped: [{ model: "light-3.3", provider: "cpu", reason: "needs 150 MB" }], ...over });
+    await dashboard(page, { engine: withModel("standard-3.3", { detection: failed }, { inference }) }, "/settings/detection");
+    await expect(page.getByText(/The benchmark stopped\. None of the models ran/)).toBeVisible();
+    await expect(page.getByRole("list", { name: "Not tested" }).getByRole("listitem")).toHaveText(["Light · CPU · needs 150 MB"]);
+  });
+}
 
 for (const [status, message] of [["cancelled", "Benchmark cancelled."], ["error", "The benchmark stopped. a monitor started"]] as const) {
   test(`a run that ends as ${status} keeps the last completed test`, async ({ page }) => {
@@ -319,7 +370,6 @@ test("a model that couldn't run says which device it failed on", async ({ page }
     { model: "heavy-3.3" as const, reason: "not enough memory" },
   ];
   await dashboard(page, { engine: withModel("standard-3.3", { detection: tested({ skipped }) }) }, "/settings/detection");
-  await page.getByText("Compare results").click();
   await expect(page.getByRole("list", { name: "Not tested" }).getByRole("listitem")).toHaveText(["Light · GPU or NPU · no driver", "Standard · CUDA GPU · wrong answers", "Heavy · not enough memory"]);
 });
 
@@ -349,6 +399,20 @@ test("an alert no second frame confirmed says the printer was left running", asy
   await expect(page.getByText(`defect at 90%. ${left}`, { exact: true })).toBeVisible();
   await emit(page, { event: "alert", monitor_id: "m1", ...alert });
   await expect(page.getByRole("alert")).toHaveText(`Defect on Prusa, 90%. ${left}`);
+});
+
+test("History says when no second frame confirmed an alert", async ({ page }) => {
+  await dashboard(page, {}, "/monitors/m1/history");
+  const snap = { id: "s1", ts: 1_700_000_000, score: 0.9, action: "none", unconfirmed: true };
+  await emit(page, { event: "history", monitor_id: "m1", now: 1_700_000_040, buckets: [], snaps: [snap, { ...snap, id: "s2", action: "pause", unconfirmed: undefined }], alerts: [], stats: {} });
+  const left = "40s ago. No second frame confirmed the fault. PrintGuard didn't pause or cancel the print.";
+  const unconfirmed = page.getByRole("button", { name: `Snapshot at 90% risk, ${left}`, exact: true });
+  await expect(unconfirmed).toContainText(left);
+  const paused = page.getByRole("button", { name: "Snapshot at 90% risk, 40s ago, print paused", exact: true });
+  const [long, short] = await Promise.all([unconfirmed, paused].map((thumb) => thumb.getByText("loading").boundingBox()));
+  expect(long!.y).toBe(short!.y);
+  await unconfirmed.click();
+  await expect(page.getByRole("dialog")).toContainText(`90% · ${left}`);
 });
 
 test("a finished run suggests a model, and priorities switch without another run", async ({ page }) => {
@@ -410,6 +474,71 @@ test("Heavy's figures follow the profile the benchmark picked", async ({ page })
   await expect(card(page, "Heavy")).toContainText("78.5%");
   await expect(card(page, "Heavy")).toContainText("3.7%");
   await expect(page.getByRole("region", { name: "On this hub", exact: true }).first()).toContainText("2.32 s");
+});
+
+const heavyNormal = candidate("hn", "heavy-3.3", [1.3], 2500, 2400, 22.6);
+const heavyProfiles = (recommendations = { speed: "l4", balanced: "s4", accuracy: "hf" }) =>
+  detection({ downloads: everyModel, benchmark: benchmark({ candidates: [...benchmark().candidates, heavyCandidate, heavyNormal], recommendations }) });
+const onHub = (page: Page) => page.getByRole("region", { name: "On this hub", exact: true }).first();
+
+test("the profile in use is the one shown, until another is previewed", async ({ page }) => {
+  await dashboard(page, { engine: withModel("heavy-3.3", { detection: heavyProfiles() }, { inference: heavyNormal.config, detection_priority: "accuracy" }) }, "/settings/detection");
+  const heavy = card(page, "Heavy");
+  const keep = page.getByRole("button", { name: "Keep current" });
+  const showsNormal = async () => {
+    for (const text of ["In use", "1.3", "79.6%"]) await expect(heavy).toContainText(text);
+    await expect(onHub(page)).not.toContainText("Fewer checks");
+    await expect(page.getByRole("button", { name: "In use", exact: true })).toBeDisabled();
+    await expect(keep).toHaveCount(0);
+  };
+  await showsNormal();
+
+  await page.getByRole("button", { name: "Show Heavy" }).click();
+  for (const text of ["Recommended", "2.0", "78.5%"]) await expect(heavy).toContainText(text);
+  await expect(page.getByRole("button", { name: "Use recommendation" })).toBeEnabled();
+  await keep.click();
+  await showsNormal();
+
+  await page.getByText("Compare results").click();
+  const hardware = page.getByRole("combobox", { name: "Heavy hardware" });
+  await expect(hardware).toHaveValue("hn");
+  await hardware.selectOption("");
+  await expect(heavy).toContainText("2.0");
+  await keep.click();
+  await hardware.selectOption("hf");
+  await expect(heavy).not.toContainText("In use");
+  await page.getByRole("button", { name: "Use recommendation" }).click();
+  expect(await sent(page, "benchmark.apply")).toMatchObject({ candidate_id: "hf" });
+});
+
+test("another profile of the model in use isn't marked as in use", async ({ page }) => {
+  await dashboard(page, { engine: withModel("heavy-3.3", { detection: heavyProfiles({ speed: "l4", balanced: "s4", accuracy: "s4" }) }, { inference: heavyNormal.config }) }, "/settings/detection");
+  await page.getByText("Compare results").click();
+  await page.getByRole("combobox", { name: "Heavy hardware" }).selectOption("");
+  await expect(card(page, "Heavy")).toContainText("Tested on this hub");
+  await expect(page.getByRole("button", { name: "Use these settings" })).toBeEnabled();
+  await page.getByRole("button", { name: "Keep current" }).click();
+  await expect(card(page, "Heavy")).toContainText("In use");
+  expect(await page.evaluate(() => (window as any).__sent)).toEqual([]);
+});
+
+test("a model running on automatic hardware isn't shown with a tested setup's figures", async ({ page }) => {
+  await dashboard(page, { engine: withModel("heavy-3.3", { detection: heavyProfiles() }, { inference: null }) }, "/settings/detection");
+  const heavy = card(page, "Heavy");
+  await expect(heavy).toContainText("In use");
+  await expect(heavy).toContainText("79.6%");
+  await expect(heavy).not.toContainText("2.0");
+  await expect(page.getByRole("button", { name: "In use", exact: true })).toBeDisabled();
+  await page.getByText("Compare results").click();
+  const hardware = page.getByRole("combobox", { name: "Heavy hardware" });
+  await hardware.selectOption("");
+  await expect(heavy).toContainText("2.0");
+  await expect(page.getByRole("button", { name: "Use these settings" })).toBeEnabled();
+  await hardware.selectOption({ label: "In use" });
+  await expect(page.getByRole("button", { name: "Keep current" })).toHaveCount(0);
+  await hardware.selectOption("hn");
+  await page.getByRole("button", { name: "Use these settings" }).click();
+  expect(await sent(page, "benchmark.apply")).toMatchObject({ candidate_id: "hn" });
 });
 
 test("a priority nothing fits says so", async ({ page }) => {

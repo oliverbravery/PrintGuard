@@ -104,7 +104,7 @@ function ControlPane({ monitor }: { monitor: Monitor }) {
   );
   const device = printer?.device_state;
   const state = monitorState(monitor, Boolean(camera?.online), modelRunning);
-  const detecting = modelRunning ? Boolean(monitor.detecting) : (monitor.override ?? monitor.enabled);
+  const detecting = Boolean(monitor.wants_detection);
   return (
     <>
       <Block>
@@ -163,7 +163,7 @@ function SensitivityBlock({ monitor, model }: { monitor: Monitor; model: Detecto
         rates={savedPrintRates(info, activeProfile(settings, model))}
         recommended={info.recommended}
         level={sensitivityLevel(monitor, model, info)}
-        onChange={(level) => updateMonitor(monitor.id, sensitivityPatch(monitor, model, level))}
+        onChange={(level) => updateMonitor(monitor.id, sensitivityPatch(model, level))}
       />
     </Block>
   );

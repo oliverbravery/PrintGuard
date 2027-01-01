@@ -29,12 +29,12 @@ export function BenchmarkSetup({
   onBack: () => void;
 }) {
   const registered = useStore((s) => s.engine!.cameras.length);
-  const { downloads, benchmark_downloads, install } = useStore((s) => s.engine!.detection);
+  const { downloads, benchmark_downloads, benchmark_cameras_max, install } = useStore((s) => s.engine!.detection);
   const send = useStore((s) => s.send);
   const starting = useStore((s) => s.isPending("benchmark.start"));
   const hintId = useId();
   const files = useFocusKept<HTMLElement>();
-  const [cameras, setCameras] = useState(Math.max(1, registered));
+  const [cameras, setCameras] = useState(Math.min(Math.max(1, registered), benchmark_cameras_max));
   const [ticked, setTicked] = useState<DetectorId[]>([]);
   const downloadable = (model: DetectorId) => ticked.includes(model) && !downloads[model].installed && !downloads[model].blocked;
   const standardIncluded = downloads[STANDARD].installed || downloadable(STANDARD);
@@ -45,7 +45,7 @@ export function BenchmarkSetup({
   const missing = DETECTORS.filter((model) => !downloads[model].installed);
   const short = missing.some((model) => downloads[model].blocked) || total?.fits === false;
   const busy = install?.status === "downloading";
-  const choices = Array.from({ length: Math.max(CAMERA_CHOICES, registered) }, (_, index) => index + 1);
+  const choices = Array.from({ length: Math.min(Math.max(CAMERA_CHOICES, registered), benchmark_cameras_max) }, (_, index) => index + 1);
   return (
     <div className="space-y-5">
       <button type="button" className="page-back" onClick={onBack}>

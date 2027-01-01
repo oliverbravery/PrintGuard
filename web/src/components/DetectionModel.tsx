@@ -1,5 +1,6 @@
 import { Activity, Check, CircleCheck, Download, TriangleAlert } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useFocusKept } from "../a11y";
 import {
   activeProfile, candidateFor, isBenchmarking, percent, PRIORITIES, recommendedCandidate, relativeChange, sameConfig,
   savedPrintRates, sensitivityLevel, sensitivityPatch, slowestRate, testedCandidates,
@@ -8,7 +9,7 @@ import { COPY } from "../detectionCopy";
 import { DETECTORS, isDetector, MODEL_NAMES, PREVIOUS_MODELS, type DetectorId, type ModelId } from "../models";
 import { useStore } from "../store";
 import type { BenchmarkCandidate, EngineState, Priority } from "../types";
-import { Comparison, HubResults } from "./BenchmarkResults";
+import { Comparison, CURRENT_SETUP, HubResults, Skipped } from "./BenchmarkResults";
 import { BenchmarkRun } from "./BenchmarkRun";
 import { BenchmarkSetup } from "./BenchmarkSetup";
 import { ModelDownload } from "./ModelDownload";
@@ -129,20 +130,25 @@ function Picker({
   const [previewLevels, setPreviewLevels] = useState<Partial<Record<DetectorId, number>>>({});
 
   const tested = testedCandidates(benchmark);
+  const skipped = (benchmark.status === "error" || !benchmark.stale) && benchmark.skipped ? benchmark.skipped : [];
   const cameraCount = tested.length ? benchmark.camera_count! : Math.max(1, cameras.length);
   const recommended = recommendedCandidate(benchmark, priority);
   const selected = picked === "recommended" ? (recommended?.model ?? settings.model) : picked;
   const detector = isDetector(selected) ? selected : undefined;
   const monitor = monitors.find(({ id }) => id === monitorId) ?? monitors[0];
-  const candidateOf = (model: DetectorId) => candidateFor(model, tested, recommended, hardware[model]);
+  const running = tested.find(({ model, config }) => model === loaded && sameConfig(config, settings.inference));
+  const showsRunning = (model: DetectorId) => model === loaded && hardware[model] === undefined && !(picked === "recommended" && model === recommended?.model);
+  const candidateOf = (model: DetectorId) => (showsRunning(model) ? running : candidateFor(model, tested, recommended, hardware[model]));
+  const isInUse = (model: ModelId, result?: BenchmarkCandidate) => model === loaded && (!result || result === running);
   const candidate = detector && candidateOf(detector);
-  const inUse = selected === loaded && (!candidate || sameConfig(candidate.config, settings.inference));
+  const inUse = isInUse(selected, candidate);
+  const shownSetup = detector && (showsRunning(detector) ? (running?.id ?? CURRENT_SETUP) : hardware[detector]);
   const levelOf = (model: DetectorId) => (monitor ? sensitivityLevel(monitor, model, models[model]) : (previewLevels[model] ?? models[model].recommended));
   const ratesOf = (model: DetectorId) => savedPrintRates(models[model], candidateOf(model)?.profile ?? activeProfile(settings, model));
   const tunedAway = tested.some(({ model }) => levelOf(model) !== models[model].recommended);
 
   const setLevel = (model: DetectorId, level: number) => {
-    if (monitor) updateMonitor(monitor.id, sensitivityPatch(monitor, model, level));
+    if (monitor) updateMonitor(monitor.id, sensitivityPatch(model, level));
     else setPreviewLevels({ ...previewLevels, [model]: level });
   };
   const apply = () => {
@@ -153,6 +159,11 @@ function Picker({
     setHardware({});
     setPicked("recommended");
   };
+  const keepCurrent = () => {
+    setHardware({});
+    setPicked(loaded!);
+  };
+  const actions = useFocusKept<HTMLDivElement>();
   const applyLabel = switching
     ? COPY.switching
     : inUse
@@ -184,6 +195,7 @@ function Picker({
           {tested.length > 0 && ` ${COPY.lastTest}`}
         </Message>
       )}
+      {skipped.length > 0 && <Skipped skipped={skipped} />}
       {benchmark.stale ? <Message warning>{COPY.stale}</Message> : benchmark.slowed && <Message warning>{COPY.slowed}</Message>}
       {tested.length > 0 ? (
         <>
@@ -231,7 +243,7 @@ function Picker({
                 recommended={isRecommended}
                 tag={
                   isRecommended ? COPY.recommended
-                  : model === loaded ? COPY.inUse
+                  : isInUse(model, result) ? COPY.inUse
                   : !installed ? (blocked ? COPY.unavailable : COPY.notDownloaded)
                   : result ? COPY.testedHere
                   : COPY.untested
@@ -240,7 +252,7 @@ function Picker({
                 unit={result ? COPY.checks : estimate === undefined ? COPY.unknownSpeed : COPY.estimatedChecks}
                 caught={caught}
                 flagged={flagged}
-                onSelect={() => setPicked(model)}
+                onSelect={() => selected !== model && setPicked(model)}
               />
             );
           })}
@@ -252,13 +264,14 @@ function Picker({
       {candidate && <HubResults engine={engine} candidate={candidate} />}
       {tested.length > 0 && (
         <Comparison
-          engine={engine}
+          model={detector}
           tested={tested}
-          shown={DETECTORS.flatMap((model) => candidateOf(model) ?? [])}
+          shown={DETECTORS.flatMap((model) => candidateOf(model) ?? candidateFor(model, tested, recommended) ?? [])}
           selected={candidate}
           recommended={recommended}
-          chosenId={detector && hardware[detector]}
-          onHardware={(id) => setHardware({ ...hardware, [detector!]: id })}
+          hardware={shownSetup ?? ""}
+          unmeasured={selected === loaded && !running}
+          onHardware={(id) => (id === CURRENT_SETUP ? keepCurrent() : setHardware({ ...hardware, [detector!]: id }))}
         />
       )}
 
@@ -307,23 +320,25 @@ function Picker({
         </div>
       </details>
 
-      {(install?.status === "downloading" || !downloads[selected].installed) && <ModelDownload model={selected} detection={detection} />}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-0 bg-ink-1 p-3.5">
-        <div className="min-w-0 flex-1 basis-40">
-          <span className="label block">{COPY.inUse}</span>
-          <span className="text-sm font-semibold">
-            {loaded ? `${MODEL_NAMES[loaded]} · ${stats.inference_device}` : COPY.noneInUse}
-          </span>
-        </div>
-        <div className="flex grow flex-wrap justify-end gap-2 @xl:grow-0">
-          {loaded && !switching && selected !== loaded && (
-            <button type="button" className="btn grow @xl:grow-0" onClick={() => setPicked(loaded)}>
-              {COPY.keepCurrent}
+      <div ref={actions} role="group" aria-label={COPY.model} tabIndex={-1} className="space-y-4">
+        {(install?.status === "downloading" || !downloads[selected].installed) && <ModelDownload model={selected} detection={detection} />}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-0 bg-ink-1 p-3.5">
+          <div className="min-w-0 flex-1 basis-40">
+            <span className="label block">{COPY.inUse}</span>
+            <span className="text-sm font-semibold">
+              {loaded ? `${MODEL_NAMES[loaded]} · ${stats.inference_device}` : COPY.noneInUse}
+            </span>
+          </div>
+          <div className="flex grow flex-wrap justify-end gap-2 @xl:grow-0">
+            {loaded && !switching && !inUse && (
+              <button type="button" className="btn grow @xl:grow-0" onClick={keepCurrent}>
+                {COPY.keepCurrent}
+              </button>
+            )}
+            <button type="button" className="btn btn-primary grow @xl:grow-0" disabled={inUse || switching || !downloads[selected].installed} onClick={apply}>
+              {applyLabel}
             </button>
-          )}
-          <button type="button" className="btn btn-primary grow @xl:grow-0" disabled={inUse || switching || !downloads[selected].installed} onClick={apply}>
-            {applyLabel}
-          </button>
+          </div>
         </div>
       </div>
     </div>
