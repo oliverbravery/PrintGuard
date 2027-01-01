@@ -2,7 +2,7 @@
 
 I use each version's entry here as its GitHub release notes. I follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [3.3.0] - Unreleased
+## [3.3.0] - 2027-01-01
 
 The models are separate downloads. You can [copy your 3.2 model across](docs/deployment.md#installing-models-offline) before updating or download and select a model under Detection in Settings. Check it's running before your next print.
 
