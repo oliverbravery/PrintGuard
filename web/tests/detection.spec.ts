@@ -640,7 +640,12 @@ for (const width of [390, 1280]) {
     await news.getByRole("button", { name: /Show Standard/ }).click();
     await news.getByRole("button", { name: "Use recommendation" }).click();
     expect(await sent(page, "benchmark.apply")).toMatchObject({ candidate_id: "s4", priority: "balanced" });
-    const { scrollWidth, clientWidth } = await news.locator(".page-swap").evaluate(({ scrollWidth, clientWidth }) => ({ scrollWidth, clientWidth }));
+    const { scrollWidth, clientWidth, gap } = await news.locator(".page-swap").evaluate((pane) => ({
+      scrollWidth: pane.scrollWidth,
+      clientWidth: pane.clientWidth,
+      gap: pane.clientWidth - pane.firstElementChild!.getBoundingClientRect().width,
+    }));
+    expect(gap).toBeGreaterThanOrEqual(15);
     expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
   });
 }
