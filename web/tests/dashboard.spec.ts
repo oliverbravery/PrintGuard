@@ -408,7 +408,7 @@ test("Clear all clears every label but keeps the pictures, and one added afterwa
   const main = page.getByRole("main");
   const earlier = { id: "d0", ts: 190, score: 0.8, kind: "added", label: "failure", size: 1 };
   await emit(page, { event: "review", ...recorded(), frames: [...picked, earlier], timeline });
-  await expect(answerButton(page, 4, "Failure")).toHaveAttribute("aria-pressed", "true");
+  await answerButton(page, 4, "Failure").click();
   await answerButton(page, 1, "Failure").click();
   await expect(sendButton(page)).toHaveText("Send 2 frames");
 
@@ -425,6 +425,73 @@ test("Clear all clears every label but keeps the pictures, and one added afterwa
   await expect(answerButton(page, 4, "Failure")).toHaveAttribute("aria-pressed", "false");
   await main.getByRole("button", { name: "Send 1 frame" }).click();
   expect((await sent(page, "review.submit")).labels).toEqual({ d1: "good" });
+});
+
+const heldAlert = { ...picked[0], detected: true };
+const savedFrame = { id: "d1", ts: 100, score: 0.1, kind: "added", label: "good", detected: null, size: 1 };
+const freshFrame = { id: "d2", ts: 195, score: 0.8, kind: "added", label: "failure", detected: null, size: 1 };
+const pressedAnswers = (page: Page) => reviewCards(page).getByRole("button", { pressed: true });
+const showFrames = (page: Page, frames: unknown[], over = {}) => emit(page, { event: "review", ...recorded(), frames, timeline, ...over });
+const openRecording = (page: Page) =>
+  dashboard(page, { engine: engine({ reviews: [recorded({ needs_review: true })] }), snapshotCache: { "r1:39": PICTURE } }, "/monitors/m1/review/r1");
+
+test("a saved label on an added frame is never sent unless the reviewer answers it again", async ({ page }) => {
+  await openRecording(page);
+  await showFrames(page, [heldAlert, savedFrame]);
+  await expect(reviewCards(page)).toHaveCount(2);
+  await expect(pressedAnswers(page)).toHaveCount(0);
+  await expect(sendButton(page)).toBeDisabled();
+  await answerButton(page, 1, "Yes").click();
+  await sendButton(page).click();
+  expect((await sent(page, "review.submit")).labels).toEqual({ a1: "failure" });
+});
+
+test("a frame added in this review arrives answered, and reopening the review leaves it blank", async ({ page }) => {
+  await openRecording(page);
+  await showFrames(page, [heldAlert, savedFrame]);
+  await page.getByRole("button", { name: "Add as failure" }).click();
+  await showFrames(page, [heldAlert, savedFrame, freshFrame]);
+  await expect(reviewCards(page)).toHaveCount(3);
+  await expect(pressedAnswers(page)).toHaveCount(0);
+  await showFrames(page, [heldAlert, savedFrame, freshFrame], { req_id: (await sent(page, "review.add")).req_id });
+  await expect(pressedAnswers(page)).toHaveText(["Failure"]);
+  await sendButton(page).click();
+  expect((await sent(page, "review.submit")).labels).toEqual({ d2: "failure" });
+
+  await page.evaluate(() => (location.hash = "#/monitors/m1"));
+  await expect(page.getByRole("region", { name: "Review frames" })).toHaveCount(0);
+  await page.evaluate(() => (location.hash = "#/monitors/m1/review/r1"));
+  await expect(reviewCards(page)).toHaveCount(3);
+  await expect(pressedAnswers(page)).toHaveCount(0);
+});
+
+test("a declined add doesn't label the same frame when it's added elsewhere", async ({ page }) => {
+  await openRecording(page);
+  await showFrames(page, [heldAlert]);
+  await page.getByRole("button", { name: "Add as good" }).click();
+  await emit(page, { event: "error", message: "Couldn't add that frame", req_id: (await sent(page, "review.add")).req_id });
+  await showFrames(page, [heldAlert, freshFrame]);
+  await expect(reviewCards(page)).toHaveCount(2);
+  await expect(pressedAnswers(page)).toHaveCount(0);
+
+  await showFrames(page, [heldAlert]);
+  await page.evaluate(() => (window as any).__pg.setState({ link: { send: () => false, close() {} } }));
+  await page.getByRole("button", { name: "Add as good" }).click();
+  await showFrames(page, [heldAlert, freshFrame]);
+  await expect(reviewCards(page)).toHaveCount(2);
+  await expect(pressedAnswers(page)).toHaveCount(0);
+});
+
+test("Clear all while a frame is being added leaves it blank", async ({ page }) => {
+  await openRecording(page);
+  await showFrames(page, [heldAlert]);
+  await answerButton(page, 1, "Yes").click();
+  await page.getByRole("button", { name: "Add as failure" }).click();
+  await page.getByRole("button", { name: "Clear all" }).click();
+  await showFrames(page, [heldAlert, freshFrame], { req_id: (await sent(page, "review.add")).req_id });
+  await expect(reviewCards(page)).toHaveCount(2);
+  await expect(pressedAnswers(page)).toHaveCount(0);
+  await expect(sendButton(page)).toBeDisabled();
 });
 
 test("leaving every picture out says so, and adding one back from the recording restores it", async ({ page }) => {
@@ -506,6 +573,8 @@ test("a print can't be sent with more than a day's answers", async ({ page }) =>
   await dashboard(page, { engine: engine({ reviews: [recorded({ frames: 61 })] }), snapshotCache: { "r1:39": PICTURE } }, "/monitors/m1/review/r1");
   const main = page.getByRole("main");
   await emit(page, { event: "review", ...recorded({ frames: 61 }), frames, timeline });
+  await expect(main.getByText("0 of 60")).toBeVisible();
+  await reviewCards(page).getByRole("button", { name: "Good", exact: true }).evaluateAll((buttons) => buttons.forEach((button) => (button as HTMLButtonElement).click()));
 
   const limit = main.getByRole("status").filter({ hasText: "You can send up to 60 frames a day. Clear 1 to continue." });
   await expect(main.getByText("61 of 60")).toBeVisible();
@@ -515,11 +584,15 @@ test("a print can't be sent with more than a day's answers", async ({ page }) =>
   await expect(limit).toBeHidden();
   await expect(main.getByRole("button", { name: "Send 60 frames" })).toBeEnabled();
   const recording = main.getByRole("tab", { name: "Recording" });
+  const full = main.getByText("You can send up to 60 pictures a day. Clear a label to add another.");
+  await expect(full).toBeHidden();
   await recording.click();
+  await expect(full).toBeVisible();
   await expect(main.getByRole("button", { name: "Add as good" })).toBeDisabled();
-  await main.getByRole("tab", { name: /Picked/ }).click();
+  await main.getByRole("tab", { name: "Labelled · 60" }).click();
   await answerButton(page, 2, "Good").click();
   await recording.click();
+  await expect(full).toHaveCount(0);
   await expect(main.getByRole("button", { name: "Add as good" })).toBeEnabled();
 });
 
@@ -3942,6 +4015,7 @@ test("a bed photo from the recording is sent in place of the frame from that mom
   await dashboard(page, { engine: engine({ reviews: [recorded()] }), snapshotCache: { b1: PICTURE, "r1:39": PICTURE } }, "/monitors/m1/review/r1");
   const added = { id: "d1", ts: 195, score: 0.8, kind: "added", label: "good", size: 1 };
   await emit(page, { event: "review", ...recorded(), frames: [...picked, added], timeline, bed: { id: "b1", ts: 195, capture_stage: "recording" } });
+  await answerButton(page, 4, "Good").click();
   await expect(sendButton(page)).toHaveText("Send 1 frame");
   await page.getByRole("button", { name: "Yes, include as clear" }).click();
   await expect(reviewCards(page)).toHaveCount(3);

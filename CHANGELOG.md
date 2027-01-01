@@ -21,7 +21,7 @@ The models are separate downloads. You can [copy your 3.2 model across](docs/dep
 - The hub downloads the models you choose from GitHub Releases and keeps them in your data folder. All three 3.3 models are [built with DINOv3](models/LICENSE.md).
 - The hub still starts if a model file is damaged or unreadable. You can download that model again under Detection in Settings.
 - [Live and Last minute](docs/hardware.md#live-speed) show how many frames a second your hub checked across all cameras.
-- [Review](docs/feedback.md#reviewing-a-print) shows what PrintGuard detected. Only pictures you label and send go to training.
+- [Review](docs/feedback.md#reviewing-a-print) shows what PrintGuard detected. Only pictures you label and send go to training. After updating, you may need to check queued prints again.
 - The risk bar and graph follow the video, even when playback falls behind.
 - When one camera has a frame ready, PrintGuard can use spare CPU cores to check it sooner.
 - Automatic desktop updates wait for benchmarks and model downloads to finish.

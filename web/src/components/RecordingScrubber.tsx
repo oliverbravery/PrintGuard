@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { percent } from "../detection";
-import { elapsed, recordedFrameKey } from "../review";
+import { elapsed, FRAMES_PER_DAY, recordedFrameKey } from "../review";
 import { useStore } from "../store";
 import type { FrameLabel, Review, ReviewFrame } from "../types";
 import { Slider } from "./Slider";
@@ -89,6 +89,11 @@ export function RecordingScrubber({ review, full, usedTimes, onAdd, onBed }: { r
           </button>
         </div>
       </div>
+      {full && (
+        <p role="status" className="text-sm text-text-2">
+          You can send up to {FRAMES_PER_DAY} pictures a day. Clear a label to add another.
+        </p>
+      )}
     </div>
   );
 }

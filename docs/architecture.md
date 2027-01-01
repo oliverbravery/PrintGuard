@@ -499,7 +499,7 @@ Even with recording off, `sample` collects five seconds of scores at a time. It 
 
 `review.submit` takes a review `id`, a `labels` map from frame ID to `good` or `failure`, and an optional `bed` choice. The hub sends only the selected pictures. Older dashboards used `review.send` and treated every unflagged frame as good. Changing the command prevents a mismatched dashboard and hub from silently sending the wrong labels.
 
-The hub marks new submissions with `explicit: true`. On upgrade it holds older queued reviews for a fresh selection.
+The hub marks new submissions with `explicit: true`. On upgrade it holds older queued reviews for a fresh selection. Reopening a review leaves every picture unanswered, including ones added from the recording.
 
 `submission.labels` covers the current selection. `submission.sent` keeps every frame ID the inbox has accepted for this print, even if you cancel and pick different pictures.
 

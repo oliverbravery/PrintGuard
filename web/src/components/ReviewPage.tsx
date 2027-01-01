@@ -197,6 +197,7 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
   const [choice, chooseBed] = useState<BedChoice>();
   const bed = !switchedOff && choice?.id === detail?.bed?.id ? choice : undefined;
   const [answers, setAnswers] = useState<Record<string, FrameLabel | null>>({});
+  const [adding, setAdding] = useState<{ req_id: string; ts: number; label: FrameLabel } | null>(null);
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   const [ignoring, setIgnoring] = useState(false);
   const [enlarged, setEnlarged] = useState<ReviewFrame | null>(null);
@@ -206,11 +207,18 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
     if (!reconnecting) fetchReview(review.id);
   }, [reconnecting, review.id, review.frames, review.sent, Boolean(review.recording)]);
 
+  useEffect(() => {
+    if (!adding || detail?.req_id !== adding.req_id) return;
+    const arrived = detail.frames.find((frame) => frame.kind === "added" && frame.ts === adding.ts);
+    if (arrived) setAnswers((current) => ({ [arrived.id]: adding.label, ...current }));
+    setAdding(null);
+  }, [detail, adding]);
+
   const loaded = detail?.frames;
   const frames = loaded ?? [];
   const recordingBed = bed && detail?.bed?.capture_stage === "recording" ? detail.bed.ts : undefined;
   const kept = frames.filter((frame) => !removed.has(frame.id) && frame.ts !== recordingBed);
-  const answerTo = (frame: ReviewFrame) => (frame.id in answers ? answers[frame.id] : (frame.label ?? null));
+  const answerTo = (frame: ReviewFrame) => answers[frame.id] ?? null;
   const labels = Object.fromEntries(kept.map((frame) => [frame.id, answerTo(frame)]).filter(([, label]) => label));
   const count = Object.keys(labels).length + (bed ? 1 : 0);
   const over = count - FRAMES_PER_DAY;
@@ -218,13 +226,19 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
   const scrubber = detail && detail.timeline.length > 1 && !switchedOff;
 
   const clearAll = () => {
-    setAnswers(Object.fromEntries(frames.map((frame) => [frame.id, null])));
+    setAnswers({});
+    setAdding(null);
     chooseBed(undefined);
   };
 
   const add = (index: number, label: FrameLabel) => {
-    const hidden = frames.find((frame) => removed.has(frame.id) && frame.ts === detail!.timeline[index][0]);
-    if (!hidden) return send({ cmd: "review.add", id: review.id, index, label });
+    const ts = detail!.timeline[index][0];
+    const hidden = frames.find((frame) => removed.has(frame.id) && frame.ts === ts);
+    if (!hidden) {
+      const req_id = send({ cmd: "review.add", id: review.id, index, label });
+      if (req_id !== null) setAdding({ req_id, ts, label });
+      return;
+    }
     setRemoved((current) => new Set([...current].filter((id) => id !== hidden.id)));
     setAnswers((current) => ({ ...current, [hidden.id]: label }));
   };
@@ -356,7 +370,7 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
               label="Review sections"
               cells
               tabs={[
-                { id: "picked", label: `Picked · ${count}` },
+                { id: "picked", label: `Labelled · ${count}` },
                 { id: "scrubber", label: "Recording" },
               ]}
               value={column}

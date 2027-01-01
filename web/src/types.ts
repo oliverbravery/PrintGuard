@@ -170,7 +170,6 @@ export interface ReviewFrame extends Omit<Snapshot, "action"> {
   action?: string;
   context?: ContextFrame[];
   kind: "alert" | "streak" | "spike" | "near" | "spaced" | "added";
-  label?: FrameLabel;
   detected?: boolean | null;
   alert?: string;
   standard_vote?: boolean;
@@ -203,6 +202,7 @@ export interface ReviewSummary {
 }
 
 export interface Review extends Omit<ReviewSummary, "frames"> {
+  req_id?: string;
   bed?: { id: string; ts: number; capture_stage: "before" | "preparing" | "finished" | "recording" | "manual" } | null;
   frames: ReviewFrame[];
   timeline: [number, number][];

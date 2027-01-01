@@ -58,7 +58,9 @@ Open Review on your monitor and pick a finished print. Each picture shows what P
 
 For older pictures without a saved result, choose Good or Failure yourself. The smaller pictures show the print about 15 and 60 seconds earlier. They stay on your hub.
 
-If an update brings a queued print back to Review, check the remaining pictures again. PrintGuard keeps them until you send or ignore the review. Anything you already sent stays out. If you're going back to an older version, deal with these reviews first. Older versions retry the original selection automatically.
+If you leave before sending, you'll need to label the pictures again when you come back. This includes any you added from the recording.
+
+An update can bring a queued print back to Review. Anything you already sent stays out. If you're going back to an older version, send or ignore these reviews first. Older versions retry the original selection automatically.
 
 Ignore shows how much space you'll free, then deletes the saved frames and recording. This also removes the alert pictures from History.
 
