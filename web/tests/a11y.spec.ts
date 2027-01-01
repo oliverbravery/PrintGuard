@@ -28,7 +28,7 @@ const DETECTION = {
   "benchmark results": detection({ benchmark: benchmark({ slowed: true, skipped: [{ model: "heavy-3.3", provider: "coreml", reason: "not enough memory" }] }) }),
   "nothing downloaded": detection({ loaded: null, downloads: downloads([]) }),
   "a model downloading": detection({ loaded: null, downloads: downloads([]), install: { model: "light-3.3", run_id: "get1", status: "downloading", progress: 0.4, error: null } }),
-  "a benchmark running": detection({ benchmark: untested({ status: "downloading", downloading: "standard-3.3", run_id: "run1", camera_count: 2, progress: 0.4 }) }),
+  "a benchmark running": detection({ benchmark: untested({ status: "downloading", downloading: "standard-3.3", run_id: "run1", progress: 0.4 }) }),
 };
 
 const ROUTES = [

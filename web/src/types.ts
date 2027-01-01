@@ -440,7 +440,7 @@ export interface BenchmarkCandidate {
   model: DetectorId;
   profile: DetectionProfile;
   config: InferenceConfig;
-  rates: number[];
+  checks_per_second: number;
   longest_ms: number;
   full_ms: number;
   extra_pct: number;
@@ -449,13 +449,11 @@ export interface BenchmarkCandidate {
 export interface Benchmark {
   status: "idle" | "running" | "downloading" | "done" | "cancelled" | "error";
   run_id?: string;
-  camera_count?: number;
   progress?: number;
   downloading?: DetectorId | null;
   candidates?: BenchmarkCandidate[];
   recommendations?: Record<Priority, string | null>;
   skipped?: { model: DetectorId; provider?: string; reason: string }[];
-  stale?: boolean;
   slowed?: boolean;
   error?: string | null;
 }
@@ -497,7 +495,6 @@ export interface Detection {
   loaded: ModelId | null;
   install: ModelInstall | null;
   benchmark: Benchmark;
-  benchmark_cameras_max: number;
 }
 
 export interface UpdateRelease {

@@ -46,7 +46,6 @@ from .registry import (
     PrintRegistry,
     Token,
     TokenRegistry,
-    stored_frame_size,
 )
 from .reviews import SCORED_KEYS, Review, ReviewLibrary, Scoring, frame_key, stored_review
 from .scheduler import Scheduler, infer_squares
@@ -81,7 +80,6 @@ UPDATE_INSTALL_GRACE_S = 3600.0
 RUNTIME_DRAIN_TIMEOUT_S = 10.0
 INFERENCE_SETTINGS = ("model", "inference_runtime")
 """The settings a user can change that the platform loads detection with, so changing one reloads it."""
-BENCHMARK_CAMERAS_MAX = 64
 DETECTOR_MODELS = {
     model: {
         "recommended": spec["recommended"],
@@ -549,7 +547,7 @@ class Engine:
         self.plugins.add(plugin)
 
     def _restore_camera(self, record: dict[str, Any]) -> None:
-        camera = Camera(**stored_camera(record), frame_size=stored_frame_size(record))
+        camera = Camera(**stored_camera(record))
         self.cameras.add(camera)
         self._schedule_attach(camera)
 
@@ -699,17 +697,12 @@ class Engine:
         """Describes the detectors, their files and the last benchmark.
 
         ``loaded`` is the running model ID or None. ``install`` tracks the last
-        manual download. Changing the camera setup marks the benchmark stale.
+        manual download.
         """
-        info = self.platform.detection_info()
-        result = info["benchmark"]
-        stale = bool(result.get("candidates")) and not benchmark.valid_for(result, self._camera_workloads())
         return {
-            **info,
+            **self.platform.detection_info(),
             "loaded": self.scheduler.model,
             "install": self._install_state,
-            "benchmark": {**result, "stale": stale},
-            "benchmark_cameras_max": BENCHMARK_CAMERAS_MAX,
             "models": DETECTOR_MODELS,
         }
 
@@ -1006,8 +999,6 @@ class Engine:
         source.set_monitoring(camera.in_use or camera.id in self.watchdog.awaited_cameras() or camera.id in self.bed_photos.waking)
         if source.fps > 0:
             camera.max_fps = source.fps
-        if source.size is not None:
-            camera.frame_size = source.size
 
     async def _detach(self, camera: Camera) -> None:
         """Closes a camera's frame source, cancelling its inference in flight, and releases what the platform holds for it."""
@@ -2569,14 +2560,12 @@ class Engine:
         Its progress is in ``detection.benchmark`` of the state event.
 
         Raises:
-            ValueError: The camera count or model list is invalid, there's
+            ValueError: The model list is invalid, there's
                 nothing to test or Heavy needs Standard's timings.
             RuntimeError: Another model task is running or a monitor needs
                 to check a print.
         """
-        camera_count, install = message.get("camera_count"), message.get("install", [])
-        if type(camera_count) is not int or not 1 <= camera_count <= BENCHMARK_CAMERAS_MAX:
-            raise ValueError(f"camera_count is a whole number from 1 to {BENCHMARK_CAMERAS_MAX}")
+        install = message.get("install", [])
         if not isinstance(install, list) or not all(isinstance(model, str) and model in detector.MODELS for model in install):
             raise ValueError(f"install is a list of {', '.join(detector.MODELS)}")
         tested = {model for model in detector.MODELS if model in install or self._installed(model)}
@@ -2589,10 +2578,11 @@ class Engine:
             raise RuntimeError("Wait for the new model to load before running the benchmark.")
         if self._monitoring_wanted():
             raise RuntimeError("Wait for the print to finish or stop monitoring before running the benchmark.")
-        self._benchmark = self._hold("the benchmark", self._run_benchmark(camera_count, [model for model in detector.MODELS if model in install]))
+        chosen = [model for model in detector.MODELS if model in install]
+        self._benchmark = self._hold("the benchmark", self._run_benchmark(chosen))
         await asyncio.sleep(0)
 
-    async def _run_benchmark(self, camera_count: int, install: list[str]) -> None:
+    async def _run_benchmark(self, install: list[str]) -> None:
         """Runs a benchmark, telling every dashboard when it moves on. The state refresh carries its progress in between."""
         status = None
 
@@ -2602,10 +2592,7 @@ class Engine:
                 status = update["status"]
                 self._broadcast(self.state_event())
 
-        await self.platform.benchmark(camera_count, install, self._camera_workloads(), progress)
-
-    def _camera_workloads(self) -> list[dict[str, Any]]:
-        return [camera.workload() for camera in self.cameras.values()]
+        await self.platform.benchmark(install, progress)
 
     def _benchmark_run(self, run_id: Any) -> dict[str, Any]:
         """The benchmark a command names.
@@ -2630,16 +2617,15 @@ class Engine:
 
         Raises:
             LookupError: If the benchmark or the candidate is not there.
-            ValueError: If the priority is not one, or the benchmark did not
-                finish or no longer describes the cameras.
+            ValueError: If the priority or measured setup is invalid.
             RuntimeError: If the setup could not be switched to.
         """
         priority = CHECKS["detection_priority"](message.get("priority"))
 
         def measured() -> dict[str, Any]:
             result = self._benchmark_run(message.get("run_id"))
-            if not benchmark.valid_for(result, self._camera_workloads()):
-                raise ValueError("The cameras have changed or the benchmark did not finish. Run it again.")
+            if not result.get("candidates"):
+                raise ValueError("The benchmark did not finish. Run it again.")
             return result
 
         candidate = next((item for item in measured()["candidates"] if item["id"] == message.get("candidate_id")), None)

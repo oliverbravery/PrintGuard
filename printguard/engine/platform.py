@@ -86,11 +86,6 @@ class FrameSource(Protocol):
     online: bool
     standby: bool
 
-    @property
-    def size(self) -> tuple[int, int] | None:
-        """Width and height of its last frame, or None before the first."""
-        ...
-
     async def grab(self) -> Frame | None:
         """Returns the freshest available frame, or None if not ready."""
         ...
@@ -345,13 +340,11 @@ class Platform(Scorer, Protocol):
         """
         ...
 
-    async def benchmark(self, camera_count: int, install: list[str], cameras: list[dict[str, Any]], progress: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+    async def benchmark(self, install: list[str], progress: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         """Measures the detectors on this hardware, stopping when its task is cancelled.
 
         Args:
-            camera_count: How many cameras to measure for.
             install: Model IDs the user authorised the hub to download.
-            cameras: Each registered camera's frame size, rate and view, in registry order.
             progress: Called with what has changed as the benchmark goes on.
 
         Returns:

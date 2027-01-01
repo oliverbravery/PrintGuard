@@ -402,12 +402,6 @@ class AVSource:
         """Whether capture is sleeping until inference or a viewer needs it."""
         return not self._demanded()
 
-    @property
-    def size(self) -> tuple[int, int] | None:
-        """Width and height of the last frame it decoded, or None before the first."""
-        latest = self._latest
-        return (latest[0].width, latest[0].height) if latest else None
-
     def _demanded(self) -> bool:
         return self._monitoring or time.monotonic() < self._demand_until
 
@@ -911,20 +905,18 @@ class ServerPlatform:
         await self._model_store.install(model, progress)
 
     async def benchmark(
-        self, camera_count: int, install: list[str], cameras: list[dict[str, Any]], progress: Callable[[dict[str, Any]], None]
+        self, install: list[str], progress: Callable[[dict[str, Any]], None]
     ) -> dict[str, Any]:
         """Measures the detectors on this hardware, ending cleanly if it is cancelled.
 
         Args:
-            camera_count: How many cameras to measure for.
             install: The models to download first if they are missing.
-            cameras: The registered cameras' sizes, rates and adjustments.
             progress: Called with each partial result.
 
         Returns:
             The finished benchmark.
         """
-        return await self._benchmark.run(camera_count, install, cameras, progress)
+        return await self._benchmark.run(install, progress)
 
     def rescan_models(self) -> None:
         """Checks the files again and drops results for models removed from disk."""

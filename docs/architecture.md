@@ -91,7 +91,7 @@ All routes enforce [host and origin checking](deployment.md#host-and-origin-chec
 | `run_stage(index, rgb)` | Runs one stage of a 3.3 detector and returns its score and patch map |
 | `detection_info()` | Returns the installed models, download sizes and last benchmark |
 | `install_model(model, progress)` | Downloads and checks the files the model still needs |
-| `benchmark(camera_count, install, cameras, progress)` | Installs the requested models and times synthetic images with the hub's camera settings |
+| `benchmark(install, progress)` | Installs the requested models and measures throughput on test images |
 | `rescan_models()` | Checks files copied into the hub's model folder |
 | `take_notices()` | Drains `Notice` events raised by background hub threads (e.g. skipped GPU accelerator, unavailable/recovered live view). Polled by the engine ticker as `warning` events and read at boot into `startup_warnings` |
 | `screen(rgb)` | Decides whether to run Standard 3.2's main detector on this view |
@@ -367,13 +367,13 @@ Use `models.cancel` to stop a download and `models.rescan` to check files copied
 
 ### Running a benchmark
 
-`benchmark.start` takes `camera_count` (1 to `detection.benchmark_cameras_max`, currently 64) and an optional `install` list of model IDs. An empty list tests the installed 3.3 models without downloading anything. The hub saves the cameras' frame sizes and times synthetic images with each camera's adjustments and detection rate. Starting detection cancels the test. To cancel it yourself, send `benchmark.cancel` with the current `run_id`.
+`benchmark.start` tests the installed 3.3 models. Pass an optional `install` list of model IDs to download first. Starting detection stops the test. To cancel it yourself, send `benchmark.cancel` with the current `run_id`.
 
-Each worker times at least three full checks unless the round times out. The [rate estimate](hardware.md#benchmarking-your-hub) accounts for missed checks and how often the second stage ran on saved prints. Changing the timing calculation invalidates older results.
+The hub times the same synthetic frames on each setup with all workers busy. Timing includes rotation, cropping, brightness, contrast and sharpening. Each worker runs at least three full checks unless the round times out. The [throughput estimate](hardware.md#benchmarking-your-hub) divides the worker count by the mean seconds per check, weighted by how often the second stage ran on saved prints.
 
-The dashboard reads `detection.benchmark` from the `state` event. A completed run includes estimates per camera and recommendations for `speed`, `balanced` and `accuracy`. Changing priority reuses the timings. `benchmark.apply` takes `run_id`, `candidate_id` and `priority`. The hub checks the cameras again before applying the result.
+`detection.benchmark` lists setups in order of throughput. A slower setup stays in the list if it finishes a full check sooner. The dashboard can switch between `speed`, `balanced` and `accuracy` without another run. `benchmark.apply` takes `run_id`, `candidate_id` and `priority`. Changing cameras leaves the results valid.
 
-If the test fails or you cancel it, the last completed results keep their original `run_id`. On failure, `skipped` lists the reasons from the failed test. Cancelling keeps the previous list. The dashboard hides results marked `stale` and warns if the hub reports `slowed`.
+If you cancel or the test fails, the last completed results keep their `run_id`. On failure, `skipped` lists the reasons from the failed test. A change to the hardware, runtime, models or timing calculation invalidates saved results.
 
 ### How Standard 3.2 checks a frame
 
@@ -691,7 +691,7 @@ printguard/
     gcode.py         G-code / bgcode / 3mf metadata, thumbnails and temperature shifting
     layers.py        current layer text and top-down toolpath previews
     verification.py  private checks for alerts and suspected failure types
-    benchmark.py     camera workloads and model recommendations
+    benchmark.py     hub throughput and model recommendations
     detector.py      two-stage scoring and sensitivity
     scheduler.py     max-min fair inference scheduler
     vision.py        image transforms, preprocessing, square tiling and scoring

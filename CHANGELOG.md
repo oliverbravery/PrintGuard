@@ -8,7 +8,7 @@ The models are separate downloads. You can [copy your 3.2 model across](docs/dep
 
 ### Added
 
-- [Benchmark your hub](docs/hardware.md#benchmarking-your-hub) to see how often each model can check your cameras. The test can simulate up to 64 cameras.
+- [Benchmark your hub](docs/hardware.md#benchmarking-your-hub) to see how many frames a second it can check with each model. You can run it before adding a camera.
 - Heavy caught 79.6% of failures on my saved prints.
 - Set the sensitivity for each 3.3 model in your monitor's Tune tab. You can see what percentage of good prints each setting flagged.
 

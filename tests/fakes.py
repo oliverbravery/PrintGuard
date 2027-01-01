@@ -18,8 +18,6 @@ from printguard.engine.platform import Frame, Notice, Redirects
 class FakeSource:
     """Synthetic camera producing frames at a fixed rate."""
 
-    size: tuple[int, int] | None = (64, 48)
-
     def __init__(self, fps: float) -> None:
         self.fps = fps
         self.online = True
@@ -235,7 +233,7 @@ class FakePlatform:
         self.install_error: Exception | None = None
         self.benchmark_state: dict[str, Any] = {"status": "idle"}
         self.benchmark_candidates: list[dict[str, Any]] = []
-        self.benchmark_calls: list[tuple[int, list[str], list[dict[str, Any]]]] = []
+        self.benchmark_calls: list[list[str]] = []
         self.benchmark_finishes = asyncio.Event()
         self.files = FakeFileStore()
         self.notices: list[Notice] = []
@@ -307,21 +305,21 @@ class FakePlatform:
             raise self.install_error
         self.installed.add(model)
 
-    async def benchmark(self, camera_count: int, install: list[str], cameras: list[dict[str, Any]], progress: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+    async def benchmark(self, install: list[str], progress: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         """Runs until ``benchmark_finishes`` is set, then finds ``benchmark_candidates``."""
-        self.benchmark_calls.append((camera_count, install, cameras))
+        self.benchmark_calls.append(install)
 
         def report(**changes: Any) -> None:
             self.benchmark_state = {**self.benchmark_state, **changes}
             progress(dict(self.benchmark_state))
 
-        report(status="running", run_id=f"run{len(self.benchmark_calls)}", camera_count=camera_count, progress=0.0)
+        report(status="running", run_id=f"run{len(self.benchmark_calls)}", candidates=[], progress=0.0)
         try:
             await self.benchmark_finishes.wait()
         except asyncio.CancelledError:
             report(status="cancelled")
             raise
-        report(status="done", progress=1.0, candidates=self.benchmark_candidates, cameras=cameras)
+        report(status="done", progress=1.0, candidates=self.benchmark_candidates)
         return dict(self.benchmark_state)
 
     def rescan_models(self) -> None:

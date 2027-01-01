@@ -153,7 +153,7 @@ Start with the message on the dashboard. If you need to report a bug, you can [d
 | **Compute** shows CPU in the Windows desktop app | No GPU driver installed for DirectML or Windows ML | Install your GPU driver and restart PrintGuard |
 | **Compute** shows `microsoft gpu` on Windows 11 24H2+ | Falling back to DirectML because Windows App Runtime 2.x isn't installed | Install the x64 runtime from [Windows App SDK downloads](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads) and restart |
 | Active compute shows CPU even though you have an accelerator | The 3.3 models start on the CPU. The driver or model may also have failed to load | Run the [benchmark](hardware.md#benchmarking-your-hub) and check Compare results. If the accelerator is missing, check the [driver and image](hardware.md#execution-providers-by-platform) and look for `execution providers offer:` in the startup logs |
-| Checks are slower than expected | Your cameras or the load on the hub have changed | [Benchmark your hub](hardware.md#benchmarking-your-hub) with the cameras you use together. Choose Faster checks |
+| Checks are slower than expected | The benchmark shows the maximum across the hub | Check the camera frame rate and detection limit. Try [Faster checks](hardware.md#benchmarking-your-hub) |
 
 ## Getting logs and diagnostics
 

@@ -1,8 +1,8 @@
 import { useId } from "react";
-import { candidateFor, configLabel, duration, percent, providerLabel, slowestRate } from "../detection";
+import { candidateFor, configLabel, duration, percent, providerLabel } from "../detection";
 import { COPY } from "../detectionCopy";
 import { MODEL_NAMES, type DetectorId } from "../models";
-import type { Benchmark, BenchmarkCandidate, EngineState } from "../types";
+import type { Benchmark, BenchmarkCandidate } from "../types";
 
 function Reading({ label, value }: { label: string; value: string }) {
   return (
@@ -13,8 +13,8 @@ function Reading({ label, value }: { label: string; value: string }) {
   );
 }
 
-export function HubResults({ engine, candidate }: { engine: EngineState; candidate: BenchmarkCandidate }) {
-  const { rates, longest_ms, full_ms, extra_pct, model, config } = candidate;
+export function HubResults({ candidate }: { candidate: BenchmarkCandidate }) {
+  const { longest_ms, full_ms, extra_pct, model, config } = candidate;
   return (
     <section aria-label={COPY.onHub} className="space-y-3 border border-line-0 bg-ink-1 p-3.5">
       <h4 className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm font-semibold">
@@ -22,22 +22,10 @@ export function HubResults({ engine, candidate }: { engine: EngineState; candida
         <span className="mono text-xs font-normal text-text-1">{configLabel(config)}</span>
       </h4>
       <dl className="grid grid-cols-2 gap-3 @xl:grid-cols-3">
-        <Reading label={rates.length > 1 ? COPY.slowestCamera : COPY.eachCamera} value={`${slowestRate(candidate).toFixed(1)} ${COPY.checks}`} />
+        <Reading label={COPY.selectedSetup} value={`${candidate.checks_per_second.toFixed(1)} ${COPY.checks}`} />
         <Reading label={COPY.slowest} value={duration(longest_ms)} />
         <Reading label={COPY.twice} value={percent(extra_pct)} />
       </dl>
-      {rates.length > 1 && (
-        <ul aria-label={COPY.eachCamera} className="border-t border-line-0 pt-2 text-sm">
-          {rates.map((rate, index) => (
-            <li key={index} className="flex justify-between gap-3 py-0.5">
-              <span className="min-w-0 truncate text-text-1">{engine.cameras[index]?.name ?? COPY.unregisteredCamera(index + 1)}</span>
-              <span className="mono whitespace-nowrap">
-                {rate.toFixed(1)} {COPY.checks}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
       <p className="text-sm text-text-2">{COPY.fullCheck(duration(full_ms))}</p>
     </section>
   );
@@ -62,7 +50,7 @@ function ResultsTable({ label, rows }: { label: string; rows: { id: string; name
               <th scope="row" className="py-2 pr-1.5 text-left font-medium">
                 {name}
               </th>
-              <td className="mono px-1.5">{slowestRate(candidate).toFixed(1)}</td>
+              <td className="mono px-1.5">{candidate.checks_per_second.toFixed(1)}</td>
               <td className="mono px-1.5 whitespace-nowrap">{duration(candidate.longest_ms)}</td>
               <td className="mono pl-1.5">{percent(candidate.extra_pct)}</td>
             </tr>
@@ -119,8 +107,8 @@ export function Comparison({
       <summary className="cursor-pointer py-3 text-sm font-semibold">{COPY.compare}</summary>
       <div className="space-y-4 pb-4">
         <ResultsTable
-          label={COPY.onHub}
-          rows={shown.map((candidate) => ({ id: candidate.id, name: MODEL_NAMES[candidate.model], candidate, selected: candidate === selected }))}
+          label={COPY.hubSpeed}
+          rows={shown.map((candidate) => ({ id: candidate.id, name: MODEL_NAMES[candidate.model], candidate, selected: candidate.model === model }))}
         />
         {model && settings.length > (unmeasured ? 0 : 1) && (
           <>

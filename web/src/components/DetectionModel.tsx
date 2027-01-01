@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { useFocusKept } from "../a11y";
 import {
   activeProfile, candidateFor, isBenchmarking, percent, PRIORITIES, recommendedCandidate, relativeChange, sameConfig,
-  savedPrintRates, sensitivityLevel, sensitivityPatch, slowestRate, testedCandidates,
+  savedPrintRates, sensitivityLevel, sensitivityPatch,
 } from "../detection";
 import { COPY } from "../detectionCopy";
 import { DETECTORS, isDetector, MODEL_NAMES, PREVIOUS_MODELS, type DetectorId, type ModelId } from "../models";
@@ -80,7 +80,6 @@ function ModelCard({
 
 function RecommendationText({ engine, priority, recommended, tested }: { engine: EngineState; priority: Priority; recommended?: BenchmarkCandidate; tested: BenchmarkCandidate[] }) {
   if (!recommended) return <>{COPY.noMatch(COPY.priorities[priority])}</>;
-  const rate = slowestRate(recommended).toFixed(1);
   const caught = ({ model, profile }: BenchmarkCandidate) => savedPrintRates(engine.detection.models[model], profile)[engine.detection.models[model].recommended][0];
   const lighter = DETECTORS.slice(0, DETECTORS.indexOf(recommended.model))
     .flatMap((model) => candidateFor(model, tested) ?? [])
@@ -89,8 +88,7 @@ function RecommendationText({ engine, priority, recommended, tested }: { engine:
   return (
     <>
       <strong className="text-text-0">{COPY.isRecommended(MODEL_NAMES[recommended.model])}</strong>{" "}
-      {more && <>{COPY.caughtMore(relativeChange(caught(recommended), caught(lighter)), MODEL_NAMES[lighter.model])} </>}
-      {COPY.estimatedRate(rate, recommended.rates.length)}
+      {more && COPY.caughtMore(relativeChange(caught(recommended), caught(lighter)), MODEL_NAMES[lighter.model])}
     </>
   );
 }
@@ -118,7 +116,7 @@ function Picker({
   justTested: boolean;
   onBenchmark: () => void;
 }) {
-  const { settings, detection, monitors, cameras, stats } = engine;
+  const { settings, detection, monitors, stats } = engine;
   const { benchmark, downloads, install, loaded, models } = detection;
   const updateSettings = useStore((s) => s.updateSettings);
   const updateMonitor = useStore((s) => s.updateMonitor);
@@ -129,9 +127,7 @@ function Picker({
   const [monitorId, setMonitorId] = useState(monitors[0]?.id);
   const [previewLevels, setPreviewLevels] = useState<Partial<Record<DetectorId, number>>>({});
 
-  const tested = testedCandidates(benchmark);
-  const skipped = (benchmark.status === "error" || !benchmark.stale) && benchmark.skipped ? benchmark.skipped : [];
-  const cameraCount = tested.length ? benchmark.camera_count! : Math.max(1, cameras.length);
+  const { candidates: tested = [], skipped = [] } = benchmark;
   const recommended = recommendedCandidate(benchmark, priority);
   const selected = picked === "recommended" ? (recommended?.model ?? settings.model) : picked;
   const detector = isDetector(selected) ? selected : undefined;
@@ -144,7 +140,12 @@ function Picker({
   const inUse = isInUse(selected, candidate);
   const shownSetup = detector && (showsRunning(detector) ? (running?.id ?? CURRENT_SETUP) : hardware[detector]);
   const levelOf = (model: DetectorId) => (monitor ? sensitivityLevel(monitor, model, models[model]) : (previewLevels[model] ?? models[model].recommended));
-  const ratesOf = (model: DetectorId) => savedPrintRates(models[model], candidateOf(model)?.profile ?? activeProfile(settings, model));
+  const profileOf = (model: DetectorId) => candidateOf(model)?.profile ?? activeProfile(settings, model);
+  const ratesOf = (model: DetectorId) => savedPrintRates(models[model], profileOf(model));
+  const peaks = DETECTORS.flatMap((model) => {
+    const profile = profileOf(model);
+    return tested.find((item) => item.model === model && item.profile === profile) ?? [];
+  });
   const tunedAway = tested.some(({ model }) => levelOf(model) !== models[model].recommended);
 
   const setLevel = (model: DetectorId, level: number) => {
@@ -181,7 +182,7 @@ function Picker({
           <h3 tabIndex={-1} data-view-heading className="text-xl font-bold">
             {COPY.title}
           </h3>
-          {tested.length > 0 && <p className="text-sm text-text-1">{COPY.tested(COPY.cameraCount(cameraCount))}</p>}
+          {tested.length > 0 && <p className="text-sm text-text-1">{COPY.hubSpeed}</p>}
         </div>
         <button type="button" className="btn gap-2" onClick={onBenchmark}>
           <Activity size={16} aria-hidden />
@@ -196,7 +197,7 @@ function Picker({
         </Message>
       )}
       {skipped.length > 0 && <Skipped skipped={skipped} />}
-      {benchmark.stale ? <Message warning>{COPY.stale}</Message> : benchmark.slowed && <Message warning>{COPY.slowed}</Message>}
+      {benchmark.slowed && <Message warning>{COPY.slowed}</Message>}
       {tested.length > 0 ? (
         <>
           <Segmented
@@ -233,7 +234,7 @@ function Picker({
             const result = candidateOf(model);
             const { installed, blocked, estimated_fps } = downloads[model];
             const isRecommended = result !== undefined && result === recommended;
-            const estimate = estimated_fps === null ? undefined : estimated_fps / cameraCount;
+            const fastest = peaks.find((item) => item.model === model);
             return (
               <ModelCard
                 key={model}
@@ -248,8 +249,8 @@ function Picker({
                   : result ? COPY.testedHere
                   : COPY.untested
                 }
-                speed={result ? slowestRate(result).toFixed(1) : estimate === undefined ? undefined : `~${estimate.toFixed(1)}`}
-                unit={result ? COPY.checks : estimate === undefined ? COPY.unknownSpeed : COPY.estimatedChecks}
+                speed={fastest ? fastest.checks_per_second.toFixed(1) : estimated_fps === null ? undefined : `~${estimated_fps.toFixed(1)}`}
+                unit={fastest ? COPY.checks : estimated_fps === null ? COPY.unknownSpeed : COPY.estimatedChecks}
                 caught={caught}
                 flagged={flagged}
                 onSelect={() => selected !== model && setPicked(model)}
@@ -257,16 +258,16 @@ function Picker({
             );
           })}
         </div>
-        <p className="text-xs text-text-2">{tested.length ? COPY.perCamera : COPY.cardsUntested}</p>
+        <p className="text-xs text-text-2">{COPY.savedPrints}</p>
         <p className="text-xs text-text-2">{COPY.builtWith}</p>
       </div>
 
-      {candidate && <HubResults engine={engine} candidate={candidate} />}
+      {candidate && <HubResults candidate={candidate} />}
       {tested.length > 0 && (
         <Comparison
           model={detector}
           tested={tested}
-          shown={DETECTORS.flatMap((model) => candidateOf(model) ?? candidateFor(model, tested, recommended) ?? [])}
+          shown={peaks}
           selected={candidate}
           recommended={recommended}
           hardware={shownSetup ?? ""}

@@ -7,7 +7,6 @@ import hashlib
 import itertools
 import json
 import logging
-import math
 import multiprocessing
 import platform
 import signal
@@ -22,16 +21,15 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 import numpy as np
-from PIL import Image
 
 from ..engine import benchmark, logs, vision
 from ..engine.detector import HEAVY, MODELS, STANDARD, Detector, synthetic, validate
-from .inference import CPU, DetectorSession, cpu_allowance, providers
+from .inference import CPU, MAX_DEVICE_WORKERS, DetectorSession, cpu_allowance, providers
 from .model_store import ModelStore, _board, _until_stopped
 
 Progress = Callable[[dict[str, Any]], None]
 
-TIMING_REVISION = 2
+TIMING_REVISION = 3
 """Raise when timings or the rates worked out from them change meaning, so older results are dropped."""
 
 MEASURE_S = 0.75
@@ -52,7 +50,13 @@ NEEDS_STANDARD = "Heavy's test needs Standard's timings. Install Standard to tes
 
 STOP_WAIT_S = 2.0
 SYNTHETIC_FRAMES = 6
-VIEW_KEYS = ("brightness", "contrast", "sharpness", "rotation", "crop")
+TEST_VIEW = {
+    "rotation": 180,
+    "crop": {"x": 0.1, "y": 0.1, "w": 0.8, "h": 0.8},
+    "brightness": 1.1,
+    "contrast": 1.1,
+    "sharpness": 0.5,
+}
 CGROUP = Path("/sys/fs/cgroup")
 MEMORY_INFO = Path("/proc/meminfo")
 OOM_SCORE = Path("/proc/self/oom_score_adj")
@@ -148,30 +152,25 @@ def _identity() -> str:
     return hashlib.sha256(json.dumps([TIMING_REVISION, MODELS, runtimes, _hardware()], sort_keys=True).encode()).hexdigest()
 
 
-def _view(camera: dict[str, Any]) -> dict[str, Any]:
-    """Keeps what decides how long a camera's frame takes to prepare."""
-    return {key: camera[key] for key in ("width", "height", *VIEW_KEYS)}
-
-
 def _verify_ms(measurement: dict[str, Any]) -> float:
     return measurement["verify_ms"]
 
 
-def cpu_shapes(cores: int, cameras: int) -> Iterator[tuple[int, int]]:
+def cpu_shapes(cores: int) -> Iterator[tuple[int, int]]:
     """Lists the threads per check and checks at once worth trying, from the most threads down."""
     threads = cores
     while threads:
-        yield threads, min(cameras, cores // threads)
+        yield threads, cores // threads
         threads //= 2
 
 
-def device_shapes(cameras: int) -> Iterator[tuple[int, int]]:
+def device_shapes(limit: int) -> Iterator[tuple[int, int]]:
     """Lists the same for an accelerator, which one CPU thread per check feeds."""
     workers = 1
-    while workers < cameras:
+    while workers < limit:
         yield 1, workers
         workers *= 2
-    yield 1, cameras
+    yield 1, limit
 
 
 class Probe:
@@ -182,6 +181,7 @@ class Probe:
         self._session: DetectorSession | None = None
         self._model = ""
         self._provider = ""
+        self._frames = [synthetic(index) for index in range(SYNTHETIC_FRAMES)]
         self._warm: set[int] = set()
         self._outputs: dict[tuple[str, str, bytes], np.ndarray] = {}
 
@@ -218,7 +218,7 @@ class Probe:
 
         validate(self._model, profile, run)
 
-    def measure(self, workers: int, views: list[dict[str, Any]]) -> dict[str, Any]:
+    def measure(self, workers: int) -> dict[str, float]:
         """Times checks with every worker busy.
 
         The workers start on a full check together, which is the most they ever
@@ -228,55 +228,48 @@ class Probe:
 
         Args:
             workers: Checks to run at once.
-            views: The distinct camera views, each with its frame size.
 
         Returns:
-            The mean milliseconds to prepare and screen each view, the mean the
-            second model adds, the mean check that ran both and the longest check.
+            Mean milliseconds for the first check, verification and a full check,
+            plus the longest check seen. The first check includes image adjustments.
         """
-        frames = [
-            np.asarray(Image.fromarray(synthetic(index % SYNTHETIC_FRAMES)).resize((view["width"], view["height"]), Image.Resampling.BILINEAR))
-            for index, view in enumerate(views)
-        ]
-        settings = [{key: view[key] for key in VIEW_KEYS} for view in views]
         for stage in {0, 1} - self._warm:
-            self._run(stage, frames[0])
-        quiet = max(QUIET_CHECKS, math.ceil(len(views) / workers))
+            self._run(stage, self._frames[0])
         start = threading.Barrier(workers)
         busy = set(range(workers))
 
-        def work(worker: int) -> list[tuple[int, float, float | None]]:
+        def work(worker: int) -> list[tuple[float, float | None]]:
             detector = Detector(self._model)
-            samples: list[tuple[int, float, float | None]] = []
+            samples: list[tuple[float, float | None]] = []
             try:
                 start.wait()
                 started = time.perf_counter()
                 for count in itertools.count():
                     elapsed = time.perf_counter() - started
-                    enough = count > (FULL_CHECKS - 1) * (quiet + 1) and elapsed >= MEASURE_S
-                    if enough or (count > quiet and elapsed >= MEASURE_LIMIT_S):
+                    enough = count > (FULL_CHECKS - 1) * (QUIET_CHECKS + 1) and elapsed >= MEASURE_S
+                    if enough or (count > QUIET_CHECKS and elapsed >= MEASURE_LIMIT_S):
                         busy.discard(worker)
                     if not busy:
                         return samples
-                    full = worker in busy and count % (quiet + 1) == 0
-                    view = (worker + count * workers) % len(views)
+                    full = worker in busy and count % (QUIET_CHECKS + 1) == 0
+                    frame = self._frames[(worker + count) % SYNTHETIC_FRAMES]
                     began = time.perf_counter()
-                    rgb = vision.transform(frames[view], **settings[view])
+                    rgb = vision.transform(frame, **TEST_VIEW)
                     detector.check(self._run(0, rgb), force=full)
                     screened = time.perf_counter()
                     detector.finish(self._run(1, rgb) if full else None)
                     finished = time.perf_counter()
-                    samples.append((view, (screened - began) * 1000, (finished - screened) * 1000 if full else None))
+                    samples.append(((screened - began) * 1000, (finished - screened) * 1000 if full else None))
             finally:
                 busy.discard(worker)
 
         with ThreadPoolExecutor(workers) as pool:
             samples = [sample for done in pool.map(work, range(workers)) for sample in done]
         return {
-            "first_ms": [statistics.fmean(first for view, first, _ in samples if view == index) for index in range(len(views))],
-            "verify_ms": statistics.fmean(verify for *_, verify in samples if verify is not None),
-            "full_ms": statistics.fmean(first + verify for _, first, verify in samples if verify is not None),
-            "longest_ms": max(first + (verify or 0.0) for _, first, verify in samples),
+            "first_ms": statistics.fmean(first for first, _ in samples),
+            "verify_ms": statistics.fmean(verify for _, verify in samples if verify is not None),
+            "full_ms": statistics.fmean(first + verify for first, verify in samples if verify is not None),
+            "longest_ms": max(first + (verify or 0.0) for first, verify in samples),
         }
 
 
@@ -344,14 +337,13 @@ class Benchmark:
         self._path = data_dir / "benchmarks.json"
         self._probe: ProbeProcess | None = None
         self._completed = self._restore()
-        self._state = self._completed or self._blank("idle", "", 0)
+        self._state = self._completed or self._blank("idle", "")
 
     @staticmethod
-    def _blank(status: str, run_id: str, camera_count: int) -> dict[str, Any]:
+    def _blank(status: str, run_id: str) -> dict[str, Any]:
         return {
             "status": status,
             "run_id": run_id,
-            "camera_count": camera_count,
             "progress": 0.0,
             "downloading": None,
             "candidates": [],
@@ -381,7 +373,7 @@ class Benchmark:
         """Drops the last result if any model it tested is missing."""
         if self._completed and not self._still_installed(self._completed):
             self._completed = None
-            self._state = self._blank("idle", "", 0)
+            self._state = self._blank("idle", "")
 
     async def _save(self, identity: str, result: dict[str, Any], diagnostics: dict[str, Any]) -> None:
         """Keeps the last result on disk until the new one is ready to replace it."""
@@ -400,7 +392,7 @@ class Benchmark:
         """
         return dict(self._state)
 
-    async def run(self, camera_count: int, install: list[str], cameras: list[dict[str, Any]], progress: Progress) -> dict[str, Any]:
+    async def run(self, install: list[str], progress: Progress) -> dict[str, Any]:
         """Tests each model on each device and recommends one for every priority.
 
         Tests installed 3.3 models and downloads only those in ``install``.
@@ -408,15 +400,13 @@ class Benchmark:
         start another test immediately.
 
         Args:
-            camera_count: How many cameras to test for.
             install: The models to install first if they're missing.
-            cameras: The registered cameras, in registry order.
             progress: Called with the whole benchmark state each time it changes.
 
         Returns:
             The state it ended in, whose status is ``done`` or ``error``.
         """
-        self._state = self._blank("running", uuid.uuid4().hex, camera_count)
+        self._state = self._blank("running", uuid.uuid4().hex)
         skipped: list[dict[str, str]] = []
 
         def report(**changes: Any) -> None:
@@ -430,12 +420,12 @@ class Benchmark:
         try:
             try:
                 identity = await asyncio.to_thread(_identity)
-                results, diagnostics = await self._test(benchmark.workload(camera_count, cameras), install, skipped, report)
+                results, diagnostics = await self._test(install, skipped, report)
             finally:
                 await self._stop_probe()
             if not results["candidates"]:
                 raise NothingTested("None of the models could run on this hardware")
-            completed = {**self._state, **results, "skipped": skipped, "status": "done", "progress": 1.0, "cameras": cameras}
+            completed = {**self._state, **results, "skipped": skipped, "status": "done", "progress": 1.0}
             await self._save(identity, completed, diagnostics)
         except asyncio.CancelledError:
             stopped("cancelled")
@@ -508,7 +498,7 @@ class Benchmark:
             return [CPU.id]
 
     async def _test(
-        self, cameras: list[dict[str, Any]], install: list[str], skipped: list[dict[str, str]], report: Callable[..., None]
+        self, install: list[str], skipped: list[dict[str, str]], report: Callable[..., None]
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Times each model on each device and records any failures in ``skipped``.
 
@@ -523,7 +513,7 @@ class Benchmark:
             devices = await self._devices(models, skipped)
             for step, (device, model) in enumerate(itertools.product(devices, models)):
                 try:
-                    await self._measure(model, device, cameras, measurements)
+                    await self._measure(model, device, measurements)
                 except (ValueError, ProbeStopped) as exc:
                     logger.warning("the hardware test left out %s on %s: %s", model, device, exc)
                     if not any((item["model"], item["config"]["provider"]) == (model, device) for item in measurements):
@@ -534,31 +524,27 @@ class Benchmark:
         conditions.append(await asyncio.to_thread(condition))
         candidates = benchmark.worthwhile(
             [
-                benchmark.candidate(item["model"], profile, item["config"], item, cameras)
+                benchmark.candidate(item["model"], profile, item["config"], item)
                 for item in measurements
                 for profile in MODELS[item["model"]]["profiles"]
             ]
         )
         results = {
             "candidates": candidates,
-            "recommendations": benchmark.recommend(candidates, cameras),
+            "recommendations": benchmark.recommend(candidates),
             "slowed": slowed(conditions),
         }
         return results, {"measurements": measurements, "cores": cpu_allowance(), "conditions": conditions}
 
-    async def _measure(self, model: str, device: str, cameras: list[dict[str, Any]], measurements: list[dict[str, Any]]) -> None:
-        """Times one model on one device until fewer threads or more checks at once stop helping.
+    async def _measure(self, model: str, device: str, measurements: list[dict[str, Any]]) -> None:
+        """Times each CPU split and increases accelerator concurrency while throughput improves.
 
-        Heavy only runs in the arrangement that gave Standard its quickest full
-        check, since a single Heavy check can take seconds and they share a
-        screen. An accelerator that was slower than the CPU on Standard's second
-        model is left out, since Heavy can take longer to compile there than
-        the rest of the test takes to run.
+        Heavy shares a stage with Standard. Skip compiling Heavy on an accelerator
+        that was slower on that stage.
 
         Args:
             model: The model to test.
             device: The provider to run it on.
-            cameras: The cameras to test for.
             measurements: Every timing so far, which each arrangement tried is
                 added to, so a crash on a later one doesn't lose it.
 
@@ -566,11 +552,9 @@ class Benchmark:
             ValueError: The model doesn't fit, doesn't load or gives the wrong answers here.
             ProbeStopped: The test process crashed.
         """
-        views: list[dict[str, Any]] = []
-        for camera in cameras:
-            if _view(camera) not in views:
-                views.append(_view(camera))
-        shapes = cpu_shapes(cpu_allowance(), len(cameras)) if device == CPU.id else device_shapes(len(cameras))
+        cores = cpu_allowance()
+        limit = min(cores, MAX_DEVICE_WORKERS)
+        shapes = cpu_shapes(cores) if device == CPU.id else device_shapes(limit)
         if model == HEAVY:
             screened = [item for item in measurements if item["model"] == STANDARD]
             here = [item for item in screened if item["config"]["provider"] == device]
@@ -578,8 +562,6 @@ class Benchmark:
                 raise ValueError("Heavy needs Standard, which couldn't run here")
             if device != CPU.id and min(here, key=_verify_ms)["verify_ms"] > min(screened, key=_verify_ms)["verify_ms"]:
                 raise ValueError("Heavy was skipped here because another device ran Standard's second check faster")
-            quickest = min(here, key=lambda item: statistics.fmean(item["first_ms"]) + item["verify_ms"])["config"]
-            shapes = iter([(quickest["threads"], quickest["workers"])])
         extra_pct = MODELS[model]["profiles"]["normal"]["extra_pct"]
         best = 0.0
         for threads, workers in shapes:
@@ -590,16 +572,15 @@ class Benchmark:
                 free = available_memory()
                 if free is not None and free < needed:
                     if best:
-                        break
+                        continue
                     raise ValueError(f"it needs about {needed / 1e6:.0f} MB of free memory. Only {free / 1e6:.0f} MB is available")
-                await self._call("open", model, config if device == CPU.id else {**config, "workers": len(cameras)})
+                await self._call("open", model, config if device == CPU.id else {**config, "workers": limit})
             if not best:
                 for profile in MODELS[model]["profiles"]:
                     await self._call("validate", profile)
-            timing = await self._call("measure", workers, views)
-            first_ms = [timing["first_ms"][views.index(_view(camera))] for camera in cameras]
-            measurements.append({"model": model, "config": config, **timing, "first_ms": first_ms})
-            speed = workers / statistics.fmean(benchmark.check_costs(first_ms, timing["verify_ms"], extra_pct))
-            if speed <= best:
+            timing = await self._call("measure", workers)
+            measurements.append({"model": model, "config": config, **timing})
+            speed = benchmark.throughput(timing, workers, extra_pct)
+            if device != CPU.id and speed <= best:
                 break
             best = speed

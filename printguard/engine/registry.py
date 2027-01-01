@@ -21,16 +21,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 START_CONFIRM_S = 120.0
-DEFAULT_FRAME_SIZE = (848, 480)
 PrintRun = tuple[tuple[str, dict[str, Any]], int]
-
-
-def stored_frame_size(record: dict[str, Any]) -> tuple[int, int] | None:
-    """Reads the size of a stored camera's frames, or None for one saved without it."""
-    match record.get("frame_size"):
-        case [int(width), int(height)] if width > 0 and height > 0:
-            return width, height
-    return None
 
 
 class _Identified(Protocol):
@@ -86,9 +77,6 @@ class Camera:
             into the container. Such cameras are managed by the deployment and
             cannot be removed on their own. One whose device is missing at boot
             stops being declared until the device is back, so it can be removed.
-        frame_size: Width and height of its last frame before its view is
-            applied, or None while it has given none. Persisted, so a benchmark
-            still describes the camera after a restart.
         max_fps: Native frame rate measured when the camera was registered.
         detect_fps: Most inferences a second the user wants spent on this
             camera, to hold down the load on a shared host.
@@ -124,7 +112,6 @@ class Camera:
     dispatched_at: float = float("-inf")
     last_done: float = 0.0
     last_result: dict[str, Any] | None = None
-    frame_size: tuple[int, int] | None = None
     reason: str | None = None
     frame_source: FrameSource | None = field(default=None, repr=False)
 
@@ -144,11 +131,8 @@ class Camera:
         return self.frame_source is not None and self.frame_source.standby
 
     async def grab(self) -> Frame | None:
-        """Takes the freshest frame, noting its size, or None if the camera has none ready."""
-        frame = await self.frame_source.grab() if self.frame_source else None
-        if frame is not None:
-            self.frame_size = frame.rgb.shape[1], frame.rgb.shape[0]
-        return frame
+        """Takes the freshest frame, or None if the camera has none ready."""
+        return await self.frame_source.grab() if self.frame_source else None
 
     def mark_inferred(self, result: dict[str, Any]) -> None:
         """Records a completed inference and updates the achieved rate."""
@@ -198,14 +182,8 @@ class Camera:
             "declared": self.declared,
             "max_fps": self.max_fps,
             "detect_fps": self.detect_fps,
-            "frame_size": self.frame_size,
             **self.view(),
         }
-
-    def workload(self) -> dict[str, Any]:
-        """Describes what a benchmark needs to stand in for this camera, a common size until it has given a frame."""
-        width, height = self.frame_size or DEFAULT_FRAME_SIZE
-        return {"width": width, "height": height, "effective_fps": round(self.effective_fps, 1), **self.view()}
 
     def view(self) -> dict[str, Any]:
         """Returns the settings that determine which pixels reach the detector."""

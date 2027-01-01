@@ -29,28 +29,25 @@ PrintGuard [shares processing time](architecture.md#scheduling-inference) across
 
 Open Detection in Settings and choose Benchmark while your monitors are idle. You can also run it during setup or from What's new. Starting detection stops the test.
 
-1. Choose how many cameras to simulate. The test defaults to the number you've added, up to 64. If you haven't added any, it starts with one.
-2. Pick a priority. You can change it afterwards without running the test again.
-3. Tick any extra models you want to download. The hub includes the 3.3 models you've already installed. To test Heavy, include Standard too.
-4. Start the benchmark. To switch models afterwards, click Use recommendation.
+1. Pick a priority. You can change it afterwards without running the test again.
+2. Tick any models you want to download. PrintGuard tests the 3.3 models you've already installed. Include Standard to test Heavy.
+3. Click Run benchmark, then Use recommendation if you want to switch.
+
+The figure on each model estimates how many checks a second the whole hub can run. You can test it before adding a camera. I use the same 848×480 test images for every model and include the time to rotate, crop and adjust them. I weight the time for a second check by how often the model needed one on my [saved prints](#how-i-tested-them).
+
+Under Compare results you can see how the hub did with different settings. Running several checks at once can give you more checks a second but take longer on a single frame. The recommended setup can be slower overall for that reason.
 
 | Priority | What PrintGuard looks for |
 |---|---|
-| Faster checks | The highest rate on your slowest camera, then the next slowest. If the rates tie, the model that caught more failures wins |
-| Balanced | At least five checks a second per camera, with frames checked twice taking under 0.5 seconds on average |
-| Catch more failures | At least one check a second per camera, with frames checked twice taking under 2.5 seconds on average |
+| Faster checks | The most checks a second. If the speeds tie, the model that caught more failures wins |
+| Balanced | At least five checks a second, with frames checked twice taking under half a second on average |
+| Catch more failures | At least one check a second, with frames checked twice taking under 2.5 seconds on average |
 
-Balanced and Catch more failures pick the model that caught the most failures within those limits. If your camera or [detection cap](monitoring.md#tuning-the-camera) limits the rate, PrintGuard uses the rate it can manage at that cap.
+Balanced and Catch more failures leave 20% spare and pick the model that caught the most failures within those limits. I use each model's default sensitivity and leave out any that flagged 5% or more of good prints.
 
-I measured failures and false alarms on [saved prints](#how-i-tested-them). Recommendations use each model's default sensitivity and exclude any that flagged 5% or more of good prints.
-
-Your hub times synthetic images with your camera's rotation, crop, brightness, contrast and sharpness. The speed estimate accounts for how often each model checked a frame twice on my saved prints. It leaves 20% of the hub's capacity spare.
-
-Check Slowest frame too. If you cap a camera at one check a second and a frame takes two seconds, you miss a check. The estimate allows for this, but several suspicious frames in a row can slow detection further.
+Live detection shares that capacity across your cameras. Each camera has one check in progress at a time. Its frame rate and [detection limit](monitoring.md#tuning-the-camera) still apply.
 
 If you cancel or the test fails, you keep your last completed results. Look under Not tested to see why the hub skipped a model or device.
-
-Run the test again if you change your cameras or their settings. If the hub ran hot, let it cool first.
 
 ## Image variants
 
@@ -95,7 +92,7 @@ If you're [updating from 3.2](monitoring.md#after-an-upgrade), you'll find Light
 | Light 3.2 | 20 MB |
 | Standard 3.2 | 112 MB |
 
-Heavy starts with Standard's second check. If you already have Standard, Heavy only needs another 310 MB. Downloading both takes 381 MB. You can use Heavy on its own, but the benchmark uses Standard's timings to decide how to run it.
+Heavy starts with Standard's second check. If you already have Standard, Heavy only needs another 310 MB. Downloading both takes 381 MB. You can use Heavy on its own, but the benchmark uses Standard's timings to decide which accelerators to try.
 
 Heavy's Fewer checks setting sends fewer frames to the second model. A frame that needs both checks takes just as long.
 
@@ -129,7 +126,7 @@ The gaps between saved frames vary. This test can't tell you how soon a live cam
 
 I timed each detector on its own on an 8 GB Raspberry Pi 5 with four CPU threads and ONNX Runtime 1.32.0. I used the same synthetic 848 × 480 images, varied the order and let the Pi cool between checks.
 
-Timing starts with a decoded image and includes preparing it for the model. I timed each path separately and weighted the average by how often it ran on the saved frames. The [hub benchmark](#benchmarking-your-hub) also accounts for your camera settings and other work on the hub.
+Timing starts with a decoded image and includes preparing it for the model. I timed each path separately and weighted the average by how often it ran on the saved frames. The [hub benchmark](#benchmarking-your-hub) includes image adjustments and tests several frames at once.
 
 ![Detection settings and hardware test](assets/settings-detection.png)
 

@@ -61,17 +61,15 @@ const history: Record<string, ScorePoint[]> = {
 };
 
 const TWO_CHECKS_AT_ONCE: InferenceConfig = { provider: "cpu", threads: 2, workers: 2, profile: "normal" };
-const onEach = (rate: number) => [rate, rate, rate];
 const DETECTION = detection({
   benchmark: benchmark({
-    camera_count: 3,
     candidates: [
-      candidate("light", "light-3.3", onEach(13.01), 104.96, 102.67, 19.1, TWO_CHECKS_AT_ONCE),
-      candidate("light-4x1", "light-3.3", onEach(11.26), 67.94, 58.76, 19.1),
-      candidate("standard", "standard-3.3", onEach(3.80), 424.29, 418.58, 17.4, TWO_CHECKS_AT_ONCE),
-      candidate("standard-4x1", "standard-3.3", onEach(3.58), 224.57, 218.05, 17.4),
+      candidate("light", "light-3.3", 48.8, 104.96, 102.67, 19.1, TWO_CHECKS_AT_ONCE),
+      candidate("light-4x1", "light-3.3", 42.2, 67.94, 58.76, 19.1),
+      candidate("standard", "standard-3.3", 14.3, 424.29, 418.58, 17.4, TWO_CHECKS_AT_ONCE),
+      candidate("standard-4x1", "standard-3.3", 13.4, 224.57, 218.05, 17.4),
     ],
-    recommendations: { speed: "light", balanced: "light", accuracy: "standard" },
+    recommendations: { speed: "light", balanced: "standard", accuracy: "standard" },
     slowed: true,
   }),
 });
@@ -257,7 +255,7 @@ const SCENES: Scene[] = [
   { name: "history", width: 1360, height: 860, theme: "dark", route: "/monitors/m2/history", mutate: (e) => void (e.reviews = PRINTS_KEPT), prepare: openHistory },
   { name: "camera-editor", width: 1360, height: 760, theme: "dark", route: "/cameras/c1" },
   { name: "settings-storage", width: 1360, height: 860, theme: "dark", route: "/settings/storage", mutate: (e) => void (e.reviews = PRINTS_KEPT) },
-  { name: "settings-detection", width: 1360, height: 1234, theme: "dark", route: "/settings/detection" },
+  { name: "settings-detection", width: 1360, height: 1104, theme: "dark", route: "/settings/detection" },
 
   { name: "dashboard", width: 1360, height: 900, theme: "dark", route: "/monitors/m2" },
   { name: "dashboard-light", width: 1360, height: 900, theme: "light", route: "/monitors/m2" },

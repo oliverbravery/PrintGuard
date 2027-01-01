@@ -1,5 +1,5 @@
 import { Activity, ChevronLeft, Download } from "lucide-react";
-import { useId, useState } from "react";
+import { useState } from "react";
 import { useFocusKept } from "../a11y";
 import { fileSize, PRIORITIES } from "../detection";
 import { COPY } from "../detectionCopy";
@@ -10,14 +10,8 @@ import { BenchmarkSteps } from "./BenchmarkRun";
 import { DownloadSpace, LicenceLink, RecheckSpace } from "./ModelDownload";
 import { Segmented } from "./Segmented";
 
-const CAMERA_CHOICES = 8;
-
 const HEAVY: DetectorId = "heavy-3.3";
 const STANDARD: DetectorId = "standard-3.3";
-
-function heavyEstimate(estimatedFps: number | null, cameras: number): string {
-  return estimatedFps === null ? COPY.heavyUnknown : COPY.heavyEstimate(estimatedFps / cameras);
-}
 
 export function BenchmarkSetup({
   priority,
@@ -28,13 +22,10 @@ export function BenchmarkSetup({
   onPriority: (priority: Priority) => void;
   onBack: () => void;
 }) {
-  const registered = useStore((s) => s.engine!.cameras.length);
-  const { downloads, benchmark_downloads, benchmark_cameras_max, install } = useStore((s) => s.engine!.detection);
+  const { downloads, benchmark_downloads, install } = useStore((s) => s.engine!.detection);
   const send = useStore((s) => s.send);
   const starting = useStore((s) => s.isPending("benchmark.start"));
-  const hintId = useId();
   const files = useFocusKept<HTMLElement>();
-  const [cameras, setCameras] = useState(Math.min(Math.max(1, registered), benchmark_cameras_max));
   const [ticked, setTicked] = useState<DetectorId[]>([]);
   const downloadable = (model: DetectorId) => ticked.includes(model) && !downloads[model].installed && !downloads[model].blocked;
   const standardIncluded = downloads[STANDARD].installed || downloadable(STANDARD);
@@ -45,7 +36,6 @@ export function BenchmarkSetup({
   const missing = DETECTORS.filter((model) => !downloads[model].installed);
   const short = missing.some((model) => downloads[model].blocked) || total?.fits === false;
   const busy = install?.status === "downloading";
-  const choices = Array.from({ length: Math.min(Math.max(CAMERA_CHOICES, registered), benchmark_cameras_max) }, (_, index) => index + 1);
   return (
     <div className="space-y-5">
       <button type="button" className="page-back" onClick={onBack}>
@@ -58,19 +48,6 @@ export function BenchmarkSetup({
         </h3>
         <p className="mt-1 text-sm text-text-1">{COPY.intro}</p>
       </div>
-      <label className="block">
-        <span className="mb-1.5 block text-sm font-semibold">{COPY.cameras}</span>
-        <select className="field" value={cameras} aria-describedby={hintId} onChange={(event) => setCameras(Number(event.target.value))}>
-          {choices.map((count) => (
-            <option key={count} value={count}>
-              {COPY.cameraCount(count)}
-            </option>
-          ))}
-        </select>
-        <span id={hintId} className="mt-1.5 block text-sm text-text-2">
-          {COPY.registered(registered)} {COPY.camerasHint}
-        </span>
-      </label>
       <div className="space-y-1.5">
         <Segmented label={COPY.priority} options={PRIORITIES} value={priority} onChange={onPriority} />
         <p className="text-sm text-text-2">{COPY.priorityHints[priority]}</p>
@@ -97,7 +74,7 @@ export function BenchmarkSetup({
               <span className="flex-1 text-sm font-semibold">{COPY.includeModel(MODEL_NAMES[model])}</span>
               <span className="mono text-xs text-text-1">{fileSize(benchmark_downloads.added_bytes[model]!)}</span>
             </label>
-            {model === HEAVY && <p className="text-sm text-text-1">{heavyEstimate(downloads[model].estimated_fps, cameras)}</p>}
+            {model === HEAVY && <p className="text-sm text-text-1">{downloads[model].estimated_fps === null ? COPY.heavyUnknown : COPY.heavyEstimate(downloads[model].estimated_fps)}</p>}
             {downloads[model].blocked && <DownloadSpace {...downloads[model]} />}
           </div>
         ))}
@@ -130,7 +107,7 @@ export function BenchmarkSetup({
           type="button"
           className="btn btn-primary grow gap-2 whitespace-normal @xl:grow-0"
           disabled={starting || busy || (chosen.length ? !total?.fits : !installed.some(testable))}
-          onClick={() => send({ cmd: "benchmark.start", camera_count: cameras, install: chosen })}
+          onClick={() => send({ cmd: "benchmark.start", install: chosen })}
         >
           {chosen.length ? <Download size={16} aria-hidden /> : <Activity size={16} aria-hidden />}
           {starting ? COPY.starting : COPY.run}

@@ -15,19 +15,14 @@ export const duration = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)}
 export const relativeChange = (value: number, base: number) => percent((Math.abs(value - base) / base) * 100);
 
 export const isBenchmarking = ({ status }: Benchmark) => status === "running" || status === "downloading";
-export const slowestRate = ({ rates }: BenchmarkCandidate) => Math.min(...rates);
-
-export function testedCandidates({ stale, candidates = [] }: Benchmark): BenchmarkCandidate[] {
-  return stale ? [] : candidates;
-}
 
 export function recommendedCandidate(benchmark: Benchmark, priority: Priority): BenchmarkCandidate | undefined {
-  return testedCandidates(benchmark).find(({ id }) => id === benchmark.recommendations?.[priority]);
+  return benchmark.candidates?.find(({ id }) => id === benchmark.recommendations?.[priority]);
 }
 
 export function candidateFor(model: DetectorId, tested: BenchmarkCandidate[], recommended?: BenchmarkCandidate, chosenId?: string): BenchmarkCandidate | undefined {
   const candidates = tested.filter((candidate) => candidate.model === model);
-  const automatic = recommended?.model === model ? recommended : [...candidates].sort((a, b) => slowestRate(b) - slowestRate(a))[0];
+  const automatic = recommended?.model === model ? recommended : candidates[0];
   return candidates.find(({ id }) => id === chosenId) ?? automatic;
 }
 

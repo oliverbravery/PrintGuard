@@ -396,7 +396,7 @@ In `GET /state`, `settings.model` is the saved choice. It defaults to `standard-
 | `detection.downloads` | For each model ID, `installed`, `download_bytes` remaining, whether the download is `resumable`, `required_bytes` and `free_bytes`. A reason in `blocked` means you need more space |
 | `detection.install` | The last download you requested outside the benchmark, or `null`. Includes `model`, `run_id`, `progress` from 0 to 1, `status` (`downloading`, `done`, `cancelled` or `error`) and any `error` message |
 | `detection.benchmark_downloads` | `added_bytes` shows what each missing model adds to the test. Each entry in `choices` lists the `models`, their combined `download_bytes` and `required_bytes`, and whether the selection `fits` |
-| `detection.benchmark_cameras_max` | Maximum number of cameras the benchmark can simulate (64) |
+| `detection.benchmark.candidates` | Tested setups in descending order of `checks_per_second` across the hub, before the live reserve. `full_ms` is the mean time for both checks and `longest_ms` the slowest frame |
 | `detection.benchmark.downloading` | Model ID while the benchmark downloads a model, otherwise `null` |
 | `detection.benchmark.skipped` | Each skipped `model`, its `reason` and, where relevant, the `provider`. When `status` is `error`, these reasons are from the failed test even if the results are from an earlier one |
 

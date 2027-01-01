@@ -7,7 +7,7 @@ const inference = { provider: "cpu", threads: 4, workers: 1, profile: "normal" }
 const withModel = (model: ModelId, { detection: described = detection(), ...over }: { detection?: Detection; [key: string]: unknown } = {}, settings = {}) =>
   engine({ settings: { ...engine().settings, model, ...settings }, detection: { ...described, loaded: described.loaded && model }, ...over });
 const tested = (over: Partial<Benchmark> = {}) => detection({ benchmark: benchmark(over) });
-const heavyCandidate = candidate("hf", "heavy-3.3", [2], 2320, 2300, 11.2, { profile: "fewer" });
+const heavyCandidate = candidate("hf", "heavy-3.3", 2, 2320, 2300, 11.2, { profile: "fewer" });
 const everyModel = downloads(ALL_MODELS);
 const install = (over: Partial<ModelInstall> = {}): ModelInstall => ({ model: "light-3.3", run_id: "get1", status: "downloading", progress: 0.4, error: null, ...over });
 const empty = (over: Partial<Detection> = {}, model: ModelId = "standard-3.3") =>
@@ -17,37 +17,24 @@ const missingBanner = (page: Page) => page.getByRole("status").filter({ hasText:
 const card = (page: Page, name: string) => page.getByRole("group", { name: "Detection model" }).getByRole("button", { name: new RegExp(`^${name}`) });
 const answer = (page: Page, state: Record<string, unknown>, req_id?: string) => emit(page, { event: "state", ...state, req_id });
 
-test("a benchmark starts with the registered cameras, and changing the number only changes the test", async ({ page }) => {
-  await dashboard(page, { engine: withModel("standard-3.3", { cameras: [camera(), camera({ id: "c2" }), camera({ id: "c3" })] }) }, "/settings/detection");
-  await expect(card(page, "Standard")).toContainText("Speed unknown");
-  await page.getByRole("button", { name: "Benchmark", exact: true }).click();
-  await expect(page).toHaveURL(/#\/settings\/detection\/benchmark$/);
-  const cameras = page.getByRole("combobox", { name: /Cameras to test/ });
-  await expect(cameras).toHaveValue("3");
-  await expect(page.getByRole("checkbox", { name: /Download and test Heavy/ })).not.toBeChecked();
-  await cameras.selectOption("5");
-  await page.getByRole("button", { name: "Run benchmark" }).click();
-  expect(await sent(page, "benchmark.start")).toMatchObject({ camera_count: 5, install: [] });
-  expect(await sent(page, "camera.update")).toBeUndefined();
-  expect(await sent(page, "settings.update")).toBeUndefined();
-});
-
-test("a benchmark never offers more cameras than the hub accepts", async ({ page }) => {
-  const cameras = Array.from({ length: 65 }, (_, index) => camera({ id: `c${index}` }));
-  await dashboard(page, { engine: withModel("standard-3.3", { cameras }) }, "/settings/detection/benchmark");
-  const choice = page.getByRole("combobox", { name: /Cameras to test/ });
-  await expect(choice).toHaveValue("64");
-  await expect(choice.getByRole("option")).toHaveCount(64);
-  await page.getByRole("button", { name: "Run benchmark" }).click();
-  expect(await sent(page, "benchmark.start")).toMatchObject({ camera_count: 64 });
-  await dashboard(page, { engine: withModel("standard-3.3", { detection: detection({ benchmark_cameras_max: 4 }) }) }, "/settings/detection/benchmark");
-  await expect(choice.getByRole("option")).toHaveCount(4);
-});
-
-test("a hub without cameras tests one", async ({ page }) => {
-  await dashboard(page, { engine: withModel("standard-3.3", { cameras: [], monitors: [] }) }, "/settings/detection/benchmark");
-  await expect(page.getByRole("combobox", { name: /Cameras to test/ })).toHaveValue("1");
-});
+for (const count of [0, 3]) {
+  test(`the benchmark tests the whole hub with ${count} registered cameras`, async ({ page }) => {
+    const cameras = Array.from({ length: count }, (_, i) => camera({ id: `c${i}`, max_fps: 1.6 }));
+    await dashboard(page, { engine: withModel("standard-3.3", { cameras, monitors: [] }) }, "/settings/detection");
+    await expect(card(page, "Standard")).toContainText("Speed unknown");
+    await expect(card(page, "Heavy")).toContainText("~1.1");
+    await page.getByRole("button", { name: "Benchmark", exact: true }).click();
+    await expect(page).toHaveURL(/#\/settings\/detection\/benchmark$/);
+    await expect(page.getByRole("combobox")).toHaveCount(0);
+    await expect(page.getByRole("checkbox", { name: /Download and test Heavy/ })).not.toBeChecked();
+    await page.getByRole("button", { name: "Run benchmark" }).click();
+    const command = await sent(page, "benchmark.start");
+    expect(command).toMatchObject({ install: [] });
+    expect(command).not.toHaveProperty("camera_count");
+    expect(await sent(page, "camera.update")).toBeUndefined();
+    expect(await sent(page, "settings.update")).toBeUndefined();
+  });
+}
 
 test("missing models are only downloaded for a benchmark when they're ticked, and installed ones are tested without asking", async ({ page }) => {
   await dashboard(page, { engine: empty() }, "/settings/detection/benchmark");
@@ -285,27 +272,21 @@ test("the setup checklist asks for a model until one is running", async ({ page 
   await expect(page).toHaveURL(/#\/settings\/detection$/);
 });
 
-test("a hub that hasn't run a benchmark or added a camera estimates Heavy for one", async ({ page }) => {
-  await dashboard(page, { engine: withModel("standard-3.3", { cameras: [], monitors: [] }) }, "/settings/detection");
-  await expect(card(page, "Heavy")).toContainText("~1.1");
-  await expect(page.getByText(/^Tested with/)).toHaveCount(0);
-});
-
 test("a run shows its progress, can be cancelled, and leaves the current model alone", async ({ page }) => {
   await dashboard(page, { engine: withModel("standard") }, "/settings/detection/benchmark");
   for (const [downloading, name, progress] of [["standard-3.3", "Standard", 0.9], ["heavy-3.3", "Heavy", 0.25]] as const) {
-    await answer(page, withModel("standard", { detection: detection({ benchmark: untested({ status: "downloading", downloading, run_id: "run7", camera_count: 1, progress }) }) }));
+    await answer(page, withModel("standard", { detection: detection({ benchmark: untested({ status: "downloading", downloading, run_id: "run7", progress }) }) }));
     await expect(page.getByRole("heading", { name: `Downloading ${name}` })).toBeVisible();
     await expect(page.getByRole("progressbar", { name: `${name} download` })).toHaveAttribute("aria-valuenow", String(progress * 100));
   }
   const progress = page.getByRole("progressbar", { name: "Benchmark progress" });
   await expect(page.getByRole("listitem").filter({ hasText: "Download models" })).toHaveAttribute("aria-current", "step");
-  await answer(page, withModel("standard", { detection: detection({ benchmark: untested({ status: "running", run_id: "run7", camera_count: 1, progress: 0.6 }) }) }));
+  await answer(page, withModel("standard", { detection: detection({ benchmark: untested({ status: "running", run_id: "run7", progress: 0.6 }) }) }));
   await expect(progress).toHaveAttribute("aria-valuenow", "60");
   await expect(page.getByRole("listitem").filter({ hasText: "Time each model" })).toHaveAttribute("aria-current", "step");
   await page.getByRole("button", { name: "Cancel" }).press("Enter");
   expect(await sent(page, "benchmark.cancel")).toMatchObject({ run_id: "run7" });
-  await answer(page, withModel("standard", { detection: detection({ benchmark: untested({ status: "cancelled", run_id: "run7", camera_count: 1 }) }) }));
+  await answer(page, withModel("standard", { detection: detection({ benchmark: untested({ status: "cancelled", run_id: "run7" }) }) }));
   await expect(page.getByText("Benchmark cancelled.")).toBeVisible();
   await expect(page.getByText("Showing your last completed test.")).toHaveCount(0);
   await expect(page).toHaveURL(/#\/settings\/detection$/);
@@ -319,7 +300,7 @@ test("a failed run says why", async ({ page }) => {
   await expect(page.getByRole("status").filter({ hasText: "The disk filled up" })).toHaveText("The benchmark stopped. The disk filled up.");
 });
 
-for (const [name, over] of [["no earlier results", { candidates: [], recommendations: untested().recommendations }], ["earlier results", {}], ["out of date results", { stale: true }]] satisfies [string, Partial<Benchmark>][]) {
+for (const [name, over] of [["no earlier results", { candidates: [], recommendations: untested().recommendations }], ["earlier results", {}]] satisfies [string, Partial<Benchmark>][]) {
   test(`a run that couldn't test any model says why with ${name}`, async ({ page }) => {
     const failed = tested({ status: "error", error: "None of the models ran", skipped: [{ model: "light-3.3", provider: "cpu", reason: "needs 150 MB" }], ...over });
     await dashboard(page, { engine: withModel("standard-3.3", { detection: failed }, { inference }) }, "/settings/detection");
@@ -339,19 +320,15 @@ for (const [status, message] of [["cancelled", "Benchmark cancelled."], ["error"
   });
 }
 
-test("changing a camera hides the results it made out of date", async ({ page }) => {
-  const settings = { inference };
-  await dashboard(page, { engine: withModel("standard-3.3", { detection: tested() }, settings) }, "/settings/detection");
+test("adding a slow camera leaves the benchmark and its recommendation alone", async ({ page }) => {
+  const setup = { detection: tested(), cameras: [] };
+  await dashboard(page, { engine: withModel("standard-3.3", setup, { inference }) }, "/settings/detection");
   await page.getByRole("radio", { name: "Faster checks" }).check();
+  await answer(page, withModel("standard-3.3", { ...setup, cameras: [camera({ max_fps: 1.6 })] }, { inference }));
   await expect(card(page, "Light")).toContainText("30.0");
-  await answer(page, withModel("standard-3.3", { detection: tested({ stale: true, slowed: true }) }, settings));
-  await expect(page.getByText("Your cameras have changed. Run the benchmark again.")).toBeVisible();
-  await expect(page.getByText(/Heat or low power/)).toHaveCount(0);
-  await expect(card(page, "Light")).toContainText("Speed unknown");
-  await expect(card(page, "Standard")).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByText("Compare results")).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "On this hub", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "In use", exact: true })).toBeDisabled();
+  await expect(card(page, "Light")).toContainText("Recommended");
+  await expect(card(page, "Standard")).toContainText("12.7");
+  await expect(page.getByText("Compare results")).toBeVisible();
 });
 
 test("a hub that ran hot warns about it and still offers the results", async ({ page }) => {
@@ -438,7 +415,7 @@ test("History says when no second frame confirmed an alert and keeps its thumbna
 });
 
 test("a finished run suggests a model, and priorities switch without another run", async ({ page }) => {
-  await dashboard(page, { engine: withModel("standard", { detection: detection({ benchmark: untested({ status: "running", run_id: "run1", camera_count: 1, progress: 0.9 }) }) }) }, "/settings/detection");
+  await dashboard(page, { engine: withModel("standard", { detection: detection({ benchmark: untested({ status: "running", run_id: "run1", progress: 0.9 }) }) }) }, "/settings/detection");
   await answer(page, withModel("standard", { detection: tested() }));
   await expect(page.getByText(/Benchmark complete\. Standard is recommended\. It caught 42\.6% more failures than Light/)).toBeVisible();
   await expect(card(page, "Standard")).toHaveAttribute("aria-pressed", "true");
@@ -468,20 +445,24 @@ test("keeping the current model puts the choice back without sending anything", 
   expect(await page.evaluate(() => (window as any).__sent)).toEqual([]);
 });
 
-test("results give each camera's rate, the slowest frame and the share checked twice", async ({ page }) => {
-  const { candidates } = benchmark();
-  const cameras = [camera(), camera({ id: "c2", name: "Garage" })];
-  const results = tested({ camera_count: 3, candidates: candidates.map((c: any) => (c.id === "s4" ? { ...c, rates: [12, 8.5, 9] } : { ...c, rates: [c.rates[0], c.rates[0], c.rates[0]] })) });
+test("the cards show peak throughput and the details follow the selected setup", async ({ page }) => {
+  const cameras = [camera({ max_fps: 1.6 }), camera({ id: "c2", name: "Garage" })];
+  const peak = candidate("s10", "standard-3.3", 49, 653, 618, 17.4, { threads: 1, workers: 10 });
+  const results = tested({ candidates: [peak, ...benchmark().candidates] });
   await dashboard(page, { engine: withModel("standard-3.3", { cameras, detection: results }, { inference }) }, "/settings/detection");
-  await expect(card(page, "Standard")).toContainText("8.5");
+  await expect(card(page, "Standard")).toContainText("49.0");
   const onHub = page.getByRole("region", { name: "On this hub", exact: true }).first();
+  await expect(onHub).toContainText("12.7 checks/s");
   await expect(onHub).toContainText("194 ms");
   await expect(onHub).toContainText("17.4%");
-  await expect(onHub.getByRole("listitem")).toHaveText(["Workshop12.0 checks/s", "Garage8.5 checks/s", "Test camera 39.0 checks/s"]);
+  await expect(onHub.getByRole("listitem")).toHaveCount(0);
 
   await page.getByText("Compare results").click();
+  await expect(page.getByRole("table", { name: "Maximum checks per second across the hub" }).getByRole("row", { name: /Standard/ })).toContainText("49.0");
   await page.getByRole("combobox", { name: "Standard hardware" }).selectOption("s1");
   await expect(onHub).toContainText("414 ms");
+  await expect(onHub).toContainText("5.9 checks/s");
+  await expect(card(page, "Standard")).toContainText("49.0");
   await page.getByRole("button", { name: "Use these settings" }).click();
   expect(await sent(page, "benchmark.apply")).toMatchObject({ candidate_id: "s1" });
 });
@@ -498,7 +479,7 @@ test("Heavy's figures follow the profile the benchmark picked", async ({ page })
   await expect(page.getByRole("region", { name: "On this hub", exact: true }).first()).toContainText("2.32 s");
 });
 
-const heavyNormal = candidate("hn", "heavy-3.3", [1.3], 2500, 2400, 22.6);
+const heavyNormal = candidate("hn", "heavy-3.3", 1.3, 2500, 2400, 22.6);
 const heavyProfiles = (recommendations = { speed: "l4", balanced: "s4", accuracy: "hf" }) =>
   detection({ downloads: everyModel, benchmark: benchmark({ candidates: [...benchmark().candidates, heavyCandidate, heavyNormal], recommendations }) });
 const onHub = (page: Page) => page.getByRole("region", { name: "On this hub", exact: true }).first();
@@ -544,11 +525,12 @@ test("another profile of the model in use isn't marked as in use", async ({ page
   expect(await page.evaluate(() => (window as any).__sent)).toEqual([]);
 });
 
-test("a model running on automatic hardware isn't shown with a tested setup's figures", async ({ page }) => {
+test("an unmeasured setup shows the peak for the right profile without claiming to have timed the active settings", async ({ page }) => {
   await dashboard(page, { engine: withModel("heavy-3.3", { detection: heavyProfiles() }, { inference: null }) }, "/settings/detection");
   const heavy = card(page, "Heavy");
   await expect(heavy).toContainText("In use");
   await expect(heavy).toContainText("79.6%");
+  await expect(heavy).toContainText("1.3");
   await expect(heavy).not.toContainText("2.0");
   await expect(page.getByRole("button", { name: "In use", exact: true })).toBeDisabled();
   await page.getByText("Compare results").click();
@@ -628,7 +610,7 @@ for (const width of [390, 1280]) {
     expect(await sent(page, "models.install")).toMatchObject({ model: "heavy-3.3" });
     await intro.getByRole("button", { name: "Benchmark", exact: true }).click();
     await intro.getByRole("button", { name: "Run benchmark" }).click();
-    expect(await sent(page, "benchmark.start")).toMatchObject({ camera_count: 1, install: [] });
+    expect(await sent(page, "benchmark.start")).toMatchObject({ install: [] });
 
     await page.evaluate(() => localStorage.setItem("pg.intro.seen", "1"));
     await dashboard(page, { phase: "booting", engine: null });

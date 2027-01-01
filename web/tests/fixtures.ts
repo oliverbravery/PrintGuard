@@ -25,8 +25,8 @@ const detectors: Detection["models"] = {
 };
 
 export const untested = (over: Partial<Benchmark> = {}): Required<Benchmark> => ({
-  status: "idle", run_id: "", camera_count: 0, progress: 0, downloading: null, candidates: [], recommendations: { speed: null, balanced: null, accuracy: null },
-  skipped: [], error: null, stale: false, slowed: false, ...over,
+  status: "idle", run_id: "", progress: 0, downloading: null, candidates: [], recommendations: { speed: null, balanced: null, accuracy: null },
+  skipped: [], error: null, slowed: false, ...over,
 });
 
 export const ALL_MODELS: ModelId[] = [...DETECTORS, ...PREVIOUS_MODELS];
@@ -61,23 +61,23 @@ const benchmarkDownloads = (files: Detection["downloads"]): BenchmarkDownloads =
 export const WITHOUT_HEAVY = ALL_MODELS.filter((model) => model !== "heavy-3.3");
 
 export const detection = (over: Partial<Detection> = {}): Detection => ({
-  models: detectors, downloads: downloads(WITHOUT_HEAVY), loaded: "standard-3.3", install: null, benchmark: untested(), benchmark_cameras_max: 64,
+  models: detectors, downloads: downloads(WITHOUT_HEAVY), loaded: "standard-3.3", install: null, benchmark: untested(),
   benchmark_downloads: benchmarkDownloads(over.downloads ?? downloads(WITHOUT_HEAVY)), ...over,
 });
 
 export const candidate = (
-  id: string, model: BenchmarkCandidate["model"], rates: number[], longest_ms: number, full_ms: number, extra_pct: number, config: Partial<InferenceConfig> = {},
+  id: string, model: BenchmarkCandidate["model"], checks_per_second: number, longest_ms: number, full_ms: number, extra_pct: number, config: Partial<InferenceConfig> = {},
 ): BenchmarkCandidate => {
   const setup: InferenceConfig = { provider: "cpu", threads: 4, workers: 1, profile: "normal", ...config };
-  return { id, model, profile: setup.profile, config: setup, rates, longest_ms, full_ms, extra_pct };
+  return { id, model, profile: setup.profile, config: setup, checks_per_second, longest_ms, full_ms, extra_pct };
 };
 
 export const benchmark = (over: Partial<Benchmark> = {}) => untested({
-  status: "done", run_id: "run1", camera_count: 1, progress: 1,
+  status: "done", run_id: "run1", progress: 1,
   candidates: [
-    candidate("l4", "light-3.3", [30], 72.5, 55.5, 19.1),
-    candidate("s4", "standard-3.3", [12.7], 194.4, 174, 17.4),
-    candidate("s1", "standard-3.3", [5.9], 413.6, 397.6, 17.4, { threads: 1 }),
+    candidate("l4", "light-3.3", 30, 72.5, 55.5, 19.1),
+    candidate("s4", "standard-3.3", 12.7, 194.4, 174, 17.4),
+    candidate("s1", "standard-3.3", 5.9, 413.6, 397.6, 17.4, { threads: 1 }),
   ],
   recommendations: { speed: "l4", balanced: "s4", accuracy: "s4" }, ...over,
 });

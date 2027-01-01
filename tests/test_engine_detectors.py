@@ -22,8 +22,8 @@ from printguard.engine.platform import Frame
 MODELS = list(detector.MODELS)
 CPU = {"provider": "cpu", "threads": 2, "workers": 1, "profile": "normal"}
 CANDIDATES = [
-    {"id": "light", "model": "light-3.3", "profile": "normal", "config": CPU, "rates": [5.0], "longest_ms": 90.0, "full_ms": 80.0, "extra_pct": 5.0},
-    {"id": "fewer", "model": "heavy-3.3", "profile": "fewer", "config": {**CPU, "profile": "fewer"}, "rates": [1.0], "longest_ms": 900.0, "full_ms": 800.0, "extra_pct": 5.0},
+    {"id": "light", "model": "light-3.3", "profile": "normal", "config": CPU, "checks_per_second": 5.0, "longest_ms": 90.0, "full_ms": 80.0, "extra_pct": 5.0},
+    {"id": "fewer", "model": "heavy-3.3", "profile": "fewer", "config": {**CPU, "profile": "fewer"}, "checks_per_second": 1.0, "longest_ms": 900.0, "full_ms": 800.0, "extra_pct": 5.0},
 ]
 
 
@@ -617,7 +617,7 @@ async def test_a_benchmarked_setup_keeps_its_reserve_free_even_for_one_camera() 
 async def _finished_benchmark(engine: Engine, platform: FakePlatform) -> str:
     platform.benchmark_candidates = CANDIDATES
     platform.benchmark_finishes.set()
-    await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+    await engine.request({"cmd": "benchmark.start"})
     await until(lambda: engine.state_event()["detection"]["benchmark"]["status"] == "done")
     return platform.benchmark_state["run_id"]
 
@@ -628,36 +628,23 @@ async def test_a_benchmark_reports_its_progress_to_every_dashboard() -> None:
         await engine.request({"cmd": "camera.add", "source": {"kind": "fake", "fps": 30.0}})
         camera = engine.cameras.values()[0]
         assert await engine.snapshot(camera.id)
-        answer = (await engine.request({"cmd": "benchmark.start", "camera_count": 3, "install": ["heavy-3.3", "light-3.3", "heavy-3.3"]}))[-1]
+        answer = (await engine.request({"cmd": "benchmark.start", "install": ["heavy-3.3", "light-3.3", "heavy-3.3"]}))[-1]
         assert answer["detection"]["benchmark"]["status"] == "running"
         with pytest.raises(RuntimeError, match="already running"):
-            await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+            await engine.request({"cmd": "benchmark.start"})
         with pytest.raises(RuntimeError, match="benchmark is running"):
             await engine.request({"cmd": "settings.update", "patch": {"model": "light-3.3"}})
         platform.benchmark_finishes.set()
         await until(lambda: _of(events, "state")[-1]["detection"]["benchmark"]["status"] == "done")
         assert set(answer["detection"]["models"]) == set(MODELS) and "heavy-3.3" in answer["detection"]["downloads"]
         assert engine.settings["model"] == "standard-3.3", "a benchmark changes nothing by itself"
-    [(count, install, [described])] = platform.benchmark_calls
-    assert (count, install) == (3, ["light-3.3", "heavy-3.3"])
-    assert described == {
-        "width": 64, "height": 48, "effective_fps": 30.0, "brightness": 1.0, "contrast": 1.0, "sharpness": 0.0, "rotation": 0, "crop": None,
-    }
-
-
-async def test_a_camera_that_has_given_no_frame_is_benchmarked_at_a_common_size(no_frames, monkeypatch) -> None:
-    monkeypatch.setattr(FakeSource, "size", None)
-    platform = on_model()
-    async with running_engine(platform, []) as (engine, _):
-        await engine.request({"cmd": "camera.add", "source": {"kind": "fake", "fps": 30.0}})
-        await _finished_benchmark(engine, platform)
-    assert (platform.benchmark_calls[0][2][0]["width"], platform.benchmark_calls[0][2][0]["height"]) == (848, 480)
+    assert platform.benchmark_calls == [["light-3.3", "heavy-3.3"]]
 
 
 async def test_a_benchmark_can_be_cancelled_by_name_and_run_again() -> None:
     platform = on_model()
     async with running_engine(platform, []) as (engine, _):
-        await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+        await engine.request({"cmd": "benchmark.start"})
         with pytest.raises(RuntimeError, match="no benchmark other"):
             await engine.request({"cmd": "benchmark.cancel", "run_id": "other"})
         answer = (await engine.request({"cmd": "benchmark.cancel", "run_id": "run1"}))[-1]
@@ -669,11 +656,11 @@ async def test_a_benchmark_can_be_cancelled_by_name_and_run_again() -> None:
         assert await _finished_benchmark(engine, platform) == "run2"
 
 
-@pytest.mark.parametrize("wrong", [{}, {"camera_count": 0}, {"camera_count": True}, {"camera_count": 1.5}, {"camera_count": 1000}, {"camera_count": 1, "install": "light-3.3"}, {"camera_count": 1, "install": ["light"]}, {"camera_count": 1, "install": [{}]}])
+@pytest.mark.parametrize("wrong", [{"install": "light-3.3"}, {"install": ["light"]}, {"install": [{}]}])
 async def test_a_benchmark_that_makes_no_sense_is_refused(wrong: dict) -> None:
     platform = on_model()
     async with running_engine(platform, []) as (engine, _):
-        with pytest.raises(RuntimeError, match="camera_count|install"):
+        with pytest.raises(RuntimeError, match="install"):
             await engine.request({"cmd": "benchmark.start", **wrong})
     assert not platform.benchmark_calls
 
@@ -682,9 +669,9 @@ async def test_monitoring_comes_before_a_benchmark(quick) -> None:
     platform = on_model()
     async with running_engine(platform, [15.0]) as (engine, events):
         with pytest.raises(RuntimeError, match="stop monitoring"):
-            await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+            await engine.request({"cmd": "benchmark.start"})
         await _linked_monitor(engine, platform, "Operational")
-        await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+        await engine.request({"cmd": "benchmark.start"})
         await asyncio.sleep(0.2)
         assert platform.benchmark_state["status"] == "running", "an idle printer leaves the hardware free"
         platform.device_status = "Printing"
@@ -696,7 +683,7 @@ async def test_monitoring_comes_before_a_benchmark(quick) -> None:
 async def test_stopping_the_hub_stops_its_benchmark() -> None:
     platform = on_model()
     async with running_engine(platform, []) as (engine, _):
-        await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+        await engine.request({"cmd": "benchmark.start"})
     assert platform.benchmark_state["status"] == "cancelled"
 
 
@@ -714,7 +701,7 @@ async def test_applying_a_benchmark_switches_and_saves_the_whole_setup() -> None
     assert (platform.model, platform.inference) == ("heavy-3.3", CANDIDATES[1]["config"])
 
 
-async def test_a_benchmark_of_other_cameras_or_under_a_print_is_not_applied(quick) -> None:
+async def test_a_print_blocks_applying_a_benchmark_but_a_camera_change_does_not(quick) -> None:
     platform = on_model()
     async with running_engine(platform, [15.0]) as (engine, _):
         await _linked_monitor(engine, platform, "Operational")
@@ -727,13 +714,11 @@ async def test_a_benchmark_of_other_cameras_or_under_a_print_is_not_applied(quic
         platform.device_status = "Operational"
         await asyncio.sleep(0.2)
         await engine.request({"cmd": "camera.update", "id": engine.cameras.values()[0].id, "patch": {"detect_fps": 2.0}})
-        with pytest.raises(RuntimeError, match="cameras have changed"):
-            await engine.request({**apply, "run_id": run_id})
-        assert engine.settings["model"] == "standard-3.3" and engine.settings["detection_priority"] == "balanced"
+        await engine.request({**apply, "run_id": run_id})
+        assert engine.settings["model"] == "light-3.3" and engine.settings["detection_priority"] == "speed"
 
 
-@pytest.mark.parametrize("change", ["cameras", "run"])
-async def test_a_benchmark_that_goes_out_of_date_while_its_model_loads_is_not_applied(change: str) -> None:
+async def test_a_benchmark_that_goes_out_of_date_while_its_model_loads_is_not_applied() -> None:
     platform = on_model()
     async with running_engine(platform, []) as (engine, _):
         await engine.request({"cmd": "camera.add", "source": {"kind": "fake", "fps": 30.0}})
@@ -741,12 +726,9 @@ async def test_a_benchmark_that_goes_out_of_date_while_its_model_loads_is_not_ap
         loading, loaded = held_load(platform)
         apply = asyncio.ensure_future(engine.request({"cmd": "benchmark.apply", "run_id": run_id, "candidate_id": "light", "priority": "speed"}))
         await loading.wait()
-        if change == "cameras":
-            await engine.request({"cmd": "camera.update", "id": engine.cameras.values()[0].id, "patch": {"detect_fps": 2.0}})
-        else:
-            platform.benchmark_state["run_id"] = "later"
+        platform.benchmark_state["run_id"] = "later"
         loaded.set()
-        with pytest.raises(RuntimeError, match="cameras have changed" if change == "cameras" else "no benchmark"):
+        with pytest.raises(RuntimeError, match="no benchmark"):
             await apply
         assert (engine.settings["model"], engine.settings["inference"], engine.settings["detection_priority"]) == ("standard-3.3", None, "balanced")
         assert platform.model == "standard-3.3"
@@ -763,47 +745,24 @@ async def test_an_out_of_date_benchmark_is_refused_even_when_its_setup_is_alread
         await loading.wait()
         waiting = asyncio.ensure_future(engine.request({**apply, "priority": "speed"}))
         await asyncio.sleep(0)
-        await engine.request({"cmd": "camera.update", "id": engine.cameras.values()[0].id, "patch": {"rotation": 90}})
+        platform.benchmark_state["run_id"] = "later"
         loaded.set()
         await switch
-        with pytest.raises(RuntimeError, match="cameras have changed"):
+        with pytest.raises(RuntimeError, match="no benchmark"):
             await waiting
         assert engine.settings["detection_priority"] == "balanced"
 
 
-async def test_a_benchmark_is_marked_stale_only_once_its_cameras_change() -> None:
+async def test_the_same_benchmark_applies_before_and_after_adding_cameras() -> None:
     platform = on_model()
-
-    def stale(engine: Engine) -> bool:
-        return engine.state_event()["detection"]["benchmark"]["stale"]
-
     async with running_engine(platform, []) as (engine, _):
-        assert not stale(engine), "there is no benchmark yet"
-        await engine.request({"cmd": "camera.add", "source": {"kind": "fake", "fps": 30.0}})
-        [camera] = engine.cameras.values()
+        run_id = await _finished_benchmark(engine, platform)
+        for fps in (1.6, 1.0, 30.0):
+            await engine.request({"cmd": "camera.add", "source": {"kind": "fake", "fps": fps}})
+        await engine.request({"cmd": "benchmark.apply", "run_id": run_id, "candidate_id": "light", "priority": "speed"})
+        assert engine.settings["model"] == "light-3.3"
         await _finished_benchmark(engine, platform)
-        assert await engine.snapshot(camera.id) and not stale(engine), "its first frame was no surprise"
-        await engine.request({"cmd": "camera.update", "id": camera.id, "patch": {"name": "Left", "rotation": 0}})
-        assert not stale(engine)
-
-    platform.open_camera = AsyncMock(side_effect=OSError("unplugged"))
-    async with running_engine(platform, []) as (engine, _):
-        assert not stale(engine), "a camera that has yet to open after a restart is still the one measured"
-        await engine.request({"cmd": "camera.update", "id": camera.id, "patch": {"rotation": 90}})
-        assert stale(engine)
-        await engine.request({"cmd": "camera.update", "id": camera.id, "patch": {"rotation": 0}})
-        assert not stale(engine)
-        await engine.request({"cmd": "camera.remove", "id": camera.id})
-        assert stale(engine)
-
-
-@pytest.mark.parametrize("saved", [None, [848], [0, 480], ["848", "480"], "848x480"])
-async def test_a_saved_frame_size_that_cannot_be_read_never_drops_its_camera(saved: Any) -> None:
-    record = {"id": "c", "name": "Cam", "source": {"kind": "fake", "fps": 15.0}, "max_fps": 15.0, "frame_size": saved}
-    platform = on_model(cameras=[record])
-    platform.open_camera = AsyncMock(side_effect=OSError("unplugged"))
-    async with running_engine(platform, []) as (engine, _):
-        assert engine.cameras.get("c").frame_size is None and not engine.startup_warnings
+        assert platform.benchmark_calls == [[], []]
 
 
 def without_models(model: str = "standard-3.3", **state: Any) -> FakePlatform:
@@ -850,7 +809,7 @@ async def test_downloading_a_model_does_not_start_it_and_using_it_does() -> None
         answer = (await engine.request({"cmd": "models.install", "model": "standard-3.3"}))[-1]
         started = answer["detection"]["install"]
         assert (started["model"], started["status"], started["progress"], started["error"]) == ("standard-3.3", "downloading", 0.5, None)
-        for command in ({"cmd": "models.install", "model": "light"}, {"cmd": "models.rescan"}, {"cmd": "benchmark.start", "camera_count": 1, "install": ["light-3.3"]}):
+        for command in ({"cmd": "models.install", "model": "light"}, {"cmd": "models.rescan"}, {"cmd": "benchmark.start", "install": ["light-3.3"]}):
             with pytest.raises(RuntimeError, match="already being downloaded"):
                 await engine.request(command)
         platform.install_finishes.set()
@@ -975,8 +934,8 @@ async def test_a_benchmark_only_downloads_what_it_is_given_and_heavy_needs_stand
     async with running_engine(platform, []) as (engine, _):
         for install, refusal in (([], "at least one model"), (["heavy-3.3"], "needs Standard")):
             with pytest.raises(RuntimeError, match=refusal):
-                await engine.request({"cmd": "benchmark.start", "camera_count": 1, "install": install})
-        await engine.request({"cmd": "benchmark.start", "camera_count": 1, "install": ["heavy-3.3", "standard-3.3"]})
+                await engine.request({"cmd": "benchmark.start", "install": install})
+        await engine.request({"cmd": "benchmark.start", "install": ["heavy-3.3", "standard-3.3"]})
         with pytest.raises(RuntimeError, match="benchmark is already running"):
             await engine.request({"cmd": "models.install", "model": "light"})
         with pytest.raises(RuntimeError, match="benchmark is already running"):
@@ -984,7 +943,7 @@ async def test_a_benchmark_only_downloads_what_it_is_given_and_heavy_needs_stand
         platform.benchmark_finishes.set()
         await until(lambda: platform.benchmark_state["status"] == "done")
         assert loaded(engine) is None
-    assert platform.benchmark_calls[0][1] == ["standard-3.3", "heavy-3.3"] and not platform.installs
+    assert platform.benchmark_calls[0] == ["standard-3.3", "heavy-3.3"] and not platform.installs
 
 
 async def test_heavy_alone_is_not_benchmarked() -> None:
@@ -992,10 +951,10 @@ async def test_heavy_alone_is_not_benchmarked() -> None:
     platform.installed = {"heavy-3.3"}
     async with running_engine(platform, []) as (engine, _):
         with pytest.raises(RuntimeError, match="Heavy's test needs Standard's timings"):
-            await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+            await engine.request({"cmd": "benchmark.start"})
         assert not platform.benchmark_calls
         platform.installed.add("light-3.3")
-        await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+        await engine.request({"cmd": "benchmark.start"})
         assert len(platform.benchmark_calls) == 1
 
 
@@ -1026,7 +985,7 @@ async def test_a_new_hubs_detection_stays_off_after_a_restart_until_a_model_is_u
             await engine.request({"cmd": "models.install", "model": "standard-3.3"})
             await until(lambda: install_state(engine)["status"] == "done")
         else:
-            await engine.request({"cmd": "benchmark.start", "camera_count": 1, "install": ["standard-3.3"]})
+            await engine.request({"cmd": "benchmark.start", "install": ["standard-3.3"]})
             platform.installed.add("standard-3.3")
             platform.benchmark_finishes.set()
             await until(lambda: platform.benchmark_state["status"] == "done")
@@ -1099,33 +1058,8 @@ async def test_a_monitor_says_whether_it_wants_detection_with_or_without_a_model
         assert not engine.state_event()["monitors"][0]["wants_detection"]
 
 
-async def test_a_camera_measured_by_a_benchmark_keeps_its_size_through_an_offline_restart() -> None:
-    platform = on_model(cameras=[{"id": "c", "name": "Bed", "source": {"kind": "fake", "fps": 15.0}, "max_fps": 15.0}])
-    engine = Engine(platform)
-    await engine.start()
-    try:
-        await until(lambda: engine.cameras.get("c").frame_source)
-        await _finished_benchmark(engine, platform)
-    finally:
-        await engine.stop()
-    platform.open_camera = AsyncMock(side_effect=OSError("unplugged"))
-    async with running_engine(platform, []) as (engine, _):
-        assert engine.cameras.get("c").frame_size == (64, 48)
-        assert not engine.state_event()["detection"]["benchmark"]["stale"]
-
-
-async def test_the_camera_limit_a_benchmark_publishes_is_the_one_it_keeps() -> None:
-    platform = on_model()
-    async with running_engine(platform, []) as (engine, _):
-        most = engine.state_event()["detection"]["benchmark_cameras_max"]
-        with pytest.raises(RuntimeError, match=f"from 1 to {most}"):
-            await engine.request({"cmd": "benchmark.start", "camera_count": most + 1})
-        await engine.request({"cmd": "benchmark.start", "camera_count": most})
-    assert [call[0] for call in platform.benchmark_calls] == [most]
-
-
 MODEL_TASKS = {
-    "benchmark": {"cmd": "benchmark.start", "camera_count": 1},
+    "benchmark": {"cmd": "benchmark.start"},
     "download": {"cmd": "models.install", "model": "heavy-3.3"},
 }
 

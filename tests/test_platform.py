@@ -448,8 +448,8 @@ async def test_the_benchmark_and_model_store_are_reached_through_the_platform(tm
     platform = _platform(tmp_path)
     progress, started, rescanned = [], asyncio.Event(), []
 
-    async def run(camera_count: int, install: list[str], cameras: list[dict], report: object) -> dict:
-        report({"progress": 0.5, "asked": (camera_count, install, cameras)})
+    async def run(install: list[str], report: object) -> dict:
+        report({"progress": 0.5, "asked": install})
         started.set()
         await asyncio.Event().wait()
 
@@ -457,14 +457,14 @@ async def test_the_benchmark_and_model_store_are_reached_through_the_platform(tm
     monkeypatch.setattr(platform, "_model_store", SimpleNamespace(status=dict, benchmark_downloads=dict, rescan=lambda: rescanned.append("files")))
     assert platform.detection_info() == {"downloads": {}, "benchmark_downloads": {}, "benchmark": {"status": "idle"}}
     platform.rescan_models()
-    running = asyncio.ensure_future(platform.benchmark(2, ["heavy-3.3"], [{"width": 848}], progress.append))
+    running = asyncio.ensure_future(platform.benchmark(["heavy-3.3"], progress.append))
     await started.wait()
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
     await platform.close()
 
-    assert rescanned == ["files", "benchmark"] and progress == [{"progress": 0.5, "asked": (2, ["heavy-3.3"], [{"width": 848}])}]
+    assert rescanned == ["files", "benchmark"] and progress == [{"progress": 0.5, "asked": ["heavy-3.3"]}]
 
 
 @pytest.mark.parametrize("damaged", ["light/metadata.json", "standard-3.3/first-middle-features.onnx"])
@@ -947,7 +947,7 @@ async def test_a_camera_on_standby_hands_over_no_frame_from_before_it_stood_down
         deadline = time.monotonic() + 15
         while not source.online and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
-        watching, size = await source.grab(), source.size
+        watching = await source.grab()
         source.set_monitoring(False)
         while source.online and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
@@ -956,7 +956,7 @@ async def test_a_camera_on_standby_hands_over_no_frame_from_before_it_stood_down
         source.close()
 
     assert watching is not None and source.standby
-    assert size == (320, 240) == watching.rgb.shape[1::-1]
+    assert watching.rgb.shape[1::-1] == (320, 240)
     assert stood_down is None, "a frame from before the camera stood down was handed over as its current one"
 
 
