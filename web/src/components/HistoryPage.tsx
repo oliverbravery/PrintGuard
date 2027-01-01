@@ -54,7 +54,7 @@ function SnapshotThumb({ monitorId, snap, threshold, now, onOpen }: { monitorId:
       className="group relative flex flex-col overflow-hidden border-b border-r border-line-0 text-left hover:bg-ink-1"
       aria-label={alertSummary(`Snapshot at ${(snap.score * 100).toFixed(0)}% risk, ${ago(snap.ts, now)}`, snap)}
     >
-      <div className="aspect-video w-full bg-ink-1">
+      <div className="aspect-video min-h-0 w-full bg-ink-1">
         {url ? (
           <img src={url} alt="" className="h-full w-full object-cover" />
         ) : (

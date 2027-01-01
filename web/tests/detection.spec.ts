@@ -401,7 +401,7 @@ test("an alert no second frame confirmed says the printer was left running", asy
   await expect(page.getByRole("alert")).toHaveText(`Defect on Prusa, 90%. ${left}`);
 });
 
-test("History says when no second frame confirmed an alert", async ({ page }) => {
+test("History says when no second frame confirmed an alert and keeps its thumbnails aligned", async ({ page }) => {
   await dashboard(page, {}, "/monitors/m1/history");
   const snap = { id: "s1", ts: 1_700_000_000, score: 0.9, action: "none", unconfirmed: true };
   await emit(page, { event: "history", monitor_id: "m1", now: 1_700_000_040, buckets: [], snaps: [snap, { ...snap, id: "s2", action: "pause", unconfirmed: undefined }], alerts: [], stats: {} });
@@ -409,10 +409,32 @@ test("History says when no second frame confirmed an alert", async ({ page }) =>
   const unconfirmed = page.getByRole("button", { name: `Snapshot at 90% risk, ${left}`, exact: true });
   await expect(unconfirmed).toContainText(left);
   const paused = page.getByRole("button", { name: "Snapshot at 90% risk, 40s ago, print paused", exact: true });
-  const [long, short] = await Promise.all([unconfirmed, paused].map((thumb) => thumb.getByText("loading").boundingBox()));
-  expect(long!.y).toBe(short!.y);
+  const expectAligned = async () => {
+    const [long, short] = await Promise.all([unconfirmed, paused].map(async (thumb) => ({
+      picture: (await thumb.locator("div").first().boundingBox())!,
+      text: (await thumb.locator("div + span").boundingBox())!,
+    })));
+    for (const { picture } of [long, short]) expect(picture.width / picture.height).toBeCloseTo(16 / 9, 1);
+    expect(long.picture.y).toBe(short.picture.y);
+    expect(long.text.y).toBe(short.text.y);
+  };
+  await expectAligned();
+
+  const picture = (width: number, height: number) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`)}`;
+  await page.evaluate((snapshotCache) => (window as any).__pg.setState({ snapshotCache }), { s1: picture(512, 512), s2: picture(1920, 1080) });
+  const pictures = page.getByRole("button", { name: /^Snapshot at/ }).locator("img");
+  await expect(pictures).toHaveCount(2);
+  expect(await pictures.evaluateAll((images) => Promise.all(images.map(async (image) => {
+    await (image as HTMLImageElement).decode();
+    return (image as HTMLImageElement).naturalWidth;
+  })))).toEqual([512, 1920]);
+  await expectAligned();
+
   await unconfirmed.click();
-  await expect(page.getByRole("dialog")).toContainText(`90% · ${left}`);
+  const enlarged = page.getByRole("dialog");
+  await expect(enlarged).toContainText(`90% · ${left}`);
+  const full = (await enlarged.locator("img").boundingBox())!;
+  expect(full.width / full.height).toBeCloseTo(1, 1);
 });
 
 test("a finished run suggests a model, and priorities switch without another run", async ({ page }) => {
