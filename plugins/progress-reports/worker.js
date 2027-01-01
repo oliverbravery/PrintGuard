@@ -66,7 +66,7 @@ plugin.on("tick", (event, ctx) => {
     ctx.command({
       cmd: "notify.send",
       title: monitor.name + progress,
-      text: seen.alerts + " alerts and " + seen.frames + " frames over " + monitor.threshold + " this print",
+      text: seen.alerts + (seen.alerts === 1 ? " alert, " : " alerts, ") + seen.frames + (seen.frames === 1 ? " frame" : " frames") + " over the threshold this print",
     });
   }
 

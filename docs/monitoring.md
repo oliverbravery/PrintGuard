@@ -18,44 +18,35 @@ A monitor tells PrintGuard which camera to watch and when to raise an alert. If 
 
 ## How a defect becomes an alert
 
-```mermaid
-flowchart LR
-    frame["Camera frame"] --> score["Score 0 to 1"]
-    score --> rule{"Alert rule met and<br/>cooldown over?"}
-    rule -- "No" --> frame
-    rule -- "Yes" --> model{"Model"}
-    model -- "Standard" --> check{"Whole view confirms?"}
-    check -- "No" --> frame
-    check -- "Yes" --> alert["Raise an alert"]
-    model -- "Light or Legacy" --> alert
-    alert --> frame
-```
+I'd start with Standard on Balanced. If the toolhead sets off an alert every time it passes the same spot, try Quieter in Tune.
 
-On a new install, Standard uses a threshold of 0.85 and the Two out of three rule. The latest score and at least one of the two before it must reach 0.85. PrintGuard needs all three readings before the first alert.
+The 3.3 models check the whole picture after your [camera adjustments](#tuning-the-camera). If something looks wrong, a second model checks the same frame. PrintGuard also takes the previous two scores into account. One high score can trigger an alert.
 
-| Oldest | Middle | Latest | Result |
-|---|---|---|---|
-| 0.90 | 0.20 | 0.88 | Check the whole view |
-| 0.90 | 0.88 | 0.20 | Keep watching. The latest score is too low |
-| 0.20 | 0.30 | 0.88 | Keep watching. Only one score reached 0.85 |
+To pause or cancel a print, PrintGuard needs to see the fault in another frame 2 to 20 seconds later. If checks are further apart, you can still get an alert but PrintGuard can't confirm the fault.
 
-Standard checks the whole view before raising the alert. That score must reach 0.75, or your threshold if it's lower. If it falls short, you'll still see the original score in History. The cooldown only starts when an alert fires. Standard skips the final check during cooldown.
+If the camera drops out before the second frame, PrintGuard needs two fresh frames. The same applies if you restart detection, resume a print or change the sensitivity.
 
-Standard uses a smaller model to skip quiet frames. A skipped frame counts as zero. After a high score the next two frames go straight to the main detector. These checks run locally. If you also use [Second opinion](../plugins/second-opinion), it can [check the alert](notifications.md#checking-an-alert) before PrintGuard pauses or cancels the print or sends a notification.
+Unconfirmed alerts appear in History. Their cooldown only silences other unconfirmed alerts.
 
-Light and Legacy count consecutive detections. To use this rule with Standard, switch off Two out of three in Tune.
+[Second opinion](../plugins/second-opinion) can [check an alert](notifications.md#checking-an-alert) before PrintGuard sends a notification or acts on the printer. A [pause on camera loss](notifications.md#faults-and-the-grace-period) works separately.
+
+After waiting for a frame or a verifier, PrintGuard checks the same print is still running. If the printer stops reporting the job name, PrintGuard tries again. If it still can't tell, it reports the failed action without sending the command. Printers that never report a job name still work.
 
 ### After an upgrade
 
-Upgrading from 3.x keeps your model, threshold and consecutive count. If you use Standard, you get the new weights. An upgrade from 2.x selects Standard and keeps your threshold and count.
+If you're coming from 3.2 or earlier, your model came with the app or Docker image. PrintGuard remembers your choice and loads it at startup if you [copied the 3.2 files across](deployment.md#installing-models-offline). Otherwise, download and select a model under Detection in Settings before your next print.
 
-In What's new for 3.2, you can compare Standard with the previous version and Light on [the same 268 prints](hardware.md#detection-models). If you're using Light or Legacy, click Switch to the new Standard. Switching models leaves your monitor settings alone.
+I removed Legacy in 3.3. If you had it selected, your hub keeps your threshold, consecutive count and runtime for Light 3.2.
 
-On the next page, click Apply to all monitors to set every threshold to 0.85 and turn on Two out of three. This replaces custom thresholds. Your saved consecutive counts, cooldowns and printer actions stay the same.
+Open Detection in Settings to [benchmark your hub](hardware.md#benchmarking-your-hub) or choose Light or Standard 3.2 under Previous models. Each monitor saves its sensitivity for each 3.3 model and its threshold and alert rule for 3.2. Switching models clears the recent scores used for detection.
 
-To change just one monitor, open its Tune tab and click Use 0.85 and two out of three. The button only appears on Standard if a setting differs.
+### Previous models
 
-Changing the rule, threshold, model, camera view, linked printer or that printer's connection details starts the count again. If a print starts or changes while a frame is being captured or scored, that frame doesn't count against the new print.
+Standard 3.2 uses Two out of three by default. Once it has three scores, the latest and at least one other must reach your threshold. At 0.85, scores of 0.90, 0.20 and 0.88 pass. The same scores in the order 0.90, 0.88 and 0.20 don't.
+
+Light 3.2 counts flagged frames in a row. To use this rule on Standard 3.2, switch off Two out of three in Tune.
+
+With either rule, Standard 3.2 checks the whole view before raising an alert. That score must reach 0.75 or your threshold if it's lower. If it falls short, the original score stays in History and the cooldown doesn't start.
 
 ## Monitor settings
 
@@ -67,9 +58,10 @@ Select any monitor on the dashboard and open its **Tune** or **Configure** tab. 
 |---|---|---|---|
 | **Camera** | Chosen at creation | Any registered camera, or none | The camera feed this monitor scores. With no camera linked, it won't watch |
 | **Printer** | Chosen at creation | Any registered printer, or none | The printer to track and pause/cancel. Without one, the monitor only alerts |
-| **Alert threshold** | 0.85 on Standard, 0.75 otherwise | 0.05 to 0.95 | How high a frame's risk score needs to get to count as a defect |
-| **Two out of three** | On for new Standard monitors | On or off | Allow one gap. The latest frame has to reach the threshold. Turn it off to set a consecutive count |
-| **Consecutive detections to alert** | 3 | 1 to 30 | How many flagged frames in a row it takes to trigger. A camera disconnect or frozen feed resets the streak. Only used when Two out of three is off |
+| Sensitivity | Balanced on Light and Standard 3.3, More sensitive on Heavy | Quietest to Most sensitive | Lower it for fewer false alarms. Select Recommended to go back |
+| Alert threshold | 0.85 on Standard 3.2, 0.75 on Light 3.2 | 0.05 to 0.95 | The lowest score that flags a frame |
+| Two out of three | On for Standard 3.2 | On or off | Allow one gap. Turn it off to set a consecutive count |
+| Consecutive detections to alert | 3 on the 3.2 models | 1 to 30 | Flagged frames in a row when Two out of three is off. A disconnect or frozen feed resets the count |
 | **On sustained defect** | Alert only | | Choose between alerting only, pausing the print or cancelling the print. Without a linked printer, pause and cancel fall back to alert only |
 | **Cooldown (seconds)** | 60 | 0 to 600 | Quiet period after an alert before the monitor can trigger again. At 0, the next flagged frame acts as soon as the previous action finishes. Cooldown resets when the print ends. If the printer refuses a pause or cancel, PrintGuard can try again after 30 seconds whatever the cooldown. It's at least 30 seconds if a [verifier](notifications.md#checking-an-alert) is asked before a pause or cancel, or the printer took one but kept printing |
 | **Pause if the camera drops out** | Off | | Pauses the linked printer once the camera has been offline, frozen or unlinked for longer than the [fault grace period](notifications.md#faults-and-the-grace-period). The print stays paused until you resume it |
@@ -82,6 +74,8 @@ Select any monitor on the dashboard and open its **Tune** or **Configure** tab. 
 From the monitor's **Control** and **Preheat** tabs you can start or stop detection, switch **Auto-detect** on or off when a printer is linked, pause, resume or cancel manually, and set [heater temperatures](printers.md#temperatures-and-preheat). Pause is available while printing or preparing, Resume while paused, and Cancel while printing, preparing or paused.
 
 ## When a monitor watches
+
+Check a model is running under Detection in Settings. Without one you can still see the camera, but PrintGuard can't check the print.
 
 If a monitor has a camera and no linked printer, it watches until you press **Stop detection** on its **Control** tab and stays stopped until you press **Start detection**. Stopping detection also closes that print's review, and stopped monitors show as **off** in the fleet list.
 
@@ -106,25 +100,27 @@ Camera adjustments live on the **Cameras** page, so every monitor sharing that c
 | Setting | Default | Range | What it does |
 |---|---|---|---|
 | **Rotation** | 0° | 0°, 90°, 180°, 270° | Flips or rotates a sideways or upside-down camera upright |
-| **Crop region** | Centre square | Square, or freeform up to 4:1 aspect ratio | The area of the frame the model looks at |
+| **Crop region** | Whole picture on 3.3, centre square on 3.2 | Freeform on 3.3, square or freeform on 3.2 | The area of the frame the model checks |
 | **Brightness** | 1 | 0.25 to 2 | Brightens a dark enclosure or tones down harsh lighting |
 | **Contrast** | 1 | 0.25 to 2 | Helps separate the print from a similarly coloured bed or background |
 | **Sharpness** | 0 | 0 to 2 | Brings out fine strands on soft cameras. Note that the preview sharpens at display size, so it looks slightly stronger in the UI than in the frame sent to the model |
 | **Detection rate** | 60 fps | 0.5 fps up to the camera's own rate (max 60; down to 0.1 via API) | Caps how many frames per second the model scores from this camera |
 
-Without a crop, PrintGuard checks the centre square of the picture. On a widescreen camera this can leave both ends of the bed out of view. Click Set crop and frame the bed with a small margin. The model trims a sixteenth off each edge.
+I crop around the bed with a little room on each side. The 3.3 models check the whole crop in one go.
 
-Start with a square crop. If your bed won't fit, choose Freeform. The editor shows the overlapping squares PrintGuard will check. They overlap by at least 20% and the highest score counts for that frame.
-
-Each extra square takes more processing time. For crops wider than 4:1, PrintGuard only checks the middle section. A square crop generally works best.
+The 3.2 models split wide crops into overlapping squares and keep the highest score. Each square takes extra time. Beyond 4:1 they only check the middle 4:1 strip.
 
 PrintGuard rotates the picture before cropping. Rotating it 90° keeps your crop and clips any part outside the frame.
 
-Lower Detection rate to reduce CPU use on a shared server or Raspberry Pi. Both alert rules count frames, so a lower rate can delay an alert.
+Lower Detection rate to reduce CPU use on a shared server or Raspberry Pi. Checking fewer frames can delay an alert.
 
 ## Risk history
 
-The selected monitor shows its live risk bar under the feed, above a sparkline of the last 240 readings (about 48 seconds at full speed, since the dashboard receives at most 5 updates per second). Click **History** next to it for the full history page.
+The risk bar and graph follow the picture. If the video is a few seconds behind, you might get an alert before you see the fault.
+
+If you see Tap to play or your browser can't report frame times, you see the latest score. In Safari the score can lag by up to a second if PrintGuard can't read the segment dates.
+
+The graph shows the last 240 readings, about 48 seconds at five updates a second. Click **History** for the full record.
 
 ![A monitor's history page: stat tiles, the risk chart with a gap where it wasn't watching, two prints kept and three risky moments](assets/history.png)
 
@@ -133,7 +129,7 @@ The selected monitor shows its live risk bar under the feed, above a sparkline o
 | Stat tiles | Average and peak score, percentage of frames above threshold, total frames scored, alerts fired and watch time |
 | Risk per period | Risk score over the last 1 hour, 6 hours, 24 hours or all stored buckets |
 | Prints | Finished prints kept from this monitor, with frame counts and review status (prints still running aren't shown yet) |
-| Risky moments | Every alert snapshot captured by this monitor |
+| Risky moments | Alert snapshots, including any where a second frame didn't confirm the fault |
 
 Watch time counts whole minutes of active monitoring; any gap longer than 30 seconds (such as standby or a camera outage) is excluded.
 
@@ -143,9 +139,9 @@ PrintGuard keeps up to 40 alert snapshots per print with the other [saved frames
 
 ## Reviewing a print
 
-Open Review after a print to flag failures or [label a build plate photo](feedback.md#build-plate-photos). You can pick a photo from the recording or take one after removing the print. Click Send to share your selection with me for training. [Training frames](feedback.md) explains what goes with each picture and how to switch reviews off.
+Open [Review](feedback.md#reviewing-a-print) after a print to check which pictures PrintGuard got right. You can also [label a build plate photo](feedback.md#build-plate-photos). Click Send to share the pictures you labelled with me for training.
 
-![The review page with a failed print's frames labelled good, failure and real failure beside the recording](assets/review.png)
+![Review shows each picture's risk score and asks whether PrintGuard got it right](assets/review.png)
 
 ## Choosing values
 
@@ -153,8 +149,8 @@ Start with the defaults. Check History after a normal print and use the scores t
 
 | What you're seeing | What to tweak |
 |---|---|
-| False alarms on a clean print | Raise the threshold. If brief spikes still trigger alerts, try requiring more consecutive detections |
-| A real failure caught too late | Lower the threshold or the consecutive frame count |
+| False alarms on a clean print | Lower Sensitivity one step. On a 3.2 model, raise the threshold |
+| A real failure caught too late | Raise Sensitivity one step. On a 3.2 model, lower the threshold or consecutive count |
 | A failure that barely raises the score | Crop the camera much tighter around the print bed, then check lighting with brightness and contrast |
 | Score sitting high on an empty bed | Crop out distracting background clutter, cables or shiny hardware |
 | Repeat alerts for the same failure | Raise the cooldown |

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { engine } from "./fixtures";
 
 const README = "https://raw.githubusercontent.com/o/r/abc/plugin/README.md";
 
@@ -128,20 +129,14 @@ test("release notes open their relative links on GitHub at that release", async 
     files_url: "https://github.com/o/r/blob/v2.5.1/",
     published_at: null,
   };
-  const engine = {
-    event: "state", version: "2.5.1", update: null, cameras: [], printers: [], prints: [], reviews: [], monitors: [],
-    tokens: [], notifiers: [], integrations: [],
-    settings: { notifiers: {}, update_check: true, whats_new_seen: "2.5.1", theme: "dark", themes: [], layout: {}, preheat: [] },
-    stats: { inference_device: "CPU", infer_ms: 1, capacity_fps: 1 },
-    plugins: [], plugin_permissions: [], plugin_events: {}, plugin_assets: {},
-  };
+  const state = { ...engine({ version: "2.5.1", cameras: [], monitors: [], settings: { ...engine().settings, whats_new_seen: "2.5.1" } }), event: "state" };
   await page.addInitScript(() => localStorage.setItem("pg.intro.seen", "1"));
   await page.routeWebSocket(/\/api\/ws$/, (socket) => {
     socket.onMessage((message) => {
       if (JSON.parse(String(message)).cmd === "update.releases")
         socket.send(JSON.stringify({ event: "releases", releases: [release] }));
     });
-    socket.send(JSON.stringify(engine));
+    socket.send(JSON.stringify(state));
   });
   await page.goto("/");
   await page.waitForFunction(() => (window as any).__pg?.getState().phase === "ready");

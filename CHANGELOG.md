@@ -2,6 +2,34 @@
 
 I use each version's entry here as its GitHub release notes. I follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2027-01-01
+
+The models are separate downloads. You can [copy your 3.2 model across](docs/deployment.md#installing-models-offline) before updating or download and select a model under Detection in Settings. Check it's running before your next print.
+
+### Added
+
+- [Benchmark your hub](docs/hardware.md#benchmarking-your-hub) to see how many frames a second it can check with each model. You can run it before adding a camera.
+- Heavy caught 79.6% of failures on my saved prints.
+- Set the sensitivity for each 3.3 model in your monitor's Tune tab. You can see what percentage of good prints each setting flagged.
+
+### Changed
+
+- Standard 3.3 caught 39.6% more failures than Standard 3.2 and flagged 42.1% fewer good prints on my saved prints.
+- Light 3.3 caught 50.5% of failures on the same prints. Light and Standard 3.2 are still under Previous models.
+- One frame can trigger an alert on the 3.3 models. PrintGuard needs [a second frame](docs/monitoring.md#how-a-defect-becomes-an-alert) to confirm a failure before pausing or cancelling. If the camera drops out before then, it needs two fresh frames. History shows which alerts went unconfirmed.
+- After waiting for a frame or plugin, PrintGuard checks the same print is still running. If the job name disappears, it retries and sends no command unless the same name comes back.
+- The hub downloads the models you choose from GitHub Releases and keeps them in your data folder. All three 3.3 models are [built with DINOv3](models/LICENSE.md).
+- The hub still starts if a model file is damaged or unreadable. You can download that model again under Detection in Settings.
+- [Live and Last minute](docs/hardware.md#live-speed) show how many frames a second your hub checked across all cameras.
+- [Review](docs/feedback.md#reviewing-a-print) shows what PrintGuard detected. Only pictures you label and send go to training. After updating, you may need to check queued prints again.
+- The risk bar and graph follow the video, even when playback falls behind.
+- When one camera has a frame ready, PrintGuard can use spare CPU cores to check it sooner.
+- Automatic desktop updates wait for benchmarks and model downloads to finish.
+
+### Removed
+
+- I removed Legacy. If you used it, I've kept your threshold, consecutive count and runtime for Light 3.2.
+
 ## [3.2.0] - 2026-12-27
 
 ### Added

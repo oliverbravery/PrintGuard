@@ -36,7 +36,7 @@ async def test_the_frame_header_is_plain_ascii_that_decodes_to_the_trimmed_model
     assert len(json.loads(header)["printer"]) == feedback.PRINTER_MODEL_MAX
 
 
-async def test_a_frame_goes_alone_as_a_jpeg_unless_it_has_context_or_a_trace() -> None:
+async def test_a_frame_goes_alone_as_a_jpeg_unless_it_has_a_trace() -> None:
     sent: list[dict[str, Any]] = []
 
     async def http(method: str, url: str, **request: Any) -> tuple[int, Any]:
@@ -44,11 +44,11 @@ async def test_a_frame_goes_alone_as_a_jpeg_unless_it_has_context_or_a_trace() -
         return 201, {}
 
     await feedback.put_frame(http, "token", b"jpeg", {})
-    await feedback.put_frame(http, "token", b"jpeg\r\n--", {}, context=[b"\x00ctx0", b"ctx1\r\n"], trace=b"\x1f\x8bgz")
+    await feedback.put_frame(http, "token", b"jpeg\r\n--", {}, trace=b"\x1f\x8bgz")
     await feedback.put_frame(http, "token", b"jpeg", {}, trace=b"\x1f\x8bgz")
 
     assert (sent[0]["headers"]["Content-Type"], sent[0]["data"]) == ("image/jpeg", b"jpeg")
-    for request, expected in zip(sent[1:], ([("frame", b"jpeg\r\n--"), ("context", b"\x00ctx0"), ("context", b"ctx1\r\n"), ("trace", b"\x1f\x8bgz")], [("frame", b"jpeg"), ("trace", b"\x1f\x8bgz")])):
+    for request, expected in zip(sent[1:], ([("frame", b"jpeg\r\n--"), ("trace", b"\x1f\x8bgz")], [("frame", b"jpeg"), ("trace", b"\x1f\x8bgz")])):
         content_type = request["headers"]["Content-Type"]
         assert content_type.startswith("multipart/form-data; boundary=")
         message = BytesParser(policy=email.policy.default).parsebytes(f"Content-Type: {content_type}\r\n\r\n".encode() + request["data"])

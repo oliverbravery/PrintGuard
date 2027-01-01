@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { chromium, expect, type Page } from "@playwright/test";
-import { hubAnswers, launch, VERSION } from "./hub.ts";
+import { downloadAndUse, hubAnswers, launch, VERSION } from "./hub.ts";
 
 const APP_WINDOW = process.env.PRINTGUARD_CDP;
 const APP_LOG = process.env.PRINTGUARD_LOG;
@@ -25,8 +25,9 @@ function row(page: Page, monitor: string) {
 }
 
 async function risk(page: Page, monitor: string) {
-  const text = await row(page, monitor).textContent();
-  return Number(text!.match(/risk\s*(\d+)%/)![1]);
+  const reading = /^risk\s*(\d+)%$/;
+  const text = await row(page, monitor).getByText(reading).textContent();
+  return Number(text!.match(reading)![1]);
 }
 
 test.describe.configure({ mode: "serial" });
@@ -45,6 +46,7 @@ test("a failing print is caught end to end", async ({ page, baseURL, cameraUrl }
   page.on("pageerror", (error) => crashes.push(error));
   await page.goto(baseURL!);
   await page.getByRole("dialog", { name: "How PrintGuard works" }).getByRole("button", { name: "Skip" }).click();
+  await downloadAndUse(page);
 
   await page.getByRole("link", { name: "Cameras", exact: true }).click();
   for (const feed of FEEDS) {
@@ -69,7 +71,7 @@ test("a failing print is caught end to end", async ({ page, baseURL, cameraUrl }
 
   await page.getByRole("link", { name: "Failing print", exact: true }).click();
   await page.getByRole("tab", { name: "Tune" }).click();
-  await page.getByRole("slider", { name: /Alert threshold/ }).press("Home");
+  await expect(page.getByRole("slider", { name: "Sensitivity" })).toHaveAttribute("aria-valuetext", "Balanced, recommended");
 
   for (const feed of FEEDS) {
     await page.getByRole("link", { name: feed.monitor, exact: true }).click();
@@ -78,9 +80,16 @@ test("a failing print is caught end to end", async ({ page, baseURL, cameraUrl }
   }
   await expect(row(page, "Failing print").getByText("defect", { exact: true })).toBeVisible({ timeout: 90_000 });
   await expect(page.getByText("DEFECT DETECTED")).toBeVisible();
-  await expect.poll(async () => (await risk(page, "Failing print")) - (await risk(page, "Healthy print"))).toBeGreaterThan(0);
+  await expect.poll(async () => (await risk(page, "Failing print")) - (await risk(page, "Healthy print")), { timeout: 90_000 }).toBeGreaterThan(0);
   await page.waitForTimeout(HEALTHY_WATCH_MS);
   await expect(row(page, "Healthy print").getByText("defect", { exact: true })).toBeHidden();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("link", { name: "Detection", exact: true }).click();
+  for (const label of ["Live", "Last minute"]) {
+    const speed = page.getByRole("main").getByText(label, { exact: true }).locator("xpath=following-sibling::dd");
+    await expect(speed).toHaveText(/^(?!0\.0 )\d+\.\d checks\/s$/);
+  }
+  await page.getByRole("link", { name: "Monitors", exact: true }).click();
   await page.screenshot({ path: test.info().outputPath("dashboard.png") });
   expect(crashes).toEqual([]);
 });

@@ -1,6 +1,6 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { camera, dashboard, emit, engine, monitor, printer, review } from "./fixtures";
+import { benchmark, camera, dashboard, detection, downloads, emit, engine, monitor, printer, review, untested } from "./fixtures";
 
 const WCAG_22_AA = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
@@ -24,6 +24,13 @@ const downloaded = {
   update: { current: "1.0.0", latest: "2.0.0", available: true, download: null, checked_at: 0, releases_url: "https://github.com/o/r/releases", ready: "2.0.0" },
 };
 
+const DETECTION = {
+  "benchmark results": detection({ benchmark: benchmark({ slowed: true, skipped: [{ model: "heavy-3.3", provider: "coreml", reason: "not enough memory" }] }) }),
+  "nothing downloaded": detection({ loaded: null, downloads: downloads([]) }),
+  "a model downloading": detection({ loaded: null, downloads: downloads([]), install: { model: "light-3.3", run_id: "get1", status: "downloading", progress: 0.4, error: null } }),
+  "a benchmark running": detection({ benchmark: untested({ status: "downloading", downloading: "standard-3.3", run_id: "run1", progress: 0.4 }) }),
+};
+
 const ROUTES = [
   "/",
   "/monitors/m2",
@@ -39,6 +46,7 @@ const ROUTES = [
   "/settings/appearance",
   "/settings/alerts",
   "/settings/detection",
+  "/settings/detection/benchmark",
   "/settings/plugins",
   "/settings/home-assistant",
   "/settings/updates",
@@ -64,6 +72,31 @@ for (const theme of ["dark", "light"] as const) {
           await dashboard(page, { engine: route === "/settings/updates" ? downloaded : state }, route);
           await expect(page.locator("main h1")).toBeAttached();
           const { violations } = await new AxeBuilder({ page }).withTags(WCAG_22_AA).exclude("video").analyze();
+          expect(violations.map(({ id, nodes }) => `${id}: ${nodes.map((node) => node.target.join(" ")).join(", ")}`)).toEqual([]);
+        });
+      }
+
+      test("a review with answers and earlier pictures meets WCAG 2.2 AA", async ({ page }) => {
+        const answered = review({ needs_review: true, recording: { frames: 40, bytes: 1, expires: 86_400 } });
+        await dashboard(page, { engine: { ...state, reviews: [answered] } }, "/monitors/m1/review/r1");
+        await emit(page, {
+          event: "review", ...answered, timeline: Array.from({ length: 40 }, (_, index) => [index * 5, 0.1]),
+          frames: [
+            { id: "a1", ts: 90, score: 0.9989, kind: "alert", detected: true, size: 1, context: [{ index: 15, ts: 75 }] },
+            { id: "s1", ts: 120, score: 0.1, kind: "spaced", detected: false, size: 1 },
+            { id: "d1", ts: 150, score: 0.4, kind: "added", label: "failure", size: 1 },
+          ],
+        });
+        await page.getByRole("button", { name: "Yes", exact: true }).first().click();
+        const { violations } = await new AxeBuilder({ page }).withTags(WCAG_22_AA).analyze();
+        expect(violations.map(({ id, nodes }) => `${id}: ${nodes.map((node) => node.target.join(" ")).join(", ")}`)).toEqual([]);
+      });
+
+      for (const [name, over] of Object.entries(DETECTION)) {
+        test(`the detection page meets WCAG 2.2 AA with ${name}`, async ({ page }) => {
+          await dashboard(page, { engine: { ...state, settings: { ...state.settings, model: "standard-3.3" }, detection: over } }, "/settings/detection");
+          for (const summary of await page.locator("main summary").all()) await summary.click();
+          const { violations } = await new AxeBuilder({ page }).withTags(WCAG_22_AA).analyze();
           expect(violations.map(({ id, nodes }) => `${id}: ${nodes.map((node) => node.target.join(" ")).join(", ")}`)).toEqual([]);
         });
       }

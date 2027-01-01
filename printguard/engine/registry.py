@@ -14,7 +14,7 @@ from . import credentials
 from .cameras import CAMERA_DEFAULTS
 from .integrations import INTEGRATIONS
 from .monitors import ENDED_STATUSES, monitor_watching
-from .platform import FrameSource
+from .platform import Frame, FrameSource
 
 if TYPE_CHECKING:
     from .layers import LayerIndex
@@ -84,6 +84,8 @@ class Camera:
         achieved_fps: Smoothed rate of completed inferences.
         inferring: Whether an inference on this camera is in flight.
         in_use: Whether an enabled monitor is bound to this camera.
+        dispatched_at: When its last new frame was dispatched, which holds the
+            camera to its effective rate while it catches up.
         online: Whether the frame source is currently delivering frames.
         reason: Why the last attempt to open the source failed, or None while
             it has not or the camera is open. Not persisted.
@@ -107,6 +109,7 @@ class Camera:
     in_use: bool = False
     last_seq: float = -1.0
     next_due: float = 0.0
+    dispatched_at: float = float("-inf")
     last_done: float = 0.0
     last_result: dict[str, Any] | None = None
     reason: str | None = None
@@ -126,6 +129,10 @@ class Camera:
     def standby(self) -> bool:
         """Whether capture is intentionally sleeping until it is needed."""
         return self.frame_source is not None and self.frame_source.standby
+
+    async def grab(self) -> Frame | None:
+        """Takes the freshest frame, or None if the camera has none ready."""
+        return await self.frame_source.grab() if self.frame_source else None
 
     def mark_inferred(self, result: dict[str, Any]) -> None:
         """Records a completed inference and updates the achieved rate."""
@@ -254,6 +261,11 @@ class Printer:
         self._pending_until = None
 
     @property
+    def starting(self) -> bool:
+        """Whether a library start has not shown up in what the printer reports yet."""
+        return self._pending_until is not None
+
+    @property
     def active_print(self) -> PrintFile | None:
         """The library file whose start this printer has confirmed."""
         return self.tracked_print if self._pending_until is None else None
@@ -276,6 +288,11 @@ class Printer:
     def online(self) -> bool:
         """Whether the service last reported a reachable state."""
         return bool(self.device_state) and self.device_state["status"] not in ("offline", "unknown")
+
+    @property
+    def identified(self) -> bool:
+        """Whether the printer still reports the job name, if it ever gave one for this print."""
+        return self._last_job is None or bool(self.device_state and self.device_state.get("job"))
 
     def observe(self, state: dict[str, Any]) -> bool:
         """Records a state just read from the service.

@@ -1,4 +1,4 @@
-import type { ModelId } from "./models";
+import type { DetectorId, ModelId } from "./models";
 
 export interface Crop {
   x: number;
@@ -103,6 +103,7 @@ export interface PrintFile {
 export interface Alert {
   score: number;
   action: string;
+  unconfirmed?: boolean;
   ts: number;
 }
 
@@ -122,6 +123,8 @@ export interface Monitor {
   enabled: boolean;
   override: boolean | null;
   threshold: number;
+  effective_threshold: number;
+  sensitivity_by_model?: Partial<Record<DetectorId, number>>;
   consecutive: number;
   standard_vote?: boolean;
   notify: boolean;
@@ -132,6 +135,7 @@ export interface Monitor {
   last_verification?: "confirmed" | "dismissed" | "unsure" | "timeout" | "unavailable";
   alert?: Alert | null;
   detecting?: boolean;
+  wants_detection?: boolean;
   watching?: boolean;
   result?: ScorePoint | null;
 }
@@ -152,6 +156,7 @@ export interface Snapshot {
   ts: number;
   score: number;
   action: string;
+  unconfirmed?: boolean;
 }
 
 export interface ContextFrame {
@@ -159,11 +164,13 @@ export interface ContextFrame {
   ts: number;
 }
 
+export type FrameLabel = "good" | "failure";
+
 export interface ReviewFrame extends Omit<Snapshot, "action"> {
   action?: string;
   context?: ContextFrame[];
   kind: "alert" | "streak" | "spike" | "near" | "spaced" | "added";
-  label?: "good" | "failure";
+  detected?: boolean | null;
   alert?: string;
   standard_vote?: boolean;
   streak?: number;
@@ -191,9 +198,11 @@ export interface ReviewSummary {
   sent: number;
   code: string | null;
   retry_at: number | null;
+  needs_review?: boolean;
 }
 
 export interface Review extends Omit<ReviewSummary, "frames"> {
+  req_id?: string;
   bed?: { id: string; ts: number; capture_stage: "before" | "preparing" | "finished" | "recording" | "manual" } | null;
   frames: ReviewFrame[];
   timeline: [number, number][];
@@ -418,6 +427,80 @@ export interface EngineStats {
   inference_device: string;
   infer_ms: number;
   capacity_fps: number;
+  checks_per_second?: number;
+  checks_per_second_minute?: number;
+}
+
+export type Priority = "speed" | "balanced" | "accuracy";
+export type DetectionProfile = "normal" | "fewer";
+
+export interface InferenceConfig {
+  provider: string;
+  threads: number;
+  workers: number;
+  profile: DetectionProfile;
+}
+
+export interface BenchmarkCandidate {
+  id: string;
+  model: DetectorId;
+  profile: DetectionProfile;
+  config: InferenceConfig;
+  checks_per_second: number;
+  longest_ms: number;
+  full_ms: number;
+  extra_pct: number;
+}
+
+export interface Benchmark {
+  status: "idle" | "running" | "downloading" | "done" | "cancelled" | "error";
+  run_id?: string;
+  progress?: number;
+  downloading?: DetectorId | null;
+  candidates?: BenchmarkCandidate[];
+  recommendations?: Record<Priority, string | null>;
+  skipped?: { model: DetectorId; provider?: string; reason: string }[];
+  slowed?: boolean;
+  error?: string | null;
+}
+
+export interface ModelFiles {
+  installed: boolean;
+  download_bytes: number;
+  resumable: boolean;
+  required_bytes: number;
+  free_bytes: number;
+  blocked: string | null;
+  estimated_fps: number | null;
+}
+
+export interface BenchmarkDownloads {
+  added_bytes: Partial<Record<DetectorId, number>>;
+  choices: { models: DetectorId[]; download_bytes: number; required_bytes: number; fits: boolean }[];
+}
+
+export interface ModelInstall {
+  model: ModelId;
+  run_id: string;
+  status: "downloading" | "done" | "cancelled" | "error";
+  progress: number;
+  error: string | null;
+}
+
+export type SavedPrintRates = [caught: number, flagged: number];
+
+export interface DetectorInfo {
+  recommended: number;
+  profiles: Partial<Record<DetectionProfile, { extra_pct: number; rates: SavedPrintRates[] }>> & { normal: { extra_pct: number; rates: SavedPrintRates[] } };
+}
+
+export interface Detection {
+  models: Record<DetectorId, DetectorInfo>;
+  downloads: Record<ModelId, ModelFiles>;
+  benchmark_downloads: BenchmarkDownloads;
+  loaded: ModelId | null;
+  install: ModelInstall | null;
+  benchmark: Benchmark;
 }
 
 export interface UpdateRelease {
@@ -463,6 +546,8 @@ export interface EngineState {
     glass: Glass;
     layout?: Layout;
     model: ModelId;
+    detection_priority?: Priority;
+    inference?: InferenceConfig | null;
     inference_runtime: "auto" | "litert" | "onnx";
     catalogue_url: string;
     fault_grace_s: number;
@@ -474,6 +559,7 @@ export interface EngineState {
   secrets_set?: { notifiers: Record<string, string[]>; mqtt: string[] };
   tokens: ApiToken[];
   stats: EngineStats;
+  detection: Detection;
   integrations: AdapterMeta[];
   notifiers: AdapterMeta[];
   plugins: PluginRecord[];
@@ -487,6 +573,7 @@ export interface EngineState {
 
 export interface ScorePoint {
   ts: number;
+  frame_ts: number;
   score: number;
 }
 

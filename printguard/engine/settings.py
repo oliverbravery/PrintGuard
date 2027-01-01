@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from . import appearance
+from . import appearance, detector
 from .adapters import require_typed
+from .benchmark import PRIORITIES
 from .printers import sanitise_presets
 from .watchdog import clamp_grace
 
@@ -66,6 +67,18 @@ def _broker(raw: Any) -> dict[str, Any]:
     return raw
 
 
+def _inference(raw: Any) -> dict[str, Any] | None:
+    if raw is not None and not (
+        isinstance(raw, dict)
+        and raw.keys() == {"provider", "threads", "workers", "profile"}
+        and isinstance(raw["provider"], str)
+        and isinstance(raw["profile"], str)
+        and all(type(raw[key]) is int and raw[key] >= 1 for key in ("threads", "workers"))
+    ):
+        raise ValueError("inference is a configuration a benchmark measured")
+    return raw
+
+
 CHECKS: dict[str, Callable[[Any], Any]] = {
     **appearance.CHECKS,
     "notifiers": _channels,
@@ -74,8 +87,10 @@ CHECKS: dict[str, Callable[[Any], Any]] = {
     "skipped_version": _version("skipped_version"),
     "whats_new_seen": _version("whats_new_seen"),
     "mqtt": _broker,
-    "model": _one_of("model", "legacy", "light", "standard"),
+    "model": _one_of("model", "light", "standard", *detector.MODELS),
     "inference_runtime": _one_of("inference runtime", "auto", "litert", "onnx"),
+    "inference": _inference,
+    "detection_priority": _one_of("detection_priority", *PRIORITIES),
     "catalogue_url": _address,
     "fault_grace_s": clamp_grace,
     "preheat": sanitise_presets,

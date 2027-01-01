@@ -5,13 +5,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import email.policy
 import gzip
 import hashlib
 import io
 import json
 import logging
-import math
 import struct
 import threading
 import time
@@ -703,13 +703,11 @@ async def test_a_full_disk_does_not_stop_detection(monkeypatch) -> None:
     assert len(errors) <= 2, "a fault that repeats on every frame is not reported on every frame"
 
 
-async def test_a_runtime_returning_non_finite_embeddings_is_an_inference_error_not_a_quiet_success() -> None:
-    assets = model_assets({"success": np.zeros(8, np.float32), "failure": np.ones(8, np.float32)})
-
+async def test_a_non_finite_score_is_an_inference_error() -> None:
     class NanPlatform(FakePlatform):
         async def infer(self, rgb: np.ndarray) -> dict:
             await asyncio.sleep(0.01)
-            return vision.classify(np.full(8, np.nan, np.float32), assets)
+            return vision.classify(np.float32(np.nan))
 
     async with running_engine(NanPlatform(), camera_fps=[15.0]) as (engine, events):
         await asyncio.sleep(0.8)
@@ -717,7 +715,7 @@ async def test_a_runtime_returning_non_finite_embeddings_is_an_inference_error_n
 
     errors = [event["message"] for event in _of(events, "error")]
     assert len(errors) == 1 and "non-finite output" in errors[0], "a fault on every frame is reported once"
-    assert not _of(events, "result") and not camera.last_result, "a frame with no embedding was scored as a success"
+    assert not _of(events, "result") and not camera.last_result, "a non-finite score was counted as a success"
 
 
 async def test_a_failed_save_does_not_end_printer_polling(monkeypatch) -> None:
@@ -907,7 +905,8 @@ async def test_standard_shares_the_whole_view_check_and_keeps_evidence_after_a_v
     assert [alert["score"] for alert in _of(events, "alert")] == [0.95, 0.95]
 
 
-async def test_a_rule_loosened_while_a_frame_is_scored_applies_to_that_frame() -> None:
+@pytest.mark.parametrize(("toggled", "alerts"), [(False, 1), (True, 0)], ids=["rule only", "switched off and on"])
+async def test_a_rule_loosened_while_a_frame_is_scored_applies_to_that_frame(toggled: bool, alerts: int) -> None:
     platform = FakePlatform(infer_s=0.0)
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -924,9 +923,11 @@ async def test_a_rule_loosened_while_a_frame_is_scored_applies_to_that_frame() -
         await engine.request({"cmd": "monitor.add", "monitor": {"camera_id": engine.cameras.values()[0].id, "consecutive": 3}})
         await asyncio.wait_for(entered.wait(), 3)
         await engine.request({"cmd": "monitor.update", "id": next(iter(engine.monitors)), "patch": {"consecutive": 1}})
+        for enabled in (False, True) if toggled else ():
+            await engine.request({"cmd": "monitor.update", "id": next(iter(engine.monitors)), "patch": {"enabled": enabled}})
         release.set()
         await asyncio.sleep(0.2)
-        assert len(_of(events, "alert")) == 1
+        assert len(_of(events, "alert")) == alerts
 
 
 async def test_the_whole_view_is_held_to_each_monitors_own_threshold() -> None:
@@ -969,11 +970,10 @@ async def test_switching_to_standard_preserves_stored_streaks_and_their_threshol
         assert not engine.watchdog.uses_vote(engine.monitors["m"])
 
 
-@pytest.mark.parametrize("model", ["light", "legacy"])
-async def test_light_and_legacy_require_consecutive_detections(monkeypatch, model: str) -> None:
+async def test_light_requires_consecutive_detections(monkeypatch) -> None:
     monkeypatch.setattr(FakeSource, "grab", AsyncMock(return_value=None))
     platform = FakePlatform()
-    platform.state = {"settings": {"model": model}}
+    platform.state = {"settings": {"model": "light"}}
     async with running_engine(platform, [15]) as (engine, _):
         monitor = next(iter(engine.monitors.values()))
         frame = Frame(rgb=np.zeros((48, 64, 3), np.uint8), seq=0.0, ts=time.time())
@@ -1027,7 +1027,7 @@ async def test_a_monitor_just_given_a_printer_keeps_the_frames_it_counts_towards
         assert len(_of(events, "alert")) == 1
 
 
-@pytest.mark.parametrize("model", ["standard", "light", "legacy"])
+@pytest.mark.parametrize("model", ["standard", "light"])
 @pytest.mark.parametrize("change", ["another print", "another printer"])
 async def test_a_frame_still_being_scored_is_not_held_against_what_the_monitor_watches_next(model: str, change: str) -> None:
     platform = FakePlatform(infer_s=0.005)
@@ -2955,9 +2955,9 @@ async def test_a_setting_changed_during_a_runtime_switch_is_kept(monkeypatch) ->
     platform = FakePlatform()
     configure = platform.configure
 
-    async def slow_configure(settings: dict) -> None:
+    async def slow_configure(settings: dict, **asked) -> None:
         await asyncio.sleep(0.2)
-        await configure(settings)
+        await configure(settings, **asked)
 
     async with running_engine(platform, camera_fps=[]) as (engine, _):
         monkeypatch.setattr(platform, "configure", slow_configure)
@@ -2975,9 +2975,9 @@ async def test_overlapping_model_and_runtime_changes_leave_the_settings_naming_w
     platform.state = {"settings": {"model": "light"}}
     configure = platform.configure
 
-    async def slow_configure(settings: dict) -> None:
+    async def slow_configure(settings: dict, **asked) -> None:
         await asyncio.sleep(0.1)
-        await configure(settings)
+        await configure(settings, **asked)
 
     async with running_engine(platform, camera_fps=[]) as (engine, _):
         monkeypatch.setattr(platform, "configure", slow_configure)
@@ -2994,9 +2994,9 @@ async def test_a_runtime_switch_cancelled_while_the_model_loads_still_finishes(m
     platform = FakePlatform()
     configure = platform.configure
 
-    async def slow_configure(settings: dict) -> None:
+    async def slow_configure(settings: dict, **asked) -> None:
         await asyncio.sleep(0.2)
-        await configure(settings)
+        await configure(settings, **asked)
 
     async with running_engine(platform, camera_fps=[]) as (engine, _):
         monkeypatch.setattr(platform, "configure", slow_configure)
@@ -3007,11 +3007,12 @@ async def test_a_runtime_switch_cancelled_while_the_model_loads_still_finishes(m
         assert platform.state["settings"]["inference_runtime"] == "onnx", "state.json still names the old runtime"
 
 
-async def test_a_model_there_is_not_is_refused_and_the_loaded_one_kept() -> None:
+@pytest.mark.parametrize("model", ["legacy", "huge"])
+async def test_an_unavailable_model_is_refused_and_the_loaded_one_kept(model: str) -> None:
     platform = FakePlatform()
     async with running_engine(platform, camera_fps=[]) as (engine, _):
-        with pytest.raises(RuntimeError, match="model must be legacy, light or standard"):
-            await engine.request({"cmd": "settings.update", "patch": {"model": "huge"}})
+        with pytest.raises(RuntimeError, match="model must be light, standard, light-3.3, standard-3.3 or heavy-3.3"):
+            await engine.request({"cmd": "settings.update", "patch": {"model": model}})
         assert (engine.settings["model"], platform.model) == ("standard", "standard")
 
 
@@ -3588,17 +3589,17 @@ async def test_state_persists_across_restart() -> None:
     platform = FakePlatform()
     async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
         monitor_id = next(iter(engine.monitors))
+        await engine.handle({"cmd": "settings.update", "patch": {"theme": "light", "model": "light", "inference_runtime": "onnx"}})
         printer_id = await _register_printer(engine)
         await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"name": "Resurrected", "notify": True, "printer_id": printer_id}})
-        await engine.handle({"cmd": "settings.update", "patch": {"theme": "light", "model": "legacy", "inference_runtime": "onnx"}})
-        assert (platform.model, platform.inference_runtime) == ("legacy", "onnx")
+        assert (platform.model, platform.inference_runtime) == ("light", "onnx")
 
     reborn = Engine(platform)
     await reborn.start()
     try:
         assert reborn.settings["theme"] == "light", "theme survives a restart"
-        assert (reborn.settings["model"], reborn.settings["inference_runtime"]) == ("legacy", "onnx")
-        assert (platform.model, platform.inference_runtime) == ("legacy", "onnx")
+        assert (reborn.settings["model"], reborn.settings["inference_runtime"]) == ("light", "onnx")
+        assert (platform.model, platform.inference_runtime) == ("light", "onnx")
         assert [c.name for c in reborn.cameras.values()] == ["cam10.0"]
         restored = reborn.monitors[monitor_id]
         assert restored["name"] == "Resurrected"
@@ -3709,16 +3710,17 @@ async def test_a_camera_cropped_wide_is_scored_square_by_square_and_an_uncropped
         uncropped = set(shapes)
         await engine.handle({"cmd": "camera.update", "id": camera_id, "patch": {"crop": {"x": 0, "y": 0, "w": 1, "h": 0.5}}})
         shapes.clear()
-        await asyncio.sleep(0.3)
+        scored: list[int] = []
+        engine.add_sink(lambda event: scored.append(len(shapes)) if event["event"] == "result" else None)
+        await until(lambda: len(scored) > 1)
 
     assert uncropped == {(48, 64)}, "an uncropped camera is watched in its middle square, scored once"
     squares = len(vision.square_starts(64, 24))
-    assert set(shapes) == {(24, 24)} and squares > 1 and len(shapes) % squares == 0, "every square of a wide crop is scored"
+    assert set(shapes) == {(24, 24)} and squares > 1 and not any(count % squares for count in scored), "every square of a wide crop is scored"
 
 
-@pytest.mark.parametrize("grey", [True, False])
-def test_preprocess_averages_sensor_noise_on_a_still_scene(grey: bool) -> None:
-    assets = model_assets(grey=grey)
+def test_preprocess_averages_sensor_noise_on_a_still_scene() -> None:
+    assets = model_assets()
     scene = np.full((720, 1280, 3), 128.0)
     noisy = np.clip(scene + np.random.default_rng(0).normal(0, 8, scene.shape), 0, 255).astype(np.uint8)
 
@@ -3726,12 +3728,6 @@ def test_preprocess_averages_sensor_noise_on_a_still_scene(grey: bool) -> None:
 
     assert residual.std() < 0.04, "point sampling leaves about 0.09 of noise for the model to score"
     assert vision.preprocess(vision.transform(noisy, rotation=90), assets).shape == (1, 3, 224, 224)
-
-
-def test_an_embedding_too_far_from_the_prototypes_to_square_in_float32_still_scores_a_number() -> None:
-    assets = model_assets({"success": np.zeros(4, np.float32), "failure": np.ones(4, np.float32)})
-    score = vision.classify(np.full(4, 3e38, np.float32), assets)["defect_score"]
-    assert math.isfinite(score) and 0.0 <= score <= 1.0
 
 
 async def test_camera_rotation_persists_and_rejects_off_axis() -> None:
@@ -3832,6 +3828,27 @@ async def test_result_events_are_bounded_without_losing_history() -> None:
     assert history["stats"]["inferences"] > len(results) * 2
 
 
+async def test_a_score_carries_the_date_of_the_frame_it_was_given_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stream clock can be several seconds behind the hub."""
+    grab = FakeSource.grab
+    lag: list[float] = []
+
+    async def dated(self: FakeSource) -> Frame:
+        frame = await grab(self)
+        return dataclasses.replace(frame, stream_ts=frame.ts - lag[0]) if lag else frame
+
+    monkeypatch.setattr(FakeSource, "grab", dated)
+    async with running_engine(FakePlatform(infer_s=0.1), camera_fps=[30.0]) as (engine, events):
+        await asyncio.sleep(0.6)
+        undated = [event for event in events if event.get("event") == "result"]
+        lag.append(4.0)
+        await asyncio.sleep(0.8)
+        last = engine.state_event()["monitors"][0]["result"]
+
+    assert undated and all(0.1 <= result["ts"] - result["frame_ts"] < 1 for result in undated)
+    assert 4.1 <= last["ts"] - last["frame_ts"] < 5
+
+
 async def test_camera_restart_cancels_stuck_inference() -> None:
     platform = FakePlatform(infer_s=0.01)
     platform.inference_blocked = True
@@ -3887,7 +3904,7 @@ async def test_a_model_switch_behind_a_wedged_inference_gives_up_and_says_so(mon
     async with running_engine(platform, camera_fps=[30.0]) as (engine, _):
         await asyncio.wait_for(platform.inference_started.wait(), timeout=1.0)
         platform.inference_blocked = False
-        with pytest.raises(RuntimeError, match="the model and runtime were not switched"):
+        with pytest.raises(RuntimeError, match="A frame took too long"):
             await engine.request({"cmd": "settings.update", "patch": {"model": "light"}}, timeout=1.0)
         assert (engine.settings["model"], platform.model) == ("standard", "standard")
         await engine.request({"cmd": "settings.update", "patch": {"model": "light", "inference_runtime": "onnx"}}, timeout=1.0)
@@ -3959,6 +3976,10 @@ async def _review(engine: Engine, review_id: str) -> dict:
 def _scoring(streak: int = 0) -> reviews.Scoring:
     """What a frame scored by a monitor with the default alert rule and no printer is kept with."""
     return reviews.Scoring(model="standard", runtime="onnx", tiled=False, streak=streak, status=None, progress=None, threshold=0.75, consecutive=3, cooldown_s=60, on_defect="none")
+
+
+def _all_good(review: reviews.Review) -> tuple[str, dict[str, str], str]:
+    return review.id, {frame["id"]: "good" for frame in review.editable}, ""
 
 
 def _recording_files(platform: FakePlatform) -> list[str]:
@@ -4078,7 +4099,7 @@ async def test_prints_queued_to_send_do_not_push_out_the_print_that_just_ended(m
         await library.sample(monitor, frame, 0.1, started, _scoring(), False, recording=False, answered=True)
         library.settle({"m": monitor}, {}, set(), True)
         if started < 200.0:
-            await library.submit(library.public(0)[-1]["id"], set(), set(), "")
+            await library.submit(*_all_good(library.get(library.public(0)[-1]["id"])))
 
     await library.sample(monitor, frame, 0.1, 300.0, _scoring(), False, recording=False, answered=True)
 
@@ -4112,7 +4133,7 @@ async def _paused_print(platform: FakePlatform) -> tuple[reviews.ReviewLibrary, 
     return library, next(iter(library._reviews.values())), base
 
 
-async def test_a_kept_frame_is_sent_with_the_recorded_frames_nearest_15_and_60_seconds_before_it_never_across_a_pause() -> None:
+async def test_a_kept_frame_is_shown_with_the_recorded_frames_nearest_15_and_60_seconds_before_it_never_across_a_pause() -> None:
     platform = FakePlatform()
     library, review, base = await _paused_print(platform)
     spaced = {round(frame["ts"] - base): frame for frame in review.of_kind("spaced")}
@@ -4125,48 +4146,27 @@ async def test_a_kept_frame_is_sent_with_the_recorded_frames_nearest_15_and_60_s
     assert [pick["index"] for pick in library.context(review, spaced[60])] == [9, 0]
 
 
-async def test_pressing_send_snapshots_context_frames_small_leaving_out_any_near_a_removed_frame() -> None:
+async def test_submitting_deletes_an_earlier_releases_context_and_stores_none() -> None:
     platform = FakePlatform()
-    encoded: list[tuple[int, int]] = []
-    encode = platform.encode_jpeg
+    library, review, _ = await _paused_print(platform)
+    frame = review.editable[1]
+    old = {"labels": {frame["id"]: "good"}, "printer": "", "sent": [], "code": None, "retry_at": None, "context": {frame["id"]: [{"index": 3, "ts": 1.0}]}}
+    review.submission, review.status = old, "queued"
+    await platform.files.store(reviews.context_key(review.id, 3), _chunks(b"old"))
+    assert reviews.context_key(review.id, 3) in library.stored_keys()
 
-    async def recording_shape(rgb: np.ndarray) -> bytes | None:
-        encoded.append(rgb.shape[:2])
-        return await encode(rgb)
+    await library.submit(*_all_good(review))
 
-    async def recorded_at_640_by_480(data: bytes) -> np.ndarray:
-        return np.zeros((480, 640, 3), dtype=np.uint8)
-
-    library, review, base = await _paused_print(platform)
-    platform.encode_jpeg, platform.decode_jpeg = recording_shape, recorded_at_640_by_480
-    spaced = {round(frame["ts"] - base): frame for frame in review.of_kind("spaced")}
-
-    await library.submit(review.id, set(), {spaced[120]["id"]}, "")
+    assert not _context_keys_on_disk(platform) and "context" not in review.submission
+    assert review.submission["explicit"] is True
     await library.tidy_recordings(time.time(), 7)
-
-    at = {frame["id"]: round(frame["ts"] - base) for frame in review.of_kind("spaced")}
-    context = {at[frame_id]: [round(pick["ts"] - base) for pick in picks] for frame_id, picks in review.submission["context"].items() if frame_id in at}
-    assert context == {60: [45, 0], 180: [165], 240: [225], 300: [285, 240]}, "a context frame within 15 s of the removed frame is sent"
-    assert encoded and set(encoded) == {(320, 427)}, "context frames are not snapshotted at 320 px"
-    assert not _recording_files(platform), "the recording outlived pressing Send"
-    snapshots = set(_context_keys_on_disk(platform))
-    assert snapshots == set(reviews._context_keys(review))
-    assert snapshots <= library.stored_keys()
-
-    await library.submit(review.id, set(), {spaced[120]["id"], spaced[240]["id"]}, "")
-
-    assert [round(pick["ts"] - base) for pick in review.submission["context"][spaced[300]["id"]]] == [285], "re-sending without the recording kept a context frame near a newly removed frame"
-    assert set(_context_keys_on_disk(platform)) == set(reviews._context_keys(review)), "a snapshot no longer sent was kept"
-
-    await library.dismiss(review.id)
-
-    assert not _context_keys_on_disk(platform), "dismissing a print kept its snapshots"
+    assert not _recording_files(platform)
 
 
 async def test_the_score_trace_counts_every_scored_frame_in_5_second_buckets_and_widens_them_to_fit(monkeypatch) -> None:
     platform = FakePlatform()
     library, review, base = await _paused_print(platform)
-    await library.submit(review.id, set(), set(), "")
+    await library.submit(*_all_good(review))
 
     trace = json.loads(gzip.decompress(await library.trace(review)))
 
@@ -4188,15 +4188,17 @@ async def test_the_score_trace_counts_every_scored_frame_in_5_second_buckets_and
 async def test_a_print_dropped_or_switched_off_takes_its_trace_and_snapshots_with_it() -> None:
     platform = FakePlatform()
     library, review, _ = await _paused_print(platform)
-    await library.submit(review.id, set(), set(), "")
-    assert reviews.trace_key(review.id) in platform.files.blobs and _context_keys_on_disk(platform)
+    await library.submit(*_all_good(review))
+    review.submission["context"] = {review.editable[0]["id"]: [{"index": 3, "ts": 1.0}]}
+    await platform.files.store(reviews.context_key(review.id, 3), _chunks(b"old"))
+    assert reviews.trace_key(review.id) in platform.files.blobs
 
     await library.stop_asking()
 
     assert reviews.trace_key(review.id) not in platform.files.blobs and not _context_keys_on_disk(platform)
 
     library, review, _ = await _paused_print(platform)
-    await library.submit(review.id, set(), set(), "")
+    await library.submit(*_all_good(review))
     await library.forget("m")
 
     assert not [key for key in platform.files.blobs if key.startswith("review-")]
@@ -4365,6 +4367,11 @@ async def _finished_review(engine: Engine, wait_s: float = 1.0) -> dict:
     return await _review(engine, engine.state_event()["reviews"][0]["id"])
 
 
+def _submission(review: dict, failures: tuple | list = (), leave_out: tuple | list = (), **extra) -> dict:
+    labels = {frame["id"]: "failure" if frame["id"] in failures else "good" for frame in review["frames"] if frame["id"] not in leave_out}
+    return {"cmd": "review.submit", "id": review["id"], "labels": labels, **extra}
+
+
 async def _sent(events: list[dict]) -> dict:
     for _ in range(100):
         outcome = next((event for event in reversed(events) if event.get("event") == "review_sent"), None)
@@ -4386,7 +4393,7 @@ async def test_a_reviewed_print_is_sent_with_its_labels(monkeypatch) -> None:
         await engine.handle({"cmd": "printer.add", "printer": {"name": "P", "model": "  Voron   2.4 ", **OCTOPRINT}})
         printer_id = next(iter(engine.printers.items))
         await engine.handle({"cmd": "monitor.update", "id": review["monitor_id"], "patch": {"printer_id": printer_id}})
-        await engine.handle({"cmd": "review.send", "id": review["id"], "failures": [alert["id"]], "removed": [spaced[0]["id"]], "printer": "typed in the review"})
+        await engine.handle(_submission(review, failures=[alert["id"]], leave_out=[spaced[0]["id"]], printer="typed in the review"))
         outcome = await _sent(events)
         state = engine.state_event()
 
@@ -4403,7 +4410,7 @@ async def test_a_reviewed_print_is_sent_with_its_labels(monkeypatch) -> None:
     assert platform.http_calls.count(("POST", f"{feedback.ENDPOINT}/register")) == 1
 
 
-async def test_each_frame_goes_with_its_context_and_the_first_one_the_inbox_takes_carries_the_prints_trace(monkeypatch) -> None:
+async def test_frames_go_without_context_and_the_first_one_the_inbox_takes_carries_the_prints_trace(monkeypatch) -> None:
     monkeypatch.setattr(reviews, "RECORD_EVERY_S", 0.1)
     monkeypatch.setattr(reviews, "SPACED_START_S", 0.3)
     monkeypatch.setattr(reviews, "CONTEXT_TARGETS", ((0.3, 0.15), (0.8, 0.2)))
@@ -4419,7 +4426,7 @@ async def test_each_frame_goes_with_its_context_and_the_first_one_the_inbox_take
     uploads = _inbox(platform, monkeypatch, refuse=refuse_the_first)
     async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
         review = await _finished_review(engine, wait_s=1.5)
-        await engine.handle({"cmd": "review.send", "id": review["id"], "failures": [], "removed": []})
+        await engine.handle(_submission(review))
         outcome = await _sent(events)
         left = [key for key in platform.files.blobs if "-ctx" in key or key.endswith(".trace")]
 
@@ -4429,11 +4436,7 @@ async def test_each_frame_goes_with_its_context_and_the_first_one_the_inbox_take
     assert traced == uploads[:1], "the trace did not go once, with the first frame the inbox took"
     assert traced[0]["trace"]["alerts"] == [frame["id"] for frame in _of_kind(review, "alert") if frame["id"] in by_frame]
     assert any(frame["context"] for frame in review["frames"]) and not any(frame["context"] for frame in _of_kind(review, "streak"))
-    for frame in review["frames"]:
-        if frame["id"] in by_frame:
-            sent = by_frame[frame["id"]]
-            assert len(sent["context"]) == len(frame["context"]) and all(jpeg == b"\xff\xd8fake" for jpeg in sent["context"])
-            assert sent.get("context_offsets", []) == [round(frame["ts"] - pick["ts"], 1) for pick in frame["context"]]
+    assert not any(upload["context"] or "context_offsets" in upload for upload in uploads)
     assert not left, "a sent print kept its snapshots or its score trace"
 
 
@@ -4480,7 +4483,7 @@ async def test_an_alert_keeps_the_streak_behind_it_and_a_streak_that_breaks_keep
         await engine.request({"cmd": "review.add", "id": review["id"], "index": 0, "label": "good"})
         await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"threshold": 0.9}})
         review = await _review(engine, review["id"])
-        await engine.handle({"cmd": "review.send", "id": review["id"], "failures": [], "removed": []})
+        await engine.handle(_submission(review))
         await _sent(events)
 
     [alert] = _of_kind(review, "alert")
@@ -4653,7 +4656,7 @@ async def test_a_pause_counts_as_resumed_only_once_the_printer_was_seen_paused_a
         platform.device_status = "Error"
         await asyncio.sleep(0.3)
         review = await _review(engine, review_id)
-        await engine.handle({"cmd": "review.send", "id": review_id, "failures": [], "removed": []})
+        await engine.handle(_submission(review))
         await _sent(events)
 
     assert pauses == ["sent", "held", "resumed"], "a read from before the pause took effect still shows the print running, which is no resume"
@@ -4698,7 +4701,7 @@ async def test_a_refused_print_waits_and_sends_the_rest_after_the_limit_resets(m
     async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
         review = await _finished_review(engine)
         limited["until"] = time.time() + 0.4
-        await engine.handle({"cmd": "review.send", "id": review["id"]})
+        await engine.handle(_submission(review))
         refused = await _sent(events)
         queued = engine.state_event()["reviews"][0]
         events.clear()
@@ -4722,7 +4725,7 @@ async def test_a_reviewer_adds_a_frame_from_the_print_recording_and_it_is_sent_a
         with pytest.raises(RuntimeError, match="already added"):
             await engine.request({"cmd": "review.add", "id": review["id"], "index": 2, "label": "good"})
         new = next(kept for kept in added["frames"] if kept["kind"] == "added")
-        await engine.handle({"cmd": "review.send", "id": review["id"], "failures": [new["id"]]})
+        await engine.handle(_submission(added, failures=[new["id"]]))
         await _sent(events)
         await asyncio.sleep(1.2)
         left = _recording_files(platform)
@@ -4731,7 +4734,7 @@ async def test_a_reviewer_adds_a_frame_from_the_print_recording_and_it_is_sent_a
     timeline = review["timeline"]
     assert len(timeline) >= 5 and all(later[0] - earlier[0] > 0.05 for earlier, later in zip(timeline, timeline[1:])), "the print was not recorded at its interval"
     assert summary["recording"]["frames"] == len(timeline) and summary["recording"]["bytes"] == len(timeline) * len(b"\xff\xd8fake")
-    assert base64.b64decode(frame["jpeg"]) == b"\xff\xd8fake" and [round(frame["ts"], 1), frame["score"]] == timeline[2]
+    assert base64.b64decode(frame["jpeg"]) == b"\xff\xd8fake" and [frame["ts"], frame["score"]] == timeline[2]
     assert (new["ts"], new["label"]) == (frame["ts"], "failure") and new in added["frames"]
     assert {(upload["kind"], upload["label"]) for upload in uploads if upload["frame"] == new["id"]} == {("added", "failure")}
     assert not left and after["recording"] is None, "a sent print's recording was kept"
@@ -4830,8 +4833,8 @@ async def test_a_print_sends_at_most_a_day_of_frames(monkeypatch) -> None:
     async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
         review = await _finished_review(engine, wait_s=0.6)
         with pytest.raises(RuntimeError, match="at most 2 frames"):
-            await engine.request({"cmd": "review.send", "id": review["id"]})
-        await engine.request({"cmd": "review.send", "id": review["id"], "removed": [frame["id"] for frame in review["frames"][2:]]})
+            await engine.request(_submission(review))
+        await engine.request(_submission(review, leave_out=[frame["id"] for frame in review["frames"][2:]]))
         queued = engine.state_event()["reviews"][0]
 
     assert len(review["frames"]) > 2 and queued["chosen"] == 2
@@ -4844,7 +4847,7 @@ async def test_a_print_dismissed_before_its_upload_begins_sends_nothing_and_leav
     async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
         review = await _finished_review(engine)
         await asyncio.gather(
-            engine.handle({"cmd": "review.send", "id": review["id"]}),
+            engine.handle(_submission(review)),
             engine.handle({"cmd": "review.dismiss", "id": review["id"]}),
         )
         await asyncio.sleep(0.2)
@@ -4864,7 +4867,7 @@ async def test_a_print_queued_to_send_is_never_pushed_out_by_newer_ones(monkeypa
         await asyncio.sleep(0.3)
         await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"enabled": False}})
         queued_id = engine.state_event()["reviews"][0]["id"]
-        await engine.handle({"cmd": "review.send", "id": queued_id})
+        await engine.handle(_submission(await _review(engine, queued_id)))
         await _sent(events)
         for _ in range(3):
             await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"enabled": True}})
@@ -4877,7 +4880,7 @@ async def test_a_print_queued_to_send_is_never_pushed_out_by_newer_ones(monkeypa
     assert len(kept) == 3, "the other prints still make room for each other, with the queued one outside the cap"
 
 
-@pytest.mark.parametrize("command", ["review.send", "review.retry"])
+@pytest.mark.parametrize("command", ["review.submit", "review.retry"])
 async def test_a_print_is_not_sent_while_the_review_switch_is_off(monkeypatch, command: str) -> None:
     platform = FakePlatform(infer_s=0.02, failing=True)
     uploads = _inbox(platform, monkeypatch)
@@ -4885,7 +4888,7 @@ async def test_a_print_is_not_sent_while_the_review_switch_is_off(monkeypatch, c
         await engine.handle({"cmd": "settings.update", "patch": {"feedback": "off"}})
         review = await _finished_review(engine)
         with pytest.raises(RuntimeError, match="switched off"):
-            await engine.request({"cmd": command, "id": review["id"]})
+            await engine.request({**_submission(review), "cmd": command})
         await asyncio.sleep(0.2)
 
     assert not uploads and ("POST", f"{feedback.ENDPOINT}/register") not in platform.http_calls, "frames reached the inbox with feedback off"
@@ -4898,9 +4901,9 @@ async def test_a_second_send_during_an_upload_is_answered_by_that_upload(monkeyp
     async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
         review = await _finished_review(engine)
         frames = [frame["id"] for frame in review["frames"]]
-        await engine.handle({"cmd": "review.send", "id": review["id"], "req_id": "first"})
+        await engine.handle(_submission(review, req_id="first"))
         await asyncio.sleep(0.15)
-        await engine.handle({"cmd": "review.send", "id": review["id"], "failures": frames, "req_id": "second"})
+        await engine.handle(_submission(await _review(engine, review["id"]), failures=frames, req_id="second"))
         await asyncio.sleep(0.2 * len(frames) + 0.5)
         state = engine.state_event()
 
@@ -4916,7 +4919,7 @@ async def test_a_print_whose_monitor_is_gone_is_dropped_with_a_message_and_not_l
     uploads = _inbox(platform, monkeypatch)
     async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
         review = await _finished_review(engine)
-        await engine.handle({"cmd": "review.send", "id": review["id"]})
+        await engine.handle(_submission(review))
         engine.monitors.clear()
         await asyncio.sleep(0.3)
         listed = engine.state_event()["reviews"]
@@ -4938,7 +4941,7 @@ async def test_a_reset_time_already_past_on_the_hubs_clock_does_not_retry_every_
     _inbox(platform, monkeypatch, refuse)
     async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
         review = await _finished_review(engine, 0.4)
-        await engine.handle({"cmd": "review.send", "id": review["id"]})
+        await engine.handle(_submission(review))
         await asyncio.sleep(0.5)
         queued = engine.state_event()["reviews"][0]
 
@@ -4957,7 +4960,7 @@ async def test_an_unreachable_inbox_keeps_the_frames_and_tries_again_later(monke
     async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
         review = await _finished_review(engine, 0.4)
         monkeypatch.setattr(platform, "http", unreachable)
-        await engine.handle({"cmd": "review.send", "id": review["id"]})
+        await engine.handle(_submission(review))
         outcome = await _sent(events)
         stored = len(_kept_files(platform))
         monkeypatch.setattr(platform, "http", reachable)
@@ -4985,7 +4988,7 @@ async def test_a_send_cut_short_by_a_restart_is_picked_up_again(monkeypatch) -> 
     async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
         review = await _finished_review(engine, 0.4)
         monkeypatch.setattr(platform, "http", hanging)
-        await engine.handle({"cmd": "review.send", "id": review["id"]})
+        await engine.handle(_submission(review))
         await asyncio.sleep(0.05)
 
     monkeypatch.setattr(platform, "http", reachable)
@@ -5016,7 +5019,7 @@ async def test_a_frame_that_can_never_be_sent_does_not_hold_up_the_rest(monkeypa
         review = await _finished_review(engine)
         assert len(review["frames"]) >= 3
         del platform.files.blobs[reviews.frame_key(review["id"], review["frames"][-1]["id"])]
-        await engine.handle({"cmd": "review.send", "id": review["id"]})
+        await engine.handle(_submission(review))
         outcome = await _sent(events)
 
     assert outcome["ok"] and outcome["status"] == "sent", "one rejected frame and one missing file do not queue the print for good"
@@ -5037,7 +5040,7 @@ async def test_an_unrecognised_token_is_replaced_once(monkeypatch) -> None:
     uploads = _inbox(platform, monkeypatch, refuse)
     async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
         review = await _finished_review(engine, 0.4)
-        await engine.handle({"cmd": "review.send", "id": review["id"]})
+        await engine.handle(_submission(review))
         outcome = await _sent(events)
 
     assert outcome["ok"] and len(uploads) == len(review["frames"])
@@ -5051,15 +5054,15 @@ async def test_a_print_is_reviewed_once_and_only_after_it_ends(monkeypatch) -> N
         monitor_id = next(iter(engine.monitors))
         await asyncio.sleep(0.4)
         running = engine.state_event()["reviews"][0]
-        await engine.handle({"cmd": "review.send", "id": running["id"], "req_id": 1})
+        await engine.handle(_submission(await _review(engine, running["id"]), req_id=1))
         await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"enabled": False}})
         await engine.handle({"cmd": "review.dismiss", "id": running["id"]})
         dismissed = engine.state_event()["reviews"][0]["status"]
-        frames = (await _review(engine, running["id"]))["frames"]
-        await engine.handle({"cmd": "review.send", "id": running["id"], "removed": [frame["id"] for frame in frames], "req_id": 2})
-        await engine.handle({"cmd": "review.send", "id": running["id"]})
+        finished = await _review(engine, running["id"])
+        await engine.handle({"cmd": "review.submit", "id": running["id"], "labels": {}, "req_id": 2})
+        await engine.handle(_submission(finished))
         await _sent(events)
-        await engine.handle({"cmd": "review.send", "id": running["id"], "req_id": 3})
+        await engine.handle(_submission(finished, req_id=3))
 
     errors = {event.get("req_id") for event in events if event["event"] == "error"}
     assert running["status"] == "running" and dismissed == "skipped", "a dismissed print keeps its frames and can still be sent"
@@ -5127,7 +5130,7 @@ async def test_switching_feedback_off_settles_the_prints_that_already_ended(monk
             await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"enabled": False}})
         waiting, reviewed = engine.state_event()["reviews"]
         limited["until"] = time.time() + 0.3
-        await engine.handle({"cmd": "review.send", "id": reviewed["id"]})
+        await engine.handle(_submission(await _review(engine, reviewed["id"])))
         await _sent(events)
         before = [review["status"] for review in engine.state_event()["reviews"]]
 
@@ -5149,7 +5152,7 @@ async def test_switching_feedback_off_stops_a_print_that_is_uploading(monkeypatc
     uploads = _slow_inbox(platform, monkeypatch)
     async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
         review = await _finished_review(engine)
-        await engine.handle({"cmd": "review.send", "id": review["id"]})
+        await engine.handle(_submission(review))
         await asyncio.sleep(0.15)
         await engine.handle({"cmd": "settings.update", "patch": {"feedback": "off"}})
         outcome = await _sent(events)
@@ -5166,7 +5169,7 @@ async def test_cancelling_a_send_stops_after_the_frame_in_flight(monkeypatch) ->
     uploads = _slow_inbox(platform, monkeypatch)
     async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
         review = await _finished_review(engine)
-        await engine.handle({"cmd": "review.send", "id": review["id"]})
+        await engine.handle(_submission(review))
         await asyncio.sleep(0.15)
         await engine.handle({"cmd": "review.dismiss", "id": review["id"]})
         outcome = await _sent(events)
@@ -5175,7 +5178,7 @@ async def test_cancelling_a_send_stops_after_the_frame_in_flight(monkeypatch) ->
 
     assert len(review["frames"]) >= 4
     assert len(uploads) == 2, f"only the frame in flight should finish, but {len(uploads)} of {len(review['frames'])} went"
-    assert not outcome["ok"] and cancelled["status"] == "skipped" and cancelled["chosen"] == 0, "a cancelled print ended up sent"
+    assert not outcome["ok"] and cancelled["status"] == "skipped" and cancelled["sent"] == cancelled["chosen"] == 2, "a cancelled print ended up sent, or forgot what had gone"
 
 
 async def test_a_second_send_during_an_upload_replaces_the_choices_and_repeats_no_frame(monkeypatch) -> None:
@@ -5186,9 +5189,9 @@ async def test_a_second_send_during_an_upload_replaces_the_choices_and_repeats_n
     async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
         review = await _finished_review(engine)
         ids = [frame["id"] for frame in review["frames"]]
-        await engine.handle({"cmd": "review.send", "id": review["id"]})
+        await engine.handle(_submission(review))
         await asyncio.sleep(0.15)
-        await engine.handle({"cmd": "review.send", "id": review["id"], "failures": ids[:1], "removed": ids[3:]})
+        await engine.handle(_submission(await _review(engine, review["id"]), leave_out=ids[3:]))
         await asyncio.sleep(1.0)
         final = engine.state_event()["reviews"][0]
 
@@ -5206,7 +5209,7 @@ async def test_the_clock_does_not_ask_again_for_a_print_that_is_uploading(monkey
     _slow_inbox(platform, monkeypatch)
     async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
         review = await _finished_review(engine)
-        await engine.handle({"cmd": "review.send", "id": review["id"], "req_id": 7})
+        await engine.handle(_submission(review, req_id=7))
         await asyncio.sleep(0.2)
         assert engine._send_requests[review["id"]] == [7], "every tick queued another answer for the upload in flight"
 
@@ -6949,9 +6952,9 @@ async def test_a_runtime_switch_is_given_the_time_the_model_takes_to_load(monkey
     platform = FakePlatform()
     configure = platform.configure
 
-    async def slow_configure(settings: dict) -> None:
+    async def slow_configure(settings: dict, **asked) -> None:
         await asyncio.sleep(0.4)
-        await configure(settings)
+        await configure(settings, **asked)
 
     async with running_engine(platform, camera_fps=[]) as (engine, _):
         monkeypatch.setattr(platform, "configure", slow_configure)
@@ -7407,7 +7410,8 @@ async def test_a_monitor_is_not_bound_to_a_camera_or_printer_that_is_not_registe
         assert [monitor["printer_id"] for monitor in engine.monitors.values()] == ["", ""]
 
 
-async def test_a_value_a_setting_does_not_take_is_refused_rather_than_rewritten() -> None:
+async def test_a_value_a_setting_does_not_take_is_refused_rather_than_rewritten(monkeypatch) -> None:
+    monkeypatch.setattr(FakeSource, "grab", AsyncMock(return_value=None))
     async with running_engine(FakePlatform(), camera_fps=[10.0]) as (engine, _):
         monitor_id, camera_id = next(iter(engine.monitors)), next(iter(engine.cameras.items))
         await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"on_defect": "pause"}})
@@ -7627,7 +7631,7 @@ async def test_a_stored_value_of_the_wrong_kind_is_dropped_with_a_warning_and_th
 
 async def test_a_queued_review_and_a_token_as_saved_are_restored() -> None:
     platform = FakePlatform()
-    platform.state = {"reviews": [_QUEUED_REVIEW], "tokens": [_FAKE_TOKEN]}
+    platform.state = {"reviews": [{**_QUEUED_REVIEW, "submission": {**_QUEUED_REVIEW["submission"], "explicit": True}}], "tokens": [_FAKE_TOKEN]}
     engine = Engine(platform)
     await engine.start()
     try:
@@ -7794,7 +7798,7 @@ async def test_prints_sent_together_register_the_hub_once(monkeypatch) -> None:
         for monitor_id in list(engine.monitors):
             await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"enabled": False}})
         for review in engine.state_event()["reviews"]:
-            await engine.handle({"cmd": "review.send", "id": review["id"]})
+            await engine.handle(_submission(await _review(engine, review["id"])))
         await asyncio.sleep(0.6)
         sent = [review["status"] for review in engine.state_event()["reviews"]]
 
@@ -7836,13 +7840,13 @@ async def test_a_print_none_of_whose_frames_could_be_sent_is_not_called_sent(mon
     async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
         review = await _finished_review(engine, 0.5)
         platform.files.blobs.clear()
-        await engine.handle({"cmd": "review.send", "id": review["id"], "req_id": 7})
+        await engine.handle(_submission(review, req_id=7))
         outcome = await _sent(events)
         waiting = engine.state_event()["reviews"][0]
 
     assert not uploads and not outcome["ok"]
     assert (waiting["status"], waiting["sent"], waiting["chosen"]) == ("ready", 0, 0), "it can be sent again or dismissed"
-    assert [(event["message"], event["req_id"]) for event in _of(events, "error")] == [("none of that print's frames could be sent", 7)]
+    assert [(event["message"], event["req_id"]) for event in _of(events, "error")] == [("None of the selected pictures could be sent.", 7)]
 
 
 @pytest.mark.parametrize("feedback_setting, ended_as", [("ask", "ready"), ("off", "dismissed")])
@@ -8432,7 +8436,7 @@ async def test_a_reset_time_that_is_not_a_time_is_put_off_like_none(monkeypatch)
     _inbox(platform, monkeypatch, refuse)
     async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
         review = await _finished_review(engine, 0.4)
-        await engine.handle({"cmd": "review.send", "id": review["id"]})
+        await engine.handle(_submission(review))
         await asyncio.sleep(0.5)
         queued = engine.state_event()["reviews"][0]
 
@@ -8564,7 +8568,7 @@ async def test_review_bed_photo_is_excluded_without_an_explicit_choice(monkeypat
         await engine.request({**command, "remove": True})
         assert not (await _review(engine, review["id"]))["bed"]
         await engine.request(command)
-        await engine.request({"cmd": "review.send", "id": review["id"]})
+        await engine.request(_submission(review))
         await _sent(events)
         assert {row["frame"] for row in uploads} == {frame["id"] for frame in review["frames"]}
         assert not (await _review(engine, review["id"]))["bed"]
@@ -8583,7 +8587,7 @@ async def test_only_the_current_bed_photo_can_be_sent_and_it_can_go_alone(monkey
         photo = changed["bed"]
         assert photo["id"] != first["id"] and changed["frames"] == review["frames"]
         assert reviews.frame_key(review["id"], first["id"]) not in platform.files.blobs
-        submit = {"cmd": "review.send", "id": review["id"], "removed": [frame["id"] for frame in review["frames"]]}
+        submit = _submission(review, leave_out=[frame["id"] for frame in review["frames"]])
         for invalid in [{"id": first["id"], "state": "clear"}, {"id": photo["id"], "state": "good"}]:
             with pytest.raises(RuntimeError, match="current bed photo"):
                 await engine.request({**submit, "bed": invalid})
@@ -8694,7 +8698,7 @@ async def test_a_bed_photo_shares_the_limit_and_retries_after_the_print_frame(mo
         review = await _finished_review(engine, 0.4)
         await engine.request({"cmd": "review.bed", "id": review["id"]})
         bed = (await _review(engine, review["id"]))["bed"]
-        submit = {"cmd": "review.send", "id": review["id"], "removed": [frame["id"] for frame in review["frames"][1:]], "bed": {"id": bed["id"], "state": "debris"}}
+        submit = _submission(review, leave_out=[frame["id"] for frame in review["frames"][1:]], bed={"id": bed["id"], "state": "debris"})
         with monkeypatch.context() as patch:
             patch.setattr(reviews, "FRAMES_PER_DAY", 1)
             with pytest.raises(RuntimeError, match="at most 1"):
@@ -8718,7 +8722,7 @@ async def test_a_recorded_bed_photo_does_not_also_go_as_a_good_print_frame(monke
         await engine.request({"cmd": "review.bed", "id": review["id"], "index": 0})
         bed = (await _review(engine, review["id"]))["bed"]
         assert any(frame["ts"] == bed["ts"] for frame in review["frames"])
-        await engine.request({"cmd": "review.send", "id": review["id"], "bed": {"id": bed["id"], "state": "clear"}})
+        await engine.request(_submission(review, bed={"id": bed["id"], "state": "clear"}))
         await _sent(events)
         assert [row["kind"] for row in uploads if row["ts"] == bed["ts"]] == ["bed"]
 
@@ -8733,7 +8737,7 @@ async def test_an_alert_frame_chosen_as_the_bed_photo_only_goes_once(monkeypatch
         await engine.request({"cmd": "review.bed", "id": review["id"], "index": 0})
         bed = (await _review(engine, review["id"]))["bed"]
         assert bed["ts"] == alert["ts"] == _of(events, "alert")[0]["ts"]
-        await engine.request({"cmd": "review.send", "id": review["id"], "bed": {"id": bed["id"], "state": "occupied"}})
+        await engine.request(_submission(review, bed={"id": bed["id"], "state": "occupied"}))
         await _sent(events)
         assert [row["kind"] for row in uploads if row["ts"] == bed["ts"]] == ["bed"] and not [row for row in uploads if row["kind"] == "alert"]
 
@@ -8763,6 +8767,310 @@ async def test_a_review_stops_waiting_when_its_only_photo_is_deleted_or_expires(
             monkeypatch.setattr(reviews, "DAY_S", 0.01)
             await until(lambda: engine.reviews.get(review_id).bed is None)
         assert (await _review(engine, review_id))["status"] == "dismissed"
+
+
+@pytest.mark.parametrize(
+    ("frame", "expected"),
+    [
+        ({"kind": "alert"}, True),
+        ({"kind": "streak"}, True),
+        ({"kind": "spike", "score": 0.9989, "streak": 1}, True),
+        ({"kind": "near", "score": 0.75, "threshold": 0.75, "streak": 0}, False),
+        ({"kind": "spaced", "score": 0.75, "threshold": 0.75, "streak": 0}, False),
+        ({"kind": "spaced", "score": 0.75, "threshold": 0.75, "streak": 1}, True),
+        ({"kind": "spaced", "score": 0.99}, None),
+        ({"kind": "added", "score": 0.99, "label": "failure"}, None),
+    ],
+)
+def test_a_frame_says_what_the_model_decided_when_it_was_scored(frame: dict, expected: bool | None) -> None:
+    assert reviews.was_detected(frame) is expected
+
+
+async def test_a_review_says_what_was_detected_and_dates_frames_as_its_timeline_does(monkeypatch) -> None:
+    monkeypatch.setattr(reviews, "RECORD_EVERY_S", 0.0)
+    platform = FakePlatform(infer_s=0.02, failing=True)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        review = await _finished_review(engine, 0.6)
+        added = next(e for e in await engine.request({"cmd": "review.add", "id": review["id"], "index": 1, "label": "failure"}) if e["event"] == "review")
+
+    assert all(frame["detected"] is True for frame in _of_kind(review, "alert") + _of_kind(review, "spaced"))
+    assert {frame["ts"] for frame in review["frames"]} <= {ts for ts, _ in review["timeline"]}
+    [new] = _of_kind(added, "added")
+    assert (new["label"], new["detected"], new["ts"]) == ("failure", None, added["timeline"][1][0])
+
+
+async def test_a_submission_that_is_not_an_explicit_choice_is_refused_and_changes_nothing(monkeypatch) -> None:
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        review = await _finished_review(engine, 0.4)
+        await engine.request({"cmd": "review.bed", "id": review["id"]})
+        bed = (await _review(engine, review["id"]))["bed"]
+        before, files = await _review(engine, review["id"]), dict(platform.files.blobs)
+        frame_id = review["frames"][0]["id"]
+        choose, changed = "Choose Good or Failure for each frame", "This print has changed"
+        for fields, message in [
+            ({}, choose),
+            ({"failures": [], "removed": []}, "Refresh the dashboard"),
+            ({"labels": {frame_id: "failure"}, "removed": [frame_id]}, "Refresh the dashboard"),
+            ({"labels": {frame_id: "good"}, "failures": [frame_id]}, "Refresh the dashboard"),
+            ({"bed": {"id": bed["id"], "state": "clear"}}, choose),
+            ({"labels": {}}, choose),
+            ({"labels": [frame_id]}, choose),
+            ({"labels": {frame_id: None}}, choose),
+            ({"labels": {frame_id: ["good"]}}, choose),
+            ({"labels": {frame_id: "maybe"}}, choose),
+            ({"labels": {frame_id: "good", "gone": "good"}}, changed),
+            ({"labels": {bed["id"]: "good"}}, changed),
+            ({"labels": {frame_id: "good"}, "bed": {"id": bed["id"], "state": "good"}}, "current bed photo"),
+            ({"labels": {frame_id: "good"}, "bed": "clear"}, "current bed photo"),
+        ]:
+            with pytest.raises(RuntimeError, match=message):
+                await engine.request({"cmd": "review.submit", "id": review["id"], **fields})
+        with pytest.raises(RuntimeError):
+            await engine.request({"cmd": "review.send", "id": review["id"], "failures": [], "removed": []})
+        after = await _review(engine, review["id"])
+        assert {**after, "req_id": None} == {**before, "req_id": None} and platform.files.blobs == files
+
+    assert not uploads
+
+
+async def _held_review(platform: FakePlatform) -> tuple[dict, dict]:
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        review = await _finished_review(engine, 0.8)
+    ids = [frame["id"] for frame in review["frames"]]
+    [record] = platform.state["reviews"]
+    context = {ids[-1]: [{"index": 1, "ts": 1.0}]}
+    record["status"] = "queued"
+    record["submission"] = {"labels": dict.fromkeys(ids, "good"), "printer": "", "sent": ids[:1], "code": "hub_daily", "retry_at": 1.0, "context": context}
+    await platform.files.store(reviews.context_key(review["id"], 1), _chunks(b"old context"))
+    return review, json.loads(json.dumps(record))
+
+
+async def test_a_print_an_earlier_release_queued_waits_for_a_new_review_and_sends_only_what_is_chosen(monkeypatch) -> None:
+    monkeypatch.setattr(reviews, "SPACED_START_S", 0.1)
+    monkeypatch.setattr(reviews, "REVIEW_MAX", 1)
+    monkeypatch.setattr(engine_module, "STATE_TICK_S", 0.05)
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _inbox(platform, monkeypatch)
+    review, record = await _held_review(platform)
+    ids = [frame["id"] for frame in review["frames"]]
+    assert len(ids) >= 4
+
+    for restarting in (True, False):
+        engine = Engine(platform)
+        events: list[dict] = []
+        engine.add_sink(events.append)
+        await engine.start()
+        await asyncio.sleep(0.2)
+        await engine.reviews._begin("another", time.time())
+        await engine.reviews._begin("another", time.time())
+        await engine.reviews.expire_beds(time.time() + 1e9)
+        with pytest.raises(RuntimeError, match="Review this print again before sending it"):
+            await engine.request({"cmd": "review.retry", "id": review["id"]})
+        held = next(summary for summary in engine.state_event()["reviews"] if summary["id"] == review["id"])
+        assert (held["status"], held["needs_review"], held["sent"], held["code"], held["retry_at"]) == ("ready", True, 1, None, None)
+        assert next(saved for saved in engine.reviews.persisted() if saved["id"] == review["id"]) == record
+        assert reviews.context_key(review["id"], 1) in platform.files.blobs and not uploads
+        if restarting:
+            await engine.stop()
+    try:
+        shown = await _review(engine, review["id"])
+        assert [frame["id"] for frame in shown["frames"]] == ids[1:]
+        with pytest.raises(RuntimeError, match="This print has changed"):
+            await engine.request({"cmd": "review.submit", "id": review["id"], "labels": {ids[0]: "good"}})
+        await engine.request({"cmd": "review.submit", "id": review["id"], "labels": {ids[-1]: "failure"}})
+        outcome = await _sent(events)
+    finally:
+        await engine.stop()
+
+    assert [(upload["frame"], upload["label"], upload["context"], upload["trace"]) for upload in uploads] == [(ids[-1], "failure", [], None)]
+    assert outcome["ok"] and "needs_review" not in outcome and outcome["sent"] == outcome["chosen"] == 2
+    assert not _context_keys_on_disk(platform)
+
+
+@pytest.mark.parametrize("command", ["review.dismiss", "review.delete"])
+async def test_a_held_print_can_be_dismissed_or_deleted(monkeypatch, command: str) -> None:
+    monkeypatch.setattr(reviews, "SPACED_START_S", 0.1)
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _inbox(platform, monkeypatch)
+    review, _ = await _held_review(platform)
+    async with running_engine(platform, camera_fps=[]) as (engine, _):
+        await engine.request({"cmd": command, "id": review["id"]})
+        left = engine.state_event()["reviews"]
+        if command == "review.dismiss":
+            shown = await _review(engine, review["id"])
+            assert [summary["status"] for summary in left] == ["skipped"] and review["frames"][0]["id"] not in {frame["id"] for frame in shown["frames"]}
+        else:
+            assert not left and not _kept_files(platform)
+    assert not _context_keys_on_disk(platform) and not uploads
+
+
+async def test_a_held_print_takes_a_new_bed_photo_in_place_of_the_one_labelled_before(monkeypatch) -> None:
+    platform = FakePlatform(infer_s=0.02)
+    _inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, _):
+        review = await _finished_review(engine, 0.4)
+        await engine.request({"cmd": "review.bed", "id": review["id"]})
+        held = engine.reviews.get(review["id"])
+        old = held.bed["id"]
+        held.submission = {"labels": {old: "clear"}, "printer": "", "sent": [], "code": None, "retry_at": None}
+        held.status = "queued"
+        await engine.request({"cmd": "review.bed", "id": review["id"]})
+        assert held.needs_review and held.bed["id"] != old
+        reviews.stored_review(json.loads(json.dumps(engine.reviews.persisted()[0])))
+
+
+async def test_a_frame_in_flight_when_a_send_is_cancelled_is_never_offered_again(monkeypatch) -> None:
+    monkeypatch.setattr(reviews, "SPACED_START_S", 0.1)
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _slow_inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine)
+        ids = [frame["id"] for frame in review["frames"]]
+        await engine.handle(_submission(review))
+        await asyncio.sleep(0.05)
+        await engine.request({"cmd": "review.dismiss", "id": review["id"]})
+        await _sent(events)
+        shown = await _review(engine, review["id"])
+        assert [frame["id"] for frame in shown["frames"]] == ids[1:]
+        events.clear()
+        await engine.request({"cmd": "review.submit", "id": review["id"], "labels": {ids[2]: "failure"}})
+        outcome = await _sent(events)
+        reviews.stored_review(json.loads(json.dumps(platform.state["reviews"][0])))
+
+    assert [(upload["frame"], upload["label"]) for upload in uploads] == [(ids[0], "good"), (ids[2], "failure")]
+    assert outcome["ok"] and outcome["sent"] == outcome["chosen"] == 2
+
+
+async def test_a_bed_photo_in_flight_when_the_choices_change_leaves_a_record_that_loads_again(monkeypatch) -> None:
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _slow_inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine, 0.4)
+        await engine.request({"cmd": "review.bed", "id": review["id"]})
+        bed = (await _review(engine, review["id"]))["bed"]
+        await engine.handle({"cmd": "review.submit", "id": review["id"], "labels": {}, "bed": {"id": bed["id"], "state": "clear"}})
+        await asyncio.sleep(0.05)
+        await engine.handle({"cmd": "review.submit", "id": review["id"], "labels": {review["frames"][0]["id"]: "good"}})
+        await asyncio.sleep(0.5)
+        saved = reviews.stored_review(json.loads(json.dumps(platform.state["reviews"][0])))
+
+    assert [upload["kind"] for upload in uploads] == ["bed", review["frames"][0]["kind"]]
+    assert uploads[1]["trace"] and saved["status"] == "sent" and not _of(events, "error")
+
+
+@pytest.mark.parametrize("unavailable", ["missing", "oversized", "rejected"])
+async def test_a_later_selection_with_nothing_accepted_returns_to_review_and_keeps_what_was_sent(monkeypatch, unavailable: str) -> None:
+    monkeypatch.setattr(reviews, "SPACED_START_S", 0.1)
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _slow_inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine)
+        first, second, third = [frame["id"] for frame in review["frames"]][:3]
+        submit = {"cmd": "review.submit", "id": review["id"]}
+        await engine.handle(_submission(review))
+        await asyncio.sleep(0.05)
+        await engine.request({"cmd": "review.dismiss", "id": review["id"]})
+        await _sent(events)
+        events.clear()
+
+        key = reviews.frame_key(review["id"], third)
+        with monkeypatch.context() as patch:
+            if unavailable == "missing":
+                del platform.files.blobs[key]
+            elif unavailable == "oversized":
+                platform.files.blobs[key] = b"x" * (feedback.FRAME_BYTES_MAX + 1)
+            else:
+                _inbox(platform, patch, lambda _: (400, {"code": "details"}))
+            await engine.handle({**submit, "labels": {third: "failure"}, "req_id": 7})
+            failed = await _sent(events)
+        saved = reviews.stored_review(json.loads(json.dumps(platform.state["reviews"][0])))
+        assert (failed["ok"], failed["status"], failed["sent"], failed["chosen"]) == (False, "ready", 1, 1)
+        assert [(event["message"], event["req_id"]) for event in _of(events, "error")] == [("None of the selected pictures could be sent.", 7)]
+        assert saved["submission"]["sent"] == [first] and await engine.reviews.trace(engine.reviews.get(review["id"]))
+        events.clear()
+
+        await engine.request({**submit, "labels": {second: "good"}})
+        outcome = await _sent(events)
+        assert await engine.reviews.trace(engine.reviews.get(review["id"])) is None
+
+    assert (outcome["ok"], outcome["status"], outcome["sent"], outcome["chosen"]) == (True, "sent", 2, 2)
+    assert [upload["frame"] for upload in uploads] == [first, second]
+    assert uploads[0]["trace"] and uploads[1]["trace"] is None
+
+
+async def test_a_missing_replacement_selected_during_an_upload_returns_to_review(monkeypatch) -> None:
+    monkeypatch.setattr(reviews, "SPACED_START_S", 0.1)
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _slow_inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine)
+        ids = [frame["id"] for frame in review["frames"]]
+        del platform.files.blobs[reviews.frame_key(review["id"], ids[2])]
+        await engine.handle(_submission(review))
+        await asyncio.sleep(0.05)
+        await engine.request({"cmd": "review.submit", "id": review["id"], "labels": {ids[2]: "failure"}})
+        outcome = await _sent(events)
+        shown = await _review(engine, review["id"])
+
+    assert (outcome["ok"], outcome["status"], outcome["sent"]) == (False, "ready", 1)
+    assert [upload["frame"] for upload in uploads] == platform.state["reviews"][0]["submission"]["sent"] == ids[:1]
+    assert ids[0] not in {frame["id"] for frame in shown["frames"]}
+
+
+async def test_a_print_frame_that_fails_after_its_bed_photo_went_can_still_carry_the_trace(monkeypatch) -> None:
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _slow_inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine, 0.4)
+        frame_id = review["frames"][0]["id"]
+        await engine.request({"cmd": "review.bed", "id": review["id"]})
+        bed = (await _review(engine, review["id"]))["bed"]
+        submit = {"cmd": "review.submit", "id": review["id"]}
+        await engine.handle({**submit, "labels": {}, "bed": {"id": bed["id"], "state": "clear"}})
+        await asyncio.sleep(0.05)
+        await engine.request({"cmd": "review.dismiss", "id": review["id"]})
+        await _sent(events)
+        events.clear()
+
+        key = reviews.frame_key(review["id"], frame_id)
+        jpeg = platform.files.blobs.pop(key)
+        await engine.request({**submit, "labels": {frame_id: "good"}})
+        failed = await _sent(events)
+        saved = reviews.stored_review(json.loads(json.dumps(platform.state["reviews"][0])))
+        assert (failed["ok"], saved["status"], saved["submission"]["sent"]) == (False, "ready", [bed["id"]])
+        events.clear()
+
+        platform.files.blobs[key] = jpeg
+        await engine.request({**submit, "labels": {frame_id: "good"}})
+        outcome = await _sent(events)
+        reviews.stored_review(json.loads(json.dumps(platform.state["reviews"][0])))
+
+    assert (outcome["ok"], outcome["status"], outcome["sent"]) == (True, "sent", 2)
+    assert [upload["frame"] for upload in uploads] == [bed["id"], frame_id]
+    assert uploads[0]["trace"] is None and uploads[1]["trace"]
+
+
+async def test_a_selection_partly_sent_before_a_restart_is_sent_when_the_rest_is_missing(monkeypatch) -> None:
+    monkeypatch.setattr(reviews, "SPACED_START_S", 0.1)
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _inbox(platform, monkeypatch, lambda sent: (429, {"code": "hub_daily", "retry_at": time.time() + 3600}) if sent else None)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine)
+        await engine.handle(_submission(review))
+        refused = await _sent(events)
+    assert (refused["status"], refused["sent"]) == ("queued", 1)
+
+    for frame in review["frames"][1:]:
+        del platform.files.blobs[reviews.frame_key(review["id"], frame["id"])]
+    async with running_engine(platform, camera_fps=[]) as (engine, events):
+        await engine.request({"cmd": "review.retry", "id": review["id"]})
+        outcome = await _sent(events)
+
+    assert len(review["frames"]) > 1 and not _of(events, "error")
+    assert (outcome["ok"], outcome["status"], outcome["sent"], outcome["chosen"]) == (True, "sent", 1, 1)
+    assert [upload["frame"] for upload in uploads] == [review["frames"][0]["id"]]
 
 
 async def test_an_unused_bed_photo_expires_without_deleting_the_print(monkeypatch) -> None:

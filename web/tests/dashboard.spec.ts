@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { camera, dashboard, emit, engine, hub, monitor, pastDoublePress, printer, review, sent } from "./fixtures";
+import { camera, dashboard, emit, engine, hub, monitor, pastDoublePress, printer, review, sent, stats } from "./fixtures";
 import { zipSync } from "fflate";
 
 const EMPTY_ZIP = "UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==";
@@ -27,6 +27,35 @@ test("a dropped hub shows in the header, frees its buttons and gets the unsaved 
   expect(updates()[1].patch).toEqual({ threshold: 0.4 });
   sockets[1].send(JSON.stringify({ event: "state", ...engine({ monitors: [monitor({ threshold: 0.4 })] }), req_id: updates()[1].req_id }));
   await expect.poll(() => page.evaluate(() => Object.keys((window as any).__pg.getState().optimistic).length)).toBe(0);
+});
+
+test("a sensitivity change only sends the model it was made for, and keeps changes made elsewhere", async ({ page }) => {
+  const saved = (levels: Record<string, number>) => engine({ monitors: [monitor({ sensitivity_by_model: levels })] });
+  const { sockets, commands } = await hub(page, undefined, saved({ "light-3.3": 1, "standard-3.3": 2 }));
+  const updates = () => commands.filter((c) => c.cmd === "monitor.update");
+  const levels = () => page.evaluate(() => (window as any).__pg.getState().engine.monitors[0].sensitivity_by_model);
+  const setLevel = (model: string, level: number) =>
+    page.evaluate(([model, level]) => (window as any).__pg.getState().updateMonitor("m1", { sensitivity_by_model: { [model]: level } }), [model, level] as const);
+  const answer = (levels: Record<string, number>, req_id?: string) => sockets.at(-1)!.send(JSON.stringify({ event: "state", ...saved(levels), req_id }));
+
+  await setLevel("standard-3.3", 0);
+  answer({ "light-3.3": 4, "standard-3.3": 2 });
+  await expect.poll(levels).toEqual({ "light-3.3": 4, "standard-3.3": 0 });
+  await setLevel("heavy-3.3", 1);
+  await expect.poll(() => updates().map(({ patch }) => patch)).toEqual([{ sensitivity_by_model: { "standard-3.3": 0, "heavy-3.3": 1 } }]);
+
+  await setLevel("light-3.3", 3);
+  await expect.poll(() => updates().length).toBe(2);
+  expect(updates()[1].patch).toEqual({ sensitivity_by_model: { "light-3.3": 3 } });
+  answer({ "light-3.3": 4, "standard-3.3": 0, "heavy-3.3": 1 }, updates()[0].req_id);
+  answer({ "light-3.3": 4, "standard-3.3": 4, "heavy-3.3": 1 });
+  await expect.poll(levels).toEqual({ "light-3.3": 3, "standard-3.3": 4, "heavy-3.3": 1 });
+
+  await sockets[0].close();
+  await expect.poll(() => updates().length, { timeout: 8000 }).toBe(3);
+  expect(updates()[2].patch).toEqual({ sensitivity_by_model: { "light-3.3": 3 } });
+  answer({ "light-3.3": 3, "standard-3.3": 4, "heavy-3.3": 1 }, updates()[2].req_id);
+  await expect.poll(() => page.evaluate(() => Object.keys((window as any).__pg.getState().optimistic))).toEqual([]);
 });
 
 test("a warning raised while the hub started is toasted once per page load, not on every state or reconnect", async ({ page }) => {
@@ -88,45 +117,6 @@ test("a setting still saving holds its value when a later setting is acknowledge
   await expect.poll(pendingFields).toEqual([]);
 });
 
-test("picking a detection model in Settings sends it and marks it in use", async ({ page }) => {
-  const { commands } = await hub(page, () => {}, engine({ settings: { ...engine().settings, model: "standard", inference_runtime: "auto" } }), "/settings/detection");
-  const light = page.getByRole("group", { name: "Detection model" }).getByRole("button", { name: /^Light/ });
-  await light.click();
-  await expect.poll(() => commands.filter((c) => c.cmd === "settings.update").map((c) => c.patch)).toEqual([{ model: "light" }]);
-  await expect(light).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("group", { name: "Detection model" }).getByRole("button", { name: /^Standard/ })).toContainText("First layer19%");
-});
-
-test("the model chart compares the same prints across releases, bars and latency", async ({ page }) => {
-  await dashboard(page, { engine: engine() }, "/settings/detection");
-  const history = page.getByRole("table", { name: "Failed prints caught by release" });
-  await expect(history.getByRole("columnheader")).toHaveText(["Model", "Legacy", "v3.0", "v3.1", "v3.2"]);
-  await expect(history.getByRole("row", { name: /Standard/ }).getByRole("cell")).toHaveText(["0", "18", "18", "26"]);
-  await expect(history.getByRole("row", { name: /Light/ }).getByRole("cell")).toHaveText(["0", "13", "17", "17"]);
-
-  const metric = page.getByRole("combobox", { name: "Comparison metric" });
-  const references = page.getByRole("group", { name: "Obico reference scores" });
-  await expect(references).toContainText("Obico 2025 7 of 47");
-  await expect(references).toContainText("Obico 2023 13 of 47");
-  await metric.selectOption({ label: "False alarms" });
-  await expect(references).toContainText("Obico 2025 0 of 221");
-  await expect(references).toContainText("Obico 2023 2 of 221");
-  await page.getByRole("radio", { name: "Bars" }).check();
-  const bars = page.getByRole("table", { name: "False alarms by model" });
-  await expect(bars.getByRole("row", { name: /^Standard 7 of 221/ })).toBeVisible();
-  await expect(bars.getByRole("row", { name: /^Obico 2025 0 of 221/ })).toBeVisible();
-
-  await metric.selectOption({ label: "First layer flagged" });
-  await page.getByRole("radio", { name: "Latency" }).check();
-  const latency = page.getByRole("group", { name: "First layer flagged against latency" });
-  await expect(latency.getByRole("button", { name: /^Obico 2023/ })).toBeVisible();
-  const obico = latency.getByRole("button", { name: /^Obico 2025/ });
-  await obico.click();
-  await expect(obico).toHaveAttribute("aria-pressed", "true");
-  await page.getByText("All benchmarks", { exact: true }).click();
-  await expect(page.getByRole("table", { name: "All benchmarks" }).getByRole("row", { name: /^Standard 49.1/ })).toContainText("26.1 ms");
-});
-
 test("Standard can use two out of three or the monitor's saved consecutive count", async ({ page }) => {
   const state = engine({ settings: { ...engine().settings, model: "standard" }, monitors: [monitor({ standard_vote: true, threshold: 0.85 })] });
   const { commands } = await hub(page, () => {}, state, "/monitors/m1");
@@ -144,15 +134,13 @@ test("Standard can use two out of three or the monitor's saved consecutive count
   await expect(recommended).toHaveCount(0);
 });
 
-for (const model of ["light", "legacy"] as const) {
-  test(model + " uses consecutive detections even with a saved Standard vote", async ({ page }) => {
-    const state = engine({ settings: { ...engine().settings, model }, monitors: [monitor({ standard_vote: true })] });
-    await dashboard(page, { engine: state }, "/monitors/m1");
-    await page.getByRole("tab", { name: "Tune" }).click();
-    await expect(page.getByText("Consecutive detections to alert")).toBeVisible();
-    await expect(page.getByRole("switch", { name: "Two out of three" })).toHaveCount(0);
-  });
-}
+test("Light 3.2 uses consecutive detections even with a saved Standard vote", async ({ page }) => {
+  const state = engine({ settings: { ...engine().settings, model: "light" }, monitors: [monitor({ standard_vote: true })] });
+  await dashboard(page, { engine: state }, "/monitors/m1");
+  await page.getByRole("tab", { name: "Tune" }).click();
+  await expect(page.getByText("Consecutive detections to alert")).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Two out of three" })).toHaveCount(0);
+});
 
 test("a rename still waiting to send is dropped when its monitor or camera is deleted", async ({ page }) => {
   const { commands } = await hub(page);
@@ -263,7 +251,7 @@ test("one kept frame is not called frames on the monitor or in its review", asyn
   const print = page.getByRole("tabpanel", { name: /^Review/ }).getByRole("link");
   await expect(print).toContainText("1 frame ·");
   await print.click();
-  await expect(page.getByRole("main").getByRole("button", { name: "Send 1 frame" })).toBeVisible();
+  await expect(page.getByRole("main").getByRole("button", { name: "Send", exact: true })).toBeDisabled();
 });
 
 test("the review's frame controls and the printer model are named", async ({ page }) => {
@@ -271,18 +259,28 @@ test("the review's frame controls and the printer model are named", async ({ pag
   await dashboard(page, { engine: engine({ printers: [printer], reviews: [review()] }) }, "/monitors/m1/review/r1");
   await emit(page, { event: "review", ...review(), frames: [{ id: "a1", ts: 60, score: 0.9, kind: "alert", action: "pause", size: 1 }] });
   const main = page.getByRole("main");
-  await expect(main.getByRole("button", { name: /^Something went wrong in frame 1 of 1 at/ })).toHaveAttribute("aria-pressed", "false");
+  const question = main.getByRole("group", { name: /^What do you see\? Frame 1 of 1 at/ });
+  await expect(question.getByRole("button", { name: "Failure" })).toHaveAttribute("aria-pressed", "false");
   await expect(main.getByRole("button", { name: /^Enlarge frame 1 of 1 at/ })).toBeVisible();
   await expect(main.getByRole("button", { name: /^Don't send frame 1 of 1 at/ })).toBeVisible();
+  await main.getByText("What's sent", { exact: true }).click();
+  const disclosure = main.locator("details").filter({ hasText: "What's sent" });
+  await expect(disclosure).toContainText("The smaller pictures stay on your hub.");
+  await expect(disclosure).toContainText("DINOv3 encoder under Meta's licence");
+  await expect(disclosure).toContainText("my part of each classifier under AGPL-3.0-only or a separate commercial licence");
 
   await page.evaluate(() => (location.hash = "#/printers/p1"));
   await expect(main.getByRole("textbox", { name: "Printer model" })).toBeVisible();
 });
 
-test("a review asks for its frames again after reconnect, sends flagged failures, and omits removed frames", async ({ page }) => {
+const PICTURE = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+const reviewCards = (page: Page) => page.getByRole("main").getByRole("region", { name: "Review frames" }).getByRole("listitem");
+const answerButton = (page: Page, frame: number, answer: string) => reviewCards(page).nth(frame - 1).getByRole("button", { name: answer, exact: true });
+const sendButton = (page: Page) => page.getByRole("main").getByRole("button", { name: /^Send( \d+ frames?)?( Includes bed photo)?$/ });
+
+test("a review asks for its frames again after reconnect, and only sends the pictures answered and still shown", async ({ page }) => {
   const asked = () => page.evaluate(() => (window as any).__sent.filter((c: any) => c.cmd === "review.get").length);
-  const picture = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
-  await dashboard(page, { engine: engine({ reviews: [review()] }), snapshotCache: { a1: picture, s1: picture, s2: picture } }, "/monitors/m1/review/r1");
+  await dashboard(page, { engine: engine({ reviews: [review()] }), snapshotCache: { a1: PICTURE, s1: PICTURE, s2: PICTURE } }, "/monitors/m1/review/r1");
   const main = page.getByRole("main");
   await expect.poll(asked).toBeGreaterThan(0);
   const onOpening = await asked();
@@ -290,28 +288,79 @@ test("a review asks for its frames again after reconnect, sends flagged failures
   await page.evaluate(() => (window as any).__pg.setState({ reconnecting: false }));
   await expect.poll(asked).toBe(onOpening + 1);
 
-  const frames = [
-    { id: "a1", ts: 60, score: 0.9, kind: "alert", action: "pause", size: 1 },
-    { id: "s1", ts: 120, score: 0.1, kind: "spaced", size: 1 },
-    { id: "s2", ts: 180, score: 0.1, kind: "spaced", size: 1 },
-  ];
-  await emit(page, { event: "review", ...review(), frames });
-  const cards = main.getByRole("region", { name: "Frames to send" }).getByRole("listitem");
-  await expect(cards.nth(0)).toContainText("False alarm");
-  await expect(cards.nth(1)).toContainText("Good");
-  await expect(cards.nth(2)).toContainText("Good");
-
-  await main.getByRole("button", { name: /^Something went wrong in frame 1 of 3 at/ }).click();
-  await expect(cards.nth(0)).toContainText("Real failure");
-
+  await emit(page, { event: "review", ...review(), frames: [{ ...picked[0], detected: true }, { ...picked[1], detected: false }, { ...picked[2], detected: false }] });
+  await expect(sendButton(page)).toBeDisabled();
+  await answerButton(page, 1, "Yes").click();
+  await answerButton(page, 2, "Yes").click();
+  await expect(sendButton(page)).toHaveText("Send 2 frames");
   await main.getByRole("button", { name: /^Don't send/ }).nth(1).click();
-  await expect(cards).toHaveCount(2);
-  await main.getByRole("button", { name: "Send 2 frames" }).click();
-  expect(await sent(page, "review.send")).toMatchObject({ id: "r1", failures: ["a1"], removed: ["s1"] });
+  await expect(reviewCards(page)).toHaveCount(2);
+  await main.getByRole("button", { name: "Send 1 frame" }).click();
+  const command = await sent(page, "review.submit");
+  expect(command).toEqual({ cmd: "review.submit", id: "r1", labels: { a1: "failure" }, req_id: expect.any(String) });
 
+  await page.setViewportSize({ width: 390, height: 844 });
+  await main.getByRole("link", { name: "Back" }).click();
+  await expect(page).toHaveURL(/#\/monitors\/m1\/review$/);
   await main.getByRole("link", { name: "Monitors" }).click();
   await expect(page).toHaveURL(/#\/monitors\/m1$/);
   await expect.poll(() => page.evaluate(() => (window as any).__pg.getState().snapshotCache)).toEqual({});
+});
+
+test("the detector's verdict stays put while Yes and No set the label, and a second tap clears it", async ({ page }) => {
+  await dashboard(page, { engine: engine({ reviews: [review()] }) }, "/monitors/m1/review/r1");
+  const frames = [
+    { id: "k1", ts: 40, score: 0.9989, kind: "spike", detected: true, size: 1 },
+    { id: "s1", ts: 60, score: 0.1, kind: "spaced", detected: false, size: 1 },
+  ];
+  await emit(page, { event: "review", ...review(), frames });
+  const [spike, good] = [reviewCards(page).nth(0), reviewCards(page).nth(1)];
+  await expect(spike).toContainText("Failure detected");
+  await expect(spike).toContainText("99.9% risk");
+  await expect(good).toContainText("Good print");
+  await expect(good).toContainText("10.0% risk");
+  await expect(page.getByRole("group", { name: /^Was PrintGuard correct\? Frame \d of 2 at/ })).toHaveCount(2);
+
+  for (const [answer, spikeLabel, goodLabel] of [["Yes", "failure", "good"], ["No", "good", "failure"]] as const) {
+    await answerButton(page, 1, answer).click();
+    await answerButton(page, 2, answer).click();
+    await expect(answerButton(page, 1, answer)).toHaveAttribute("aria-pressed", "true");
+    await expect(spike).toContainText(`Your label: ${spikeLabel === "good" ? "Good" : "Failure"}`);
+    await expect(good).toContainText(`Your label: ${goodLabel === "good" ? "Good" : "Failure"}`);
+    await expect(spike).toContainText("Failure detected");
+    await expect(good).toContainText("Good print");
+    await sendButton(page).click();
+    expect((await lastSent(page, "review.submit")).labels).toEqual({ k1: spikeLabel, s1: goodLabel });
+    await page.evaluate(() => (window as any).__pg.setState({ pending: {} }));
+  }
+
+  await answerButton(page, 1, "No").click();
+  await expect(answerButton(page, 1, "No")).toHaveAttribute("aria-pressed", "false");
+  await expect(spike).not.toContainText("Your label");
+  await expect(sendButton(page)).toHaveText("Send 1 frame");
+});
+
+test("a picture with no saved verdict asks what it shows", async ({ page }) => {
+  await dashboard(page, { engine: engine({ reviews: [review()] }) }, "/monitors/m1/review/r1");
+  await emit(page, { event: "review", ...review(), frames: [{ ...picked[0], detected: null }, picked[1]] });
+  await expect(page.getByRole("group", { name: /^What do you see\?/ })).toHaveCount(2);
+  await expect(reviewCards(page).nth(0)).toContainText("90.0% risk");
+  await expect(reviewCards(page).filter({ hasText: /Failure detected|Good print/ })).toHaveCount(0);
+
+  await answerButton(page, 1, "Good").click();
+  await answerButton(page, 2, "Failure").click();
+  await answerButton(page, 1, "Failure").click();
+  await answerButton(page, 2, "Failure").click();
+  await sendButton(page).click();
+  expect((await sent(page, "review.submit")).labels).toEqual({ a1: "failure" });
+});
+
+test("a review held back by the update asks for its pictures to be checked again", async ({ page }) => {
+  await dashboard(page, { engine: engine({ reviews: [review({ needs_review: true })] }) }, "/monitors/m1/review/r1");
+  const notice = page.getByText("Check the remaining pictures before sending. Anything you already sent is left out.");
+  await expect(notice).toBeVisible();
+  await emit(page, { event: "state", ...engine({ reviews: [review()] }) });
+  await expect(notice).toBeHidden();
 });
 
 test("a streak that outlasted a cooldown before it alerted is counted from the alert back", async ({ page }) => {
@@ -322,7 +371,7 @@ test("a streak that outlasted a cooldown before it alerted is counted from the a
     { id: "a1", ts: 60, score: 0.9, kind: "alert", streak: 5, consecutive: 3, action: "pause", size: 1 },
   ];
   await emit(page, { event: "review", ...review(), frames });
-  const cards = page.getByRole("main").getByRole("region", { name: "Frames to send" }).getByRole("listitem");
+  const cards = reviewCards(page);
   await expect(cards.nth(0)).toContainText("1 of 3 ·");
   await expect(cards.nth(1)).toContainText("2 of 3 ·");
 
@@ -331,31 +380,19 @@ test("a streak that outlasted a cooldown before it alerted is counted from the a
   await expect(cards.nth(1)).not.toContainText("2 of 3 ·");
 });
 
-test("flagging an alert flags the streak that built it, each of which can still be unflagged", async ({ page }) => {
+test("answering an alert leaves the streak that built it unanswered", async ({ page }) => {
   await dashboard(page, { engine: engine({ reviews: [review()] }) }, "/monitors/m1/review/r1");
-  const main = page.getByRole("main");
   const frames = [
-    { id: "k1", ts: 40, score: 0.95, kind: "spike", streak: 1, consecutive: 3, size: 1 },
-    { id: "t1", ts: 58, score: 0.8, kind: "streak", streak: 1, consecutive: 3, alert: "a1", size: 1 },
-    { id: "t2", ts: 59, score: 0.85, kind: "streak", streak: 2, consecutive: 3, alert: "a1", size: 1 },
-    { id: "a1", ts: 60, score: 0.9, kind: "alert", streak: 3, consecutive: 3, action: "pause", size: 1 },
+    { id: "t1", ts: 58, score: 0.8, kind: "streak", streak: 1, consecutive: 3, alert: "a1", detected: true, size: 1 },
+    { id: "t2", ts: 59, score: 0.85, kind: "streak", streak: 2, consecutive: 3, alert: "a1", detected: true, size: 1 },
+    { id: "a1", ts: 60, score: 0.9, kind: "alert", streak: 3, consecutive: 3, action: "pause", detected: true, size: 1 },
   ];
   await emit(page, { event: "review", ...review(), frames });
-  const cards = main.getByRole("region", { name: "Frames to send" }).getByRole("listitem");
-  await expect(cards.nth(0)).toContainText("Good");
-  await expect(cards.nth(0)).toContainText("spike ·");
-  await expect(cards.nth(1)).toContainText("False alarm");
-  await expect(cards.nth(2)).toContainText("2 of 3 ·");
-
-  await main.getByRole("button", { name: /^Something went wrong in frame 4 of 4 at/ }).click();
-  await expect(cards.nth(1)).toContainText("Real failure");
-  await expect(cards.nth(2)).toContainText("Real failure");
-  await expect(cards.nth(0)).toContainText("Good");
-  await main.getByRole("button", { name: /^Something went wrong in frame 2 of 4 at/ }).click();
-  await expect(cards.nth(1)).toContainText("False alarm");
-
-  await main.getByRole("button", { name: "Send 4 frames" }).click();
-  expect(await sent(page, "review.send")).toMatchObject({ id: "r1", failures: ["t2", "a1"], removed: [] });
+  await expect(reviewCards(page).nth(1)).toContainText("2 of 3 ·");
+  await answerButton(page, 3, "Yes").click();
+  await expect(reviewCards(page).getByRole("button", { pressed: true })).toHaveCount(1);
+  await sendButton(page).click();
+  expect((await sent(page, "review.submit")).labels).toEqual({ a1: "failure" });
 });
 
 const picked = [
@@ -366,24 +403,114 @@ const picked = [
 const timeline = Array.from({ length: 40 }, (_, index) => [index * 5, index > 30 ? 0.8 : 0.1]);
 const recorded = (over = {}) => review({ recording: { frames: 40, bytes: 98 * 1024 * 1024, expires: 7 * 86_400 }, ...over });
 
-test("every frame of a review can be cleared at once and one added from the recording sends alone", async ({ page }) => {
-  await dashboard(page, { engine: engine({ reviews: [recorded()] }) }, "/monitors/m1/review/r1");
+test("Clear all clears every label but keeps the pictures, and one added afterwards counts on its own", async ({ page }) => {
+  await dashboard(page, { engine: engine({ reviews: [recorded()] }), snapshotCache: { "r1:39": PICTURE } }, "/monitors/m1/review/r1");
   const main = page.getByRole("main");
-  await emit(page, { event: "review", ...recorded(), frames: picked, timeline });
+  const earlier = { id: "d0", ts: 190, score: 0.8, kind: "added", label: "failure", size: 1 };
+  await emit(page, { event: "review", ...recorded(), frames: [...picked, earlier], timeline });
+  await answerButton(page, 4, "Failure").click();
+  await answerButton(page, 1, "Failure").click();
+  await expect(sendButton(page)).toHaveText("Send 2 frames");
 
   await main.getByRole("button", { name: "Clear all" }).click();
-  await expect(main.getByRole("button", { name: "Send 0 frames" })).toBeDisabled();
-  await expect(main.getByText("No frames picked. Add some from the recording.")).toBeVisible();
+  await expect(sendButton(page)).toHaveText("Send");
+  await expect(sendButton(page)).toBeDisabled();
+  await expect(reviewCards(page)).toHaveCount(4);
 
   await main.getByRole("button", { name: "Add as good" }).click();
-  expect(await sent(page, "review.add")).toMatchObject({ id: "r1", index: 39, label: "good" });
+  const add = await sent(page, "review.add");
+  expect(add).toMatchObject({ id: "r1", index: 39, label: "good" });
   const added = { id: "d1", ts: 195, score: 0.8, kind: "added", label: "good", size: 1 };
-  await emit(page, { event: "review", ...recorded({ frames: 4 }), frames: [...picked, added], timeline });
+  await emit(page, { event: "review", req_id: add.req_id, ...recorded({ frames: 5 }), frames: [...picked, earlier, added], timeline });
+  await expect(answerButton(page, 4, "Failure")).toHaveAttribute("aria-pressed", "false");
   await main.getByRole("button", { name: "Send 1 frame" }).click();
-  expect(await sent(page, "review.send")).toMatchObject({ id: "r1", failures: [], removed: ["a1", "s1", "s2"] });
+  expect((await sent(page, "review.submit")).labels).toEqual({ d1: "good" });
 });
 
-test("each frame shows the recorded frames sent with it, and leaving a frame out drops any within 15 seconds of it", async ({ page }) => {
+const heldAlert = { ...picked[0], detected: true };
+const savedFrame = { id: "d1", ts: 100, score: 0.1, kind: "added", label: "good", detected: null, size: 1 };
+const freshFrame = { id: "d2", ts: 195, score: 0.8, kind: "added", label: "failure", detected: null, size: 1 };
+const pressedAnswers = (page: Page) => reviewCards(page).getByRole("button", { pressed: true });
+const showFrames = (page: Page, frames: unknown[], over = {}) => emit(page, { event: "review", ...recorded(), frames, timeline, ...over });
+const openRecording = (page: Page) =>
+  dashboard(page, { engine: engine({ reviews: [recorded({ needs_review: true })] }), snapshotCache: { "r1:39": PICTURE } }, "/monitors/m1/review/r1");
+
+test("a saved label on an added frame is never sent unless the reviewer answers it again", async ({ page }) => {
+  await openRecording(page);
+  await showFrames(page, [heldAlert, savedFrame]);
+  await expect(reviewCards(page)).toHaveCount(2);
+  await expect(pressedAnswers(page)).toHaveCount(0);
+  await expect(sendButton(page)).toBeDisabled();
+  await answerButton(page, 1, "Yes").click();
+  await sendButton(page).click();
+  expect((await sent(page, "review.submit")).labels).toEqual({ a1: "failure" });
+});
+
+test("a frame added in this review arrives answered, and reopening the review leaves it blank", async ({ page }) => {
+  await openRecording(page);
+  await showFrames(page, [heldAlert, savedFrame]);
+  await page.getByRole("button", { name: "Add as failure" }).click();
+  await showFrames(page, [heldAlert, savedFrame, freshFrame]);
+  await expect(reviewCards(page)).toHaveCount(3);
+  await expect(pressedAnswers(page)).toHaveCount(0);
+  await showFrames(page, [heldAlert, savedFrame, freshFrame], { req_id: (await sent(page, "review.add")).req_id });
+  await expect(pressedAnswers(page)).toHaveText(["Failure"]);
+  await sendButton(page).click();
+  expect((await sent(page, "review.submit")).labels).toEqual({ d2: "failure" });
+
+  await page.evaluate(() => (location.hash = "#/monitors/m1"));
+  await expect(page.getByRole("region", { name: "Review frames" })).toHaveCount(0);
+  await page.evaluate(() => (location.hash = "#/monitors/m1/review/r1"));
+  await expect(reviewCards(page)).toHaveCount(3);
+  await expect(pressedAnswers(page)).toHaveCount(0);
+});
+
+test("a declined add doesn't label the same frame when it's added elsewhere", async ({ page }) => {
+  await openRecording(page);
+  await showFrames(page, [heldAlert]);
+  await page.getByRole("button", { name: "Add as good" }).click();
+  await emit(page, { event: "error", message: "Couldn't add that frame", req_id: (await sent(page, "review.add")).req_id });
+  await showFrames(page, [heldAlert, freshFrame]);
+  await expect(reviewCards(page)).toHaveCount(2);
+  await expect(pressedAnswers(page)).toHaveCount(0);
+
+  await showFrames(page, [heldAlert]);
+  await page.evaluate(() => (window as any).__pg.setState({ link: { send: () => false, close() {} } }));
+  await page.getByRole("button", { name: "Add as good" }).click();
+  await showFrames(page, [heldAlert, freshFrame]);
+  await expect(reviewCards(page)).toHaveCount(2);
+  await expect(pressedAnswers(page)).toHaveCount(0);
+});
+
+test("Clear all while a frame is being added leaves it blank", async ({ page }) => {
+  await openRecording(page);
+  await showFrames(page, [heldAlert]);
+  await answerButton(page, 1, "Yes").click();
+  await page.getByRole("button", { name: "Add as failure" }).click();
+  await page.getByRole("button", { name: "Clear all" }).click();
+  await showFrames(page, [heldAlert, freshFrame], { req_id: (await sent(page, "review.add")).req_id });
+  await expect(reviewCards(page)).toHaveCount(2);
+  await expect(pressedAnswers(page)).toHaveCount(0);
+  await expect(sendButton(page)).toBeDisabled();
+});
+
+test("leaving every picture out says so, and adding one back from the recording restores it", async ({ page }) => {
+  await dashboard(page, { engine: engine({ reviews: [recorded({ frames: 1 })] }), snapshotCache: { "r1:39": PICTURE } }, "/monitors/m1/review/r1");
+  const main = page.getByRole("main");
+  await emit(page, { event: "review", ...recorded({ frames: 1 }), frames: [{ id: "d1", ts: 195, score: 0.8, kind: "added", label: "good", size: 1 }], timeline });
+  await expect(main.getByRole("button", { name: "Add as failure" })).toBeDisabled();
+  await main.getByRole("button", { name: /^Don't send/ }).click();
+  await expect(main.getByText("No pictures left. You can add one from the recording.")).toBeVisible();
+  await expect(sendButton(page)).toBeDisabled();
+
+  await main.getByRole("button", { name: "Add as failure" }).click();
+  await expect(reviewCards(page)).toHaveCount(1);
+  expect(await sent(page, "review.add")).toBeUndefined();
+  await sendButton(page).click();
+  expect((await sent(page, "review.submit")).labels).toEqual({ d1: "failure" });
+});
+
+test("earlier pictures stay beside each frame for comparison when another frame is left out", async ({ page }) => {
   await dashboard(page, { engine: engine({ reviews: [recorded()] }) }, "/monitors/m1/review/r1");
   const main = page.getByRole("main");
   const frames = [
@@ -392,66 +519,81 @@ test("each frame shows the recorded frames sent with it, and leaving a frame out
     { id: "n1", ts: 190, score: 0.4, kind: "near", size: 1, context: [] },
   ];
   await emit(page, { event: "review", ...recorded({ frames: 3 }), frames, timeline });
-  const sentWith = (frame: number) => main.getByRole("group", { name: new RegExp(`^Sent with frame ${frame} of \\d at`) });
+  const earlier = (frame: number) => main.getByRole("group", { name: new RegExp(`^Earlier pictures for frame ${frame} of \\d at`) });
 
-  await expect(sentWith(1).getByRole("figure")).toHaveText(["-15s", "-60s"]);
-  await expect(sentWith(2).getByRole("figure")).toHaveText(["-15s", "-60s"]);
-  await expect(sentWith(3)).toHaveCount(0);
+  await expect(earlier(1).getByRole("figure")).toHaveText(["-15s", "-60s"]);
+  await expect(earlier(2).getByRole("figure")).toHaveText(["-15s", "-60s"]);
+  await expect(earlier(3)).toHaveCount(0);
   await expect
     .poll(() => page.evaluate(() => [...new Set((window as any).__sent.filter((c: any) => c.cmd === "recording.frame").map((c: any) => c.index))].sort()))
     .toEqual(expect.arrayContaining([12, 21, 24, 33]));
 
   await main.getByRole("button", { name: /^Don't send frame 1 of 3/ }).click();
-  await expect(sentWith(1).getByRole("figure")).toHaveText(["-15s"]);
-  await main.getByRole("button", { name: "Send 2 frames" }).click();
-  expect(await sent(page, "review.send")).toMatchObject({ id: "r1", removed: ["s1"] });
+  await expect(earlier(1).getByRole("figure")).toHaveText(["-15s", "-60s"]);
 });
 
 test("a reviewer scrubs through the print's recording and adds a frame PrintGuard didn't pick", async ({ page }) => {
-  const picture = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
-  await dashboard(page, { engine: engine({ reviews: [recorded()] }), snapshotCache: { "r1:39": picture } }, "/monitors/m1/review/r1");
+  await dashboard(page, { engine: engine({ reviews: [recorded()] }), snapshotCache: { "r1:39": PICTURE } }, "/monitors/m1/review/r1");
   const main = page.getByRole("main");
   await emit(page, { event: "review", ...recorded(), frames: picked, timeline });
-  await main.getByRole("button", { name: /^Something went wrong in frame 1 of 3 at/ }).click();
-  await expect(main.getByText("3 of 60")).toBeVisible();
+  await answerButton(page, 1, "Failure").click();
+  await expect(main.getByText("1 of 60")).toBeVisible();
 
   const scrubber = main.getByRole("slider", { name: "Whole print" });
-  await expect(scrubber).toHaveAttribute("aria-valuetext", "0:03:15 in · 80%");
-  await expect(main.getByRole("img", { name: "The print 0:03:15 in, scored 80%" })).toBeVisible();
+  const addAsFailure = main.getByRole("button", { name: "Add as failure" });
+  await expect(scrubber).toHaveAttribute("aria-valuetext", "0:03:15 in · 80.0%");
+  await expect(main.getByRole("img", { name: "The print 0:03:15 in, scored 80.0%" })).toBeVisible();
   await scrubber.focus();
   await page.keyboard.press("ArrowLeft");
   await expect.poll(() => lastSent(page, "recording.frame")).toMatchObject({ id: "r1", index: 38 });
   await expect(main.getByRole("status").filter({ hasText: "loading" })).toBeVisible();
   await main.getByRole("button", { name: "Previous frame" }).click();
-  await expect(scrubber).toHaveAttribute("aria-valuetext", "0:03:05 in · 80%");
+  await expect(scrubber).toHaveAttribute("aria-valuetext", "0:03:05 in · 80.0%");
+  await expect(addAsFailure).toBeDisabled();
+  await page.evaluate((picture) => (window as any).__pg.setState((s: any) => ({ snapshotCache: { ...s.snapshotCache, "r1:37": picture } })), PICTURE);
 
-  await main.getByRole("button", { name: "Add as failure" }).click();
-  expect(await sent(page, "review.add")).toMatchObject({ id: "r1", index: 37, label: "failure" });
+  await addAsFailure.click();
+  const add = await sent(page, "review.add");
+  expect(add).toMatchObject({ id: "r1", index: 37, label: "failure" });
+  await expect(sendButton(page)).toBeDisabled();
+  await expect(addAsFailure).toBeDisabled();
   const added = { id: "d1", ts: 185, score: 0.8, kind: "added", label: "failure", size: 1 };
-  await emit(page, { event: "review", ...recorded({ frames: 4 }), frames: [...picked, added], timeline });
-  await expect(main.getByText("4 of 60")).toBeVisible();
-  await expect(main.getByRole("button", { name: "Add as failure" })).toBeDisabled();
-  const addedCard = main.getByRole("region", { name: "Frames to send" }).getByRole("listitem").nth(3);
-  await expect(addedCard).toContainText("added ·");
-  await expect(addedCard).toContainText("Failure");
+  await emit(page, { event: "review", req_id: add.req_id, ...recorded({ frames: 4 }), frames: [...picked, added], timeline });
+  await expect(main.getByText("2 of 60")).toBeVisible();
+  await expect(addAsFailure).toBeDisabled();
+  await expect(reviewCards(page).nth(3)).toContainText("added ·");
 
-  await main.getByRole("button", { name: "Send 4 frames" }).click();
-  expect(await sent(page, "review.send")).toMatchObject({ id: "r1", failures: ["a1", "d1"], removed: [] });
+  await main.getByRole("button", { name: "Send 2 frames" }).click();
+  expect((await sent(page, "review.submit")).labels).toEqual({ a1: "failure", d1: "failure" });
 });
 
-test("a print holding more than a day's frames can't be sent until enough are left out", async ({ page }) => {
-  const frames = Array.from({ length: 61 }, (_, index) => ({ id: `s${index}`, ts: index, score: 0.1, kind: "spaced", size: 1 }));
-  await dashboard(page, { engine: engine({ reviews: [recorded({ frames: 61 })] }) }, "/monitors/m1/review/r1");
+test("a print can't be sent with more than a day's answers", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const frames = Array.from({ length: 61 }, (_, index) => ({ id: `d${index}`, ts: index + 0.5, score: 0.1, kind: "added", label: "good", size: 1 }));
+  await dashboard(page, { engine: engine({ reviews: [recorded({ frames: 61 })] }), snapshotCache: { "r1:39": PICTURE } }, "/monitors/m1/review/r1");
   const main = page.getByRole("main");
   await emit(page, { event: "review", ...recorded({ frames: 61 }), frames, timeline });
+  await expect(main.getByText("0 of 60")).toBeVisible();
+  await reviewCards(page).getByRole("button", { name: "Good", exact: true }).evaluateAll((buttons) => buttons.forEach((button) => (button as HTMLButtonElement).click()));
 
+  const limit = main.getByRole("status").filter({ hasText: "You can send up to 60 frames a day. Clear 1 to continue." });
   await expect(main.getByText("61 of 60")).toBeVisible();
-  await expect(main.getByRole("status").filter({ hasText: "You can send 60 frames a day. Leave 1 out to send this print." })).toBeVisible();
+  await expect(limit).toBeVisible();
   await expect(main.getByRole("button", { name: "Send 61 frames" })).toBeDisabled();
-  await expect(main.getByRole("button", { name: "Add as good" })).toBeDisabled();
-  await main.getByRole("button", { name: /^Don't send/ }).first().click();
-  await expect(main.getByRole("status").filter({ hasText: "Leave one out to add another." })).toBeVisible();
+  await answerButton(page, 1, "Good").click();
+  await expect(limit).toBeHidden();
   await expect(main.getByRole("button", { name: "Send 60 frames" })).toBeEnabled();
+  const recording = main.getByRole("tab", { name: "Recording" });
+  const full = main.getByText("You can send up to 60 pictures a day. Clear a label to add another.");
+  await expect(full).toBeHidden();
+  await recording.click();
+  await expect(full).toBeVisible();
+  await expect(main.getByRole("button", { name: "Add as good" })).toBeDisabled();
+  await main.getByRole("tab", { name: "Labelled · 60" }).click();
+  await answerButton(page, 2, "Good").click();
+  await recording.click();
+  await expect(full).toHaveCount(0);
+  await expect(main.getByRole("button", { name: "Add as good" })).toBeEnabled();
 });
 
 test("the review says how big the print's recording is and when it goes, and leads to its storage settings", async ({ page }) => {
@@ -502,7 +644,7 @@ test("a review frame shows whole whatever its shape and any frame opens full siz
   expect(await pictures.first().evaluate((img) => getComputedStyle(img).objectFit)).toBe("contain");
 
   await main.getByRole("button", { name: /^Enlarge frame 1 of 2 at/ }).click();
-  const enlarged = page.getByRole("dialog", { name: /10%/ });
+  const enlarged = page.getByRole("dialog", { name: /10\.0% risk/ });
   await expect(enlarged.locator("img")).toHaveAttribute("src", square);
   await page.keyboard.press("Escape");
   await expect(enlarged).toBeHidden();
@@ -553,18 +695,19 @@ test("after a hub restart the alerts figure still counts the snapshots that were
   await expect(page.getByText("alerts", { exact: true }).locator("xpath=following-sibling::div")).toHaveText("3");
 });
 
-test("a failure card at the narrowest phone keeps its time and score inside the card", async ({ page }) => {
+test("a review card at the narrowest phone keeps its score and buttons inside the card", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 700 });
   await dashboard(page, { engine: engine({ reviews: [review({ frames: 1 })] }) }, "/monitors/m1/review/r1");
   await emit(page, { event: "review", ...review({ frames: 1 }), frames: [{ id: "a1", ts: 120, score: 0.9, kind: "alert", action: "pause", size: 1 }] });
-  const main = page.getByRole("main");
-  await main.getByRole("button", { name: /^Something went wrong in frame 1 of 1 at/ }).click();
+  await answerButton(page, 1, "Failure").click();
 
-  const card = main.getByRole("listitem").filter({ hasText: "Real failure" });
+  const card = reviewCards(page).first();
   const box = (await card.boundingBox())!;
-  const score = (await card.getByText(/90%/).boundingBox())!;
-  expect(score.x).toBeGreaterThanOrEqual(box.x);
-  expect(score.x + score.width).toBeLessThanOrEqual(box.x + box.width);
+  for (const part of [card.getByText("90.0% risk"), ...(await card.getByRole("button").all())]) {
+    const inner = (await part.boundingBox())!;
+    expect(inner.x).toBeGreaterThanOrEqual(box.x);
+    expect(inner.x + inner.width).toBeLessThanOrEqual(box.x + box.width);
+  }
 });
 
 test("sheets and the page keep clear of the right safe area", async ({ page }) => {
@@ -1143,7 +1286,10 @@ test("a feed the browser cannot stream itself is asked for again after it fails"
     delete (window as any).ManagedMediaSource;
     delete (window as any).WebKitMediaSource;
   });
-  await page.route(/\/hls\/c1\//, (route) => (asked++, route.fulfill({ status: 404, body: "" })));
+  await page.route(/\/hls\/c1\//, (route) => {
+    if (route.request().resourceType() !== "fetch") asked++;
+    return route.fulfill({ status: 404, body: "" });
+  });
   await dashboard(page);
 
   await expect.poll(() => asked, { timeout: 10_000 }).toBeGreaterThan(1);
@@ -1936,7 +2082,7 @@ test("the glass sliders read out percentages, and two review frames from one min
   const sheet = page.locator("main");
   await expect(sheet.getByRole("button", { name: /^Enlarge frame 1 of 2 at / })).toBeVisible();
   await expect(sheet.getByRole("button", { name: /^Enlarge frame 2 of 2 at / })).toBeVisible();
-  await expect(sheet.getByRole("button", { name: /^Something went wrong in frame 2 of 2 at / })).toBeVisible();
+  await expect(sheet.getByRole("group", { name: /^What do you see\? Frame 2 of 2 at / })).toBeVisible();
   await expect(sheet.getByRole("button", { name: /^Don't send frame 2 of 2 at / })).toBeVisible();
 });
 
@@ -2120,89 +2266,6 @@ test("what's new shows every release a hub missed once, newest first, before the
   expect(await dialog.innerText()).not.toMatch(/[—→←↗]/);
   await dialog.getByRole("button", { name: "Full changelog" }).click();
   await expect(page.getByRole("dialog", { name: "Update available" })).toBeVisible();
-});
-
-function standardRelease(model: string, monitors = [monitor()]) {
-  return engine({ version: "3.2.0", settings: { ...engine().settings, model, whats_new_seen: "3.1.1" }, monitors });
-}
-
-test("the 3.2.0 highlights compare Standard with Light and keep switching separate from tuning", async ({ page }) => {
-  const { commands, sockets } = await hub(page, undefined, standardRelease("light"));
-  const dialog = page.getByRole("dialog", { name: "What's new" });
-  const next = dialog.getByRole("button", { name: "Next", exact: true });
-  await expect(dialog.getByRole("heading", { name: "New Standard model!" })).toBeVisible();
-  const caught = dialog.getByRole("table", { name: "Failed prints caught by model" });
-  const alarms = dialog.getByRole("table", { name: "False alarms by model" });
-  for (const table of [caught, alarms]) {
-    await expect(table.getByRole("rowheader")).toHaveText(["Standard 3.1", "Light", "Standard 3.2"]);
-  }
-  await expect(caught.getByRole("row")).toContainText(["18 of 47", "17 of 47", "26 of 47"]);
-  await expect(alarms.getByRole("row")).toContainText(["25 of 221", "13 of 221", "7 of 221"]);
-  await expect(dialog.getByText(/on the next page/)).toBeVisible();
-  await next.click();
-  await expect(dialog.getByRole("heading", { name: "Two out of three" })).toBeVisible();
-  await expect(dialog.getByText(/Go back and switch to Standard/)).toBeVisible();
-  const apply = dialog.getByRole("button", { name: "Apply to all monitors" });
-  await expect(apply).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Back" }).click();
-  expect(commands.filter((c) => c.cmd === "settings.update").map((c) => c.patch)).toEqual([{ whats_new_seen: "3.2.0" }]);
-  await dialog.getByRole("button", { name: "Switch to the new Standard" }).click();
-  await expect(dialog.getByRole("button", { name: "Switching to Standard…" })).toBeDisabled();
-  await next.click();
-  await expect(dialog.getByRole("status")).toHaveText("Switching to Standard…");
-  await expect(apply).toHaveCount(0);
-  const switched = () => commands.filter((c) => c.cmd === "settings.update").at(-1);
-  await expect.poll(() => switched()?.patch).toEqual({ model: "standard" });
-  sockets[0].send(JSON.stringify({ event: "state", ...standardRelease("standard"), req_id: switched().req_id }));
-  await expect(apply).toBeEnabled();
-  await next.click();
-  await expect(dialog.getByRole("heading", { name: "Get a second opinion" })).toBeVisible();
-  await dialog.getByText("Browse plugins").click();
-  await expect(page).toHaveURL(/#\/settings\/plugins$/);
-  expect(commands.filter((c) => c.cmd === "monitor.update")).toEqual([]);
-});
-
-test("the 3.2.0 highlights apply only the two recommended settings and retry only unsaved monitors", async ({ page }) => {
-  const patch = { threshold: 0.85, standard_vote: true };
-  const monitors = [
-    monitor({ threshold: 0.85, standard_vote: false, consecutive: 5 }),
-    monitor({ id: "m2", threshold: 0.6, standard_vote: true, enabled: false }),
-    monitor({ id: "m3", ...patch }),
-  ];
-  const { commands, sockets } = await hub(page, undefined, standardRelease("standard", monitors));
-  const dialog = page.getByRole("dialog", { name: "What's new" });
-  await expect(dialog.getByRole("button", { name: "Using the new Standard" })).toBeDisabled();
-  await dialog.getByRole("button", { name: "Next", exact: true }).click();
-  const apply = dialog.getByRole("button", { name: "Apply to all monitors" });
-  const updates = () => commands.filter((c) => c.cmd === "monitor.update");
-  await apply.click();
-  await expect(dialog.getByText("Saving…")).toBeVisible();
-  await expect.poll(() => updates().map(({ id, patch }) => ({ id, patch }))).toEqual([{ id: "m1", patch }, { id: "m2", patch }]);
-  const confirm = (index: number) => {
-    const { id, req_id } = updates()[index];
-    Object.assign(monitors.find((m) => m.id === id)!, patch);
-    sockets[0].send(JSON.stringify({ event: "state", ...standardRelease("standard", monitors), req_id }));
-  };
-  confirm(0);
-  sockets[0].send(JSON.stringify({ event: "error", req_id: updates()[1].req_id, message: "Save failed" }));
-  await expect(apply).toBeEnabled();
-  await apply.click();
-  await expect.poll(() => updates().map((c) => c.id)).toEqual(["m1", "m2", "m2"]);
-  confirm(2);
-  await expect(dialog.getByText("All monitors use 0.85 and Two out of three.")).toBeVisible();
-  await expect(apply).toHaveCount(0);
-});
-
-test("the 3.2.0 highlights leave monitors alone if the hub cannot switch models", async ({ page }) => {
-  const { commands } = await hub(page, (command, socket) => {
-    if (command.patch?.model) socket.send(JSON.stringify({ event: "error", req_id: command.req_id, message: "Model unavailable" }));
-  }, standardRelease("legacy"));
-  const dialog = page.getByRole("dialog", { name: "What's new" });
-  await dialog.getByRole("button", { name: "Switch to the new Standard" }).click();
-  await dialog.getByRole("button", { name: "Next", exact: true }).click();
-  await expect(dialog.getByText(/Go back and switch to Standard/)).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Apply to all monitors" })).toHaveCount(0);
-  expect(commands.some((c) => c.cmd === "monitor.update")).toBe(false);
 });
 
 test("what's new waits until the introduction has been seen", async ({ page }) => {
@@ -2579,10 +2642,11 @@ test("a long toast stays inside a phone screen", async ({ page }) => {
 });
 
 test("a print the reviewer chose not to send reads as reviewed and can still be opened", async ({ page }) => {
-  const reviews = [review({ status: "dismissed" }), review({ id: "r2", status: "skipped" })];
+  const reviews = [review({ status: "dismissed" }), review({ id: "r2", status: "skipped" }), review({ id: "r3", status: "skipped", sent: 1 })];
   await dashboard(page, { engine: engine({ reviews }) }, "/monitors/m1/history");
   const prints = page.locator("main").getByRole("listitem");
   await expect(prints.filter({ hasText: /frames · not reviewed/ })).toHaveCount(1);
+  await expect(prints.filter({ hasText: /frames · sent 1 frame/ })).toHaveCount(1);
   const skipped = prints.filter({ hasText: "reviewed, not sent" });
   await expect(skipped).toHaveCount(1);
   await skipped.getByRole("link", { name: "Review" }).click();
@@ -2605,7 +2669,7 @@ test("a print that kept no frames is not offered for review, and a snapshot is o
   await expect.poll(asked).toBeGreaterThan(onOpening);
 
   await sheet.getByRole("button", { name: /Snapshot at 90% risk/ }).click();
-  const enlarged = page.getByRole("dialog", { name: /90% · 40s ago · the printer did not take the command/ });
+  const enlarged = page.getByRole("dialog", { name: /90% · 40s ago, printer action failed/ });
   await expect(enlarged.getByRole("button", { name: "Close snapshot" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(enlarged).toBeHidden();
@@ -3045,8 +3109,8 @@ test("a review says its frames are loading, and cannot be sent while the review 
   const sheet = page.getByRole("main");
   const loading = sheet.getByRole("status").filter({ hasText: "loading the frames" });
   await expect(loading).toBeVisible();
-  await expect(sheet.getByRole("button", { name: "Send 3 frames" })).toBeDisabled();
-  await expect(sheet.getByText("Click the flag on any frame where something went wrong, or × to leave a frame out.")).toBeVisible();
+  await expect(sendButton(page)).toBeDisabled();
+  await expect(sheet.getByText("Answer for each picture you want to send. Tap your answer again to clear it.")).toBeVisible();
 
   const frames = [
     { id: "a1", ts: 60, score: 0.9, kind: "alert", action: "pause", size: 1 },
@@ -3056,7 +3120,8 @@ test("a review says its frames are loading, and cannot be sent while the review 
   await emit(page, { event: "review", ...dismissed, frames });
   await expect(loading).toHaveCount(0);
   await expect(sheet.getByText("switched off in Settings, so nothing can be sent")).toBeVisible();
-  await expect(sheet.getByRole("button", { name: "Send 3 frames" })).toBeDisabled();
+  await answerButton(page, 1, "Failure").click();
+  await expect(sheet.getByRole("button", { name: "Send 1 frame" })).toBeDisabled();
 
   await sheet.getByRole("button", { name: /^Enlarge/ }).first().click();
   await expect(page.getByText("loading picture")).toBeVisible();
@@ -3245,7 +3310,8 @@ test("buttons, tabs, the close button and the small controls are 44 pixels to a 
   await page.evaluate(() => (window as any).__pg.setState({ customising: false, snapshotCache: { s1: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E" } }));
   await routeTo(page, "/monitors/m1/review/r1");
   await emit(page, { event: "review", ...review({ frames: 1 }), frames: [{ id: "s1", ts: 60, score: 0.1, kind: "spaced", size: 1 }] });
-  await fitsAFinger(page.getByRole("button", { name: /^Something went wrong in frame 1 of 1 at/ }).filter({ visible: true }));
+  await fitsAFinger(answerButton(page, 1, "Good"));
+  await fitsAFinger(answerButton(page, 1, "Failure"));
   await fitsAFinger(page.getByRole("button", { name: /^Enlarge frame 1 of 1 at/ }).filter({ visible: true }));
   await fitsAFinger(page.getByRole("button", { name: /^Don't send frame 1 of 1 at/ }).filter({ visible: true }));
   await page.getByRole("tab", { name: "Recording" }).click();
@@ -3561,6 +3627,26 @@ test("a crop wider than a square shows the squares the model scores and says wha
   await expect(editor.locator(".border-dashed")).toHaveCount(0);
 });
 
+test("the new models check the whole picture or crop, so the editor shows no squares and any shape is fine", async ({ page }) => {
+  const settings = { ...engine().settings, model: "standard-3.3" };
+  await dashboard(page, { engine: engine({ settings }) }, "/cameras/c1");
+  const editor = page.locator("main");
+  await expect(editor.getByText("PrintGuard checks the whole picture. Set a crop to focus on the bed.")).toBeVisible();
+  const picture = (await page.locator(".ReactCrop").boundingBox())!;
+  const watched = (await page.locator(".ReactCrop__crop-selection").boundingBox())!;
+  expect(watched.width).toBeCloseTo(picture.width, 0);
+  expect(watched.height).toBeCloseTo(picture.height, 0);
+
+  await editor.getByRole("button", { name: "Set crop", exact: true }).click();
+  await expect(editor.getByRole("group", { name: "Crop shape" })).toHaveCount(0);
+  await page.locator(".ReactCrop__drag-handle.ord-e").focus();
+  for (let press = 0; press < 5; press++) await page.keyboard.press("Shift+ArrowLeft");
+  await expect.poll(async () => (await lastSent(page, "camera.update"))?.patch.crop.w).toBeLessThan(1);
+  expect((await lastSent(page, "camera.update")).patch.crop.h).toBeCloseTo(1, 5);
+  await expect(page.locator(".ReactCrop .border-dashed")).toHaveCount(0);
+  await expect(editor.getByText(/Square crops generally/)).toHaveCount(0);
+});
+
 test("a new crop is square until freeform is chosen, which warns that it might detect worse", async ({ page }) => {
   await dashboard(page, {}, "/cameras/c1");
   const editor = page.getByRole("main");
@@ -3611,6 +3697,8 @@ test("a camera's page shows one uncropped feed with the crop button on it", asyn
 test("the selected monitor's risk bar keeps its width when the score drops to one digit", async ({ page }) => {
   await dashboard(page, { history: { m1: [{ ts: 1, score: 0.12 }] } });
   const bar = page.getByRole("region", { name: "Prusa, selected monitor" }).getByRole("img", { name: /^risk/ }).locator("> span").last();
+  await expect(bar).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
   const before = (await bar.boundingBox())!;
   await page.evaluate(() => (window as any).__pg.setState({ history: { m1: [{ ts: 2, score: 0.09 }] } }));
   await expect(page.getByRole("region", { name: "Prusa, selected monitor" }).getByRole("img", { name: "risk 9%" })).toBeVisible();
@@ -3771,7 +3859,7 @@ test("the introduction places print review between picking a model and ready to 
   const dialog = page.getByRole("dialog", { name: "How PrintGuard works" });
   const next = dialog.getByRole("button", { name: "Next", exact: true });
 
-  while (!(await dialog.getByRole("heading", { name: "Pick a detection model" }).isVisible())) {
+  while (!(await dialog.getByRole("heading", { name: "Choose a detection model" }).isVisible())) {
     await next.click();
   }
   await next.click();
@@ -3886,23 +3974,25 @@ test("a bed photo needs its own label and replacing it clears the choice", async
   const show = async (id: string) => emit(page, { event: "review", req_id: (await sent(page, "review.bed"))?.req_id, ...recorded(), frames: picked, timeline, bed: { id, ts: 1, capture_stage: "before" } });
   await show("b1");
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  await expect(button("Send 3 frames")).toBeEnabled();
+  await answerButton(page, 1, "Failure").click();
+  await expect(button("Send 1 frame")).toBeEnabled();
   await button("Yes, include as clear").click();
-  await expect(button("Send 4 frames Includes bed photo")).toBeEnabled();
+  await expect(button("Send 2 frames Includes bed photo")).toBeEnabled();
   await button("Leave out").click();
-  await expect(button("Send 3 frames")).toBeEnabled();
+  await expect(button("Send 1 frame")).toBeEnabled();
   await button("Yes, include as clear").click();
   await button("Use as bed photo").click();
   expect(await sent(page, "review.bed")).toMatchObject({ id: "r1", index: 39 });
   await show("b2");
-  await expect(button("Send 3 frames")).toBeEnabled();
+  await expect(button("Send 1 frame")).toBeEnabled();
   await button("Clear all").click();
   await button("Other label").click();
   await button("Occupied").click();
   await button("Change label").click();
   await button("Purge only").click();
   await button("Send 1 frame Includes bed photo").click();
-  expect(await sent(page, "review.send")).toMatchObject({ removed: ["a1", "s1", "s2"], bed: { id: "b2", state: "purge_only" } });
+  expect(await sent(page, "review.submit")).toMatchObject({ bed: { id: "b2", state: "purge_only" } });
+  expect((await sent(page, "review.submit")).labels).toEqual({});
 });
 
 test("a phone can take or discard a bed photo and send the usual feedback without one", async ({ page }) => {
@@ -3916,6 +4006,392 @@ test("a phone can take or discard a bed photo and send the usual feedback withou
   const remove = await lastSent(page, "review.bed");
   expect(remove).toMatchObject({ id: "r1", remove: true });
   await emit(page, { event: "review", req_id: remove.req_id, ...review(), frames: picked, timeline: [] });
-  await page.getByRole("button", { name: "Send 3 frames" }).click();
-  expect((await sent(page, "review.send")).bed).toBeUndefined();
+  await answerButton(page, 1, "Failure").click();
+  await page.getByRole("button", { name: "Send 1 frame" }).click();
+  expect((await sent(page, "review.submit")).bed).toBeUndefined();
+});
+
+test("a bed photo from the recording is sent in place of the frame from that moment", async ({ page }) => {
+  await dashboard(page, { engine: engine({ reviews: [recorded()] }), snapshotCache: { b1: PICTURE, "r1:39": PICTURE } }, "/monitors/m1/review/r1");
+  const added = { id: "d1", ts: 195, score: 0.8, kind: "added", label: "good", size: 1 };
+  await emit(page, { event: "review", ...recorded(), frames: [...picked, added], timeline, bed: { id: "b1", ts: 195, capture_stage: "recording" } });
+  await answerButton(page, 4, "Good").click();
+  await expect(sendButton(page)).toHaveText("Send 1 frame");
+  await page.getByRole("button", { name: "Yes, include as clear" }).click();
+  await expect(reviewCards(page)).toHaveCount(3);
+  await expect(page.getByRole("button", { name: "Add as good" })).toBeDisabled();
+  await sendButton(page).click();
+  expect((await sent(page, "review.submit")).labels).toEqual({});
+});
+
+test("the header and Detection show the live and last minute speeds", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await dashboard(page, { engine: engine({ stats: stats({ infer_ms: 72, checks_per_second: 12.34, checks_per_second_minute: 9.96, capacity_fps: 44 }) }) }, "/settings/detection");
+  const header = page.getByRole("banner");
+  await expect(header.getByText("12.3 checks/s")).toBeVisible();
+  await expect(header.getByText("10.0 checks/s")).toBeVisible();
+  await expect(page.getByText("Capacity")).toHaveCount(0);
+
+  await page.setViewportSize({ width: 320, height: 700 });
+  const readout = (label: string) => page.getByRole("main").getByText(label, { exact: true }).locator("xpath=following-sibling::dd");
+  await expect(readout("Live")).toHaveText("12.3 checks/s");
+  await expect(readout("Last minute")).toHaveText("10.0 checks/s");
+  await expect(readout("Latency")).toHaveText("72 ms");
+  const [compute, live, minute] = await Promise.all(["Active compute", "Live", "Last minute"].map(async (label) => (await readout(label).boundingBox())!));
+  expect(live.y).toBe(compute.y);
+  expect(minute.y).toBeGreaterThan(live.y);
+});
+
+test("a speed the hub doesn't report shows a dash, and a real zero shows as zero", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await dashboard(page, { engine: engine({ stats: stats({ checks_per_second: 0, checks_per_second_minute: undefined }) }) }, "/settings/detection");
+  const header = page.getByRole("banner");
+  const readout = (label: string) => page.getByRole("main").getByText(label, { exact: true }).locator("xpath=following-sibling::dd");
+  await expect(readout("Live")).toHaveText("0.0 checks/s");
+  await expect(readout("Last minute")).toHaveText("-");
+  await expect(header.getByText("0.0 checks/s")).toBeVisible();
+  await expect(header.getByText("Last minute").locator("xpath=preceding-sibling::span")).toHaveText("-");
+});
+
+test("speeds hide while the hub reconnects, leaving the notice room to show in full", async ({ page }) => {
+  const settings = { ...engine().settings, theme: "mine", themes: [{ id: "mine", name: "A very long custom theme name", base: "dark", colors: {} }] };
+  const state = engine({
+    settings, version: "3.3.0", update: { available: true, latest: "3.10.12", current: "3.3.0" },
+    stats: stats({ inference_device: "CoreMLExecutionProvider", infer_ms: 72, checks_per_second: 121.5, checks_per_second_minute: 116.8 }),
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await dashboard(page, { engine: state }, "/settings/detection");
+  const header = page.getByRole("banner");
+  const notice = header.getByText("Reconnecting");
+  const speeds = page.getByText("121.5 checks/s");
+  await expect(speeds).toHaveCount(2);
+
+  await page.evaluate(() => (window as any).__pg.setState({ reconnecting: true }));
+  await expect(notice).toBeVisible();
+  await expect(speeds).toHaveCount(0);
+  await expect(page.getByText("116.8 checks/s")).toHaveCount(0);
+  await expect(page.getByText("72 ms")).toHaveCount(0);
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [320, 375, 768, 800, 1024, 1440, 1600, 1728]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(header.getByRole("button", { name: "Open the guide" })).toBeInViewport({ ratio: 1 });
+    await expect(header.getByRole("button", { name: "Report a bug" })).toBeInViewport({ ratio: 1 });
+    expect(await notice.evaluate((element) => element.scrollWidth - element.clientWidth), `notice at ${width}`).toBe(0);
+    expect(await header.evaluate((element) => element.scrollWidth - element.clientWidth), `header at ${width}`).toBe(0);
+  }
+
+  await page.evaluate(() => (window as any).__pg.setState({ reconnecting: false }));
+  await expect(speeds).toHaveCount(2);
+  await expect(notice).toHaveCount(0);
+});
+
+async function scriptedFeeds(page: Page, { start = 1000, listed = true } = {}) {
+  await page.addInitScript((start) => {
+    const win = window as any;
+    for (const source of ["MediaSource", "ManagedMediaSource", "WebKitMediaSource"]) delete win[source];
+    const waiting = new WeakMap<HTMLVideoElement, VideoFrameRequestCallback>();
+    Object.assign(HTMLVideoElement.prototype, {
+      requestVideoFrameCallback(this: HTMLVideoElement, callback: VideoFrameRequestCallback) {
+        waiting.set(this, callback);
+        return 1;
+      },
+      cancelVideoFrameCallback(this: HTMLVideoElement) {
+        waiting.delete(this);
+      },
+      getStartDate: () => new Date(Math.round(win.__startDate / 1000) * 1000),
+      load() {},
+      play: () => Promise.resolve(),
+    });
+    win.__paused = false;
+    Object.defineProperty(HTMLMediaElement.prototype, "paused", { get: () => win.__paused });
+    win.__startDate = start * 1000;
+    const unread = new Map<string, number>();
+    const count = (url: string, change: number) => {
+      const camera = url.split("/").at(-2)!;
+      unread.set(camera, (unread.get(camera) ?? 0) + change);
+    };
+    const { fetch } = window;
+    window.fetch = (input, init) => {
+      if (String(input).endsWith("/index.m3u8")) count(String(input), 1);
+      return fetch(input, init);
+    };
+    const text = Response.prototype.text;
+    Response.prototype.text = function () {
+      const body = text.call(this);
+      if (this.url.endsWith("/stream.m3u8")) void body.then(() => count(this.url, -1));
+      return body;
+    };
+    win.__present = async (selector: string, mediaTime: number) => {
+      const video = document.querySelector<HTMLVideoElement>(selector)!;
+      while (unread.get(video.closest<HTMLElement>("[data-camera]")!.dataset.camera!) !== 0) await new Promise(requestAnimationFrame);
+      waiting.get(video)!(0, { mediaTime } as VideoFrameCallbackMetadata);
+    };
+    win.__media = (selector: string, event: string) => document.querySelector(selector)!.dispatchEvent(new Event(event));
+  }, start);
+  const dated = (date: number) => `#EXT-X-PROGRAM-DATE-TIME:${new Date(date * 1000).toISOString()}\n#EXTINF:1.3,\n${date}.mp4\n`;
+  await page.route(/\/hls\//, (route) => {
+    if (route.request().resourceType() !== "fetch") return route.abort();
+    if (route.request().url().endsWith("/index.m3u8")) return route.fulfill({ body: "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nstream.m3u8\n" });
+    if (!listed) return route.fulfill({ status: 404, body: "" });
+    return route.fulfill({ body: `#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.3,\nfirst.mp4\n${dated(start + 1.3)}${dated(start + 100)}` });
+  });
+}
+
+const HERO_VIDEO = 'section[aria-label$="selected monitor"] video';
+const present = (page: Page, mediaTime: number, selector = HERO_VIDEO) =>
+  page.evaluate(([selector, mediaTime]) => (window as any).__present(selector, mediaTime), [selector, mediaTime] as const);
+const media = (page: Page, event: string) => page.evaluate(([selector, event]) => (window as any).__media(selector, event), [HERO_VIDEO, event] as const);
+const setPaused = (page: Page, paused: boolean) => page.evaluate((paused) => ((window as any).__paused = paused), paused);
+const scoresOf = (page: Page, id: string) => page.evaluate((id) => ((window as any).__pg.getState().history[id] ?? []).map((point: any) => point.score), id);
+const scored = (page: Page, frame_ts: number, score: number, monitor_id = "m1") =>
+  emit(page, { event: "result", monitor_id, ts: frame_ts + 0.3, frame_ts, score });
+const heroRisk = (page: Page, text: string) => page.getByRole("region", { name: /selected monitor$/ }).getByRole("img", { name: text, exact: true });
+
+test("the risk shown belongs to the picture on screen, not the newest check", async ({ page }) => {
+  await scriptedFeeds(page);
+  await dashboard(page, {}, "/monitors/m1");
+  await scored(page, 1005, 0.11);
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+
+  await media(page, "playing");
+  await expect(heroRisk(page, "risk unknown")).toBeVisible();
+  await present(page, 1);
+  await expect(heroRisk(page, "risk unknown")).toBeVisible();
+
+  await present(page, 5);
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+  await scored(page, 1006, 0.92);
+  await present(page, 5.9);
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+  await present(page, 5.999);
+  await expect(heroRisk(page, "risk 92%")).toBeVisible();
+});
+
+for (const start of [1000.4, 1000.6]) {
+  test(`a feed the browser plays itself is dated by its first segment when that began at ${start}`, async ({ page }) => {
+    await scriptedFeeds(page, { start });
+    await dashboard(page, {}, "/monitors/m1");
+    await scored(page, start + 1, 0.11);
+    await present(page, 0.98);
+    await expect(heroRisk(page, "risk unknown")).toBeVisible();
+    await present(page, 1);
+    await expect(heroRisk(page, "risk 11%")).toBeVisible();
+  });
+}
+
+test("a feed whose segments can't be read never shows a risk early", async ({ page }) => {
+  const start = 1000.5;
+  await scriptedFeeds(page, { start, listed: false });
+  await dashboard(page, {}, "/monitors/m1");
+  await scored(page, start + 1, 0.11);
+  await present(page, 0.98);
+  await expect(heroRisk(page, "risk unknown")).toBeVisible();
+  await present(page, 1);
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+});
+
+test("a browser that can't report frames shows the newest check", async ({ page }) => {
+  await scriptedFeeds(page);
+  await page.addInitScript(() => delete (HTMLVideoElement.prototype as any).requestVideoFrameCallback);
+  await dashboard(page, {}, "/monitors/m1");
+  await scored(page, 1005, 0.11);
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+});
+
+test("a buffering or paused feed holds its risk, and one that reconnects starts again", async ({ page }) => {
+  await scriptedFeeds(page);
+  await dashboard(page, {}, "/monitors/m1");
+  await scored(page, 1001, 0.11);
+  await present(page, 1);
+  await scored(page, 1002, 0.92);
+  for (const event of ["waiting", "pause", "playing"]) {
+    await media(page, event);
+    await expect(heroRisk(page, "risk 11%")).toBeVisible();
+  }
+
+  await page.evaluate(() => {
+    for (let n = 0; n < 240; n++) (window as any).__pgEvent({ event: "result", monitor_id: "m1", ts: 1003.3 + n / 5, frame_ts: 1003 + n / 5, score: 0.92 });
+  });
+  await expect(heroRisk(page, "risk unknown")).toBeVisible();
+
+  await media(page, "emptied");
+  await expect(heroRisk(page, "risk 92%")).toBeVisible();
+  await page.evaluate(() => ((window as any).__startDate = 1_100_000));
+  await scored(page, 1099, 0.33);
+  await scored(page, 1101, 0.44);
+  await media(page, "playing");
+  await expect(heroRisk(page, "risk unknown")).toBeVisible();
+  await present(page, 0);
+  await expect(heroRisk(page, "risk 33%")).toBeVisible();
+});
+
+test("each camera's risk follows its own feed", async ({ page }) => {
+  await scriptedFeeds(page);
+  const cameras = [camera(), camera({ id: "c2", name: "Garage" })];
+  await dashboard(page, { engine: engine({ cameras, monitors: [monitor(), monitor({ id: "m2", name: "Voron", camera_id: "c2" })] }) });
+  for (const id of ["m1", "m2"]) {
+    await scored(page, 1001, 0.11, id);
+    await scored(page, 1002, 0.44, id);
+  }
+  const row = (name: string) => page.locator("main li").filter({ hasText: name });
+  await present(page, 1, 'main li [data-camera="c1"] video');
+  await present(page, 2, 'main li [data-camera="c2"] video');
+
+  await expect(row("Prusa")).toContainText("11%");
+  await expect(row("Voron")).toContainText("44%");
+  await page.getByRole("link", { name: "Prusa", exact: true }).click();
+  await expect(heroRisk(page, "risk 44%")).toBeVisible();
+});
+
+test("an alert is shown at once while the picture is still behind it", async ({ page }) => {
+  await scriptedFeeds(page);
+  await dashboard(page, {}, "/monitors/m1");
+  await scored(page, 1001, 0.11);
+  await present(page, 1);
+  await scored(page, 1006, 0.92);
+  const alert = { ts: 1006.3, score: 0.92, action: "pause" };
+  await emit(page, { event: "alert", monitor_id: "m1", ...alert });
+  await emit(page, { event: "state", ...engine({ monitors: [monitor({ alert })] }) });
+
+  await expect(page.getByText("DEFECT DETECTED")).toBeVisible();
+  await expect(page.getByText("Defect on Prusa, 92%")).toBeVisible();
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+});
+
+test("the risk of a feed with no dates is the newest check", async ({ page }) => {
+  await scriptedFeeds(page);
+  await dashboard(page, {}, "/monitors/m1");
+  await page.evaluate(() => ((window as any).__startDate = NaN));
+  await scored(page, 1001, 0.11);
+  await present(page, 1);
+  await scored(page, 1002, 0.92);
+  await present(page, 1.1);
+  await expect(heroRisk(page, "risk 92%")).toBeVisible();
+
+  await page.evaluate(() => delete (HTMLVideoElement.prototype as any).getStartDate);
+  await scored(page, 1003, 0.44);
+  await present(page, 1.2);
+  await expect(heroRisk(page, "risk 44%")).toBeVisible();
+});
+
+test("a feed taken down while a dialog covers it stops dating the risk", async ({ page }) => {
+  await scriptedFeeds(page);
+  await dashboard(page, {}, "/monitors/m1");
+  const risk = page.locator('section[aria-label$="selected monitor"] [aria-label^="risk"]');
+  await scored(page, 1001, 0.11);
+  await present(page, 1);
+  await scored(page, 1002, 0.92);
+  await expect(risk).toHaveAttribute("aria-label", "risk 11%");
+
+  await page.evaluate(() => (window as any).__pg.setState({ dialog: "report" }));
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await present(page, 1.1);
+  await expect(risk).toHaveAttribute("aria-label", "risk 92%");
+});
+
+test("a late check of the frame on screen shows without another frame, and later ones wait", async ({ page }) => {
+  await scriptedFeeds(page);
+  await dashboard(page, {}, "/monitors/m1");
+  await scored(page, 1001, 0.07);
+  await present(page, 5);
+  await expect(heroRisk(page, "risk 7%")).toBeVisible();
+
+  await media(page, "waiting");
+  await scored(page, 1005, 0.95);
+  await expect(heroRisk(page, "risk 95%")).toBeVisible();
+  await scored(page, 1006, 0.23);
+  await expect.poll(() => scoresOf(page, "m1")).toEqual([0.07, 0.95, 0.23]);
+  await expect(heroRisk(page, "risk 95%")).toBeVisible();
+
+  await present(page, 6);
+  await expect(heroRisk(page, "risk 23%")).toBeVisible();
+});
+
+test("a feed that can't autoplay shows the newest check until it plays, then holds its risk when paused", async ({ page }) => {
+  await scriptedFeeds(page);
+  await dashboard(page, {}, "/monitors/m1");
+  await setPaused(page, true);
+  await scored(page, 1001, 0.11);
+  await present(page, 1);
+  await scored(page, 1060, 0.9);
+  await expect(heroRisk(page, "risk 90%")).toBeVisible();
+
+  await setPaused(page, false);
+  await media(page, "playing");
+  await present(page, 1.1);
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+
+  await setPaused(page, true);
+  await media(page, "pause");
+  await scored(page, 1061, 0.8);
+  await expect.poll(() => scoresOf(page, "m1")).toEqual([0.11, 0.9, 0.8]);
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+
+  await setPaused(page, false);
+  await media(page, "playing");
+  await present(page, 61);
+  await expect(heroRisk(page, "risk 80%")).toBeVisible();
+});
+
+const bothMonitors = (settings = {}, over = {}) => {
+  const base = engine({ cameras: [camera(), camera({ id: "c2", name: "Garage" })], monitors: [monitor(over), monitor({ id: "m2", name: "Voron", camera_id: "c2" })] });
+  return { event: "state", ...base, settings: { ...base.settings, ...settings } };
+};
+const fewerViews = { inference: { provider: "cpu", threads: 1, workers: 1, profile: "fewer" } };
+const everyView = { inference: { ...fewerViews.inference, profile: "normal" } };
+
+for (const { change, settings = {}, over = {}, others } of [
+  { change: "model", settings: { model: "light" }, others: [] },
+  { change: "inference profile", settings: fewerViews, others: [] },
+  { change: "camera", over: { camera_id: "c2" }, others: [0.33] },
+]) {
+  test(`changing the ${change} drops the scores made before it`, async ({ page }) => {
+    await page.addInitScript(() => delete (HTMLVideoElement.prototype as any).requestVideoFrameCallback);
+    await dashboard(page, {}, "/monitors/m1");
+    await emit(page, bothMonitors());
+    await page.evaluate(() => (window as any).__pg.setState({ historyData: { m1: { now: 1001, buckets: [], snaps: [], alerts: [], stats: {} } } }));
+    await scored(page, 1001, 0.95);
+    await scored(page, 1001, 0.33, "m2");
+    await emit(page, bothMonitors(everyView));
+    await expect(heroRisk(page, "risk 95%")).toBeVisible();
+
+    await emit(page, bothMonitors(settings, over));
+    await expect(heroRisk(page, "risk unknown")).toBeVisible();
+    expect(await scoresOf(page, "m2")).toEqual(others);
+    expect(await page.evaluate(() => Object.keys((window as any).__pg.getState().historyData))).toEqual(["m1"]);
+
+    await emit(page, bothMonitors());
+    await scored(page, 1002, 0.95);
+    await emit(page, bothMonitors(settings, { ...over, result: { ts: 1003.3, frame_ts: 1003, score: 0.12 } }));
+    await expect(heroRisk(page, "risk 12%")).toBeVisible();
+    expect(await scoresOf(page, "m1")).toEqual([0.12]);
+  });
+}
+
+test("scores the hub has forgotten are dropped for that monitor only", async ({ page }) => {
+  await dashboard(page, {}, "/monitors/m1");
+  await emit(page, bothMonitors({}, { result: { ts: 1001.3, frame_ts: 1001, score: 0.95 } }));
+  await scored(page, 1001, 0.33, "m2");
+  expect(await scoresOf(page, "m1")).toEqual([0.95]);
+  await emit(page, bothMonitors());
+  expect(await scoresOf(page, "m1")).toEqual([]);
+  expect(await scoresOf(page, "m2")).toEqual([0.33]);
+});
+
+test("a camera change keeps its scores until the hub accepts it", async ({ page }) => {
+  await dashboard(page, {}, "/monitors/m1");
+  await emit(page, bothMonitors());
+  await scored(page, 1001, 0.95);
+  await page.evaluate(() => {
+    const store = (window as any).__pg.getState();
+    store.updateMonitor("m1", { camera_id: "c2" });
+    store.flushUpdates();
+  });
+  await emit(page, bothMonitors());
+  expect(await page.evaluate(() => (window as any).__pg.getState().engine.monitors[0].camera_id)).toBe("c2");
+  expect(await scoresOf(page, "m1")).toEqual([0.95]);
+
+  const { req_id } = await sent(page, "monitor.update");
+  await emit(page, { ...bothMonitors({}, { camera_id: "c2" }), req_id });
+  expect(await scoresOf(page, "m1")).toEqual([]);
 });

@@ -7,7 +7,8 @@ export function useFocusKept<Group extends HTMLElement>() {
   const heldFocus = group.current?.contains(document.activeElement) ?? false;
   useLayoutEffect(() => {
     if (!heldFocus || group.current?.contains(document.activeElement)) return;
-    Array.from(group.current?.querySelectorAll<HTMLElement>(CONTROLS) ?? []).at(-1)?.focus();
+    const last = Array.from(group.current?.querySelectorAll<HTMLElement>(CONTROLS) ?? []).at(-1);
+    (last ?? group.current)?.focus();
   });
   return group;
 }

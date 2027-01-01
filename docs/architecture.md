@@ -85,11 +85,18 @@ All routes enforce [host and origin checking](deployment.md#host-and-origin-chec
 | `plugin_runtime` | `PluginRuntime` instance, or `None` when `PRINTGUARD_PLUGINS=off` |
 | `secrets` | Deployment-level secrets outside `state.json` (like `MEDIAMTX_API` credentials) to scrub from logs and reports |
 | `files` | `FileStore` implementation |
-| `configure(settings)` | Loads `settings.model` on LiteRT, ONNX Runtime or whichever benchmarks faster, measuring worker concurrency. Previous runtimes close cleanly once in-flight frames (including `/classify`) finish |
+| `configure(settings, *, swapping)` | Loads the next runtime while the current one keeps checking frames |
+| `default_inference(profile)` | Returns the CPU settings for a detector profile |
+| `pinned()` | Keeps one runtime for the whole `/classify` request |
+| `run_stage(index, rgb)` | Runs one stage of a 3.3 detector and returns its score and patch map |
+| `detection_info()` | Returns the installed models, download sizes and last benchmark |
+| `install_model(model, progress)` | Downloads and checks the files the model still needs |
+| `benchmark(install, progress)` | Installs the requested models and measures throughput on test images |
+| `rescan_models()` | Checks files copied into the hub's model folder |
 | `take_notices()` | Drains `Notice` events raised by background hub threads (e.g. skipped GPU accelerator, unavailable/recovered live view). Polled by the engine ticker as `warning` events and read at boot into `startup_warnings` |
-| `screen(rgb)` | Checks whether Standard should score this view with the main detector |
-| `confirm(rgb)` | Checks the whole prepared view for a possible Standard alert and returns the highest alert threshold it supports |
-| `infer(rgb)` | Runs `vision.preprocess`, executes the active runtime, and returns `vision.classify` |
+| `screen(rgb)` | Decides whether to run Standard 3.2's main detector on this view |
+| `confirm(rgb)` | Checks the whole view for Standard 3.2 and returns the highest alert threshold it supports |
+| `infer(rgb)` | Scores one image. The 3.3 models start with an empty history on each call |
 | `discover_cameras()` | Enumerates V4L2/AVFoundation/DirectShow devices plus pushed MediaMTX paths |
 | `open_camera(id, source)` | Returns a `FrameSource` once a first frame arrives (up to `OPEN_WAIT_S` = 25 s). RTSP/RTMP/WHEP pull through MediaMTX; HTTP MJPEG and local devices open via PyAV; `path` reads MediaMTX directly; `bambu` reads A1/P1 port-6000 streams. Unplayable non-video returns `no decoder for this stream`, MediaMTX rejections return `PrintGuard can't use that address`, and errors scrub credentials |
 | `release_camera(id, source)` | Closes the reader and deletes its MediaMTX pull path (if a capture thread is blocked inside a device syscall, `open_camera` refuses to double-open until it exits) |
@@ -103,7 +110,7 @@ Four supporting protocols sit alongside `Platform`:
 | Protocol | Members | Hub implementation |
 |---|---|---|
 | `FrameSource` | `fps`, `online`, `standby`, `grab()`, `set_monitoring(active)`, `close()` | Per-camera PyAV reader thread |
-| `FileStore` | `store(key, chunks)`, `read(key)`, `append(key, data)`, `read_range(key, offset, size)`, `remove(key)` | Owner-only files under `data/prints/` (print library, previews, review frames, recordings, score traces and context snapshots) |
+| `FileStore` | `store(key, chunks)`, `read(key)`, `append(key, data)`, `read_range(key, offset, size)`, `remove(key)` | Owner-only files under `data/prints/` (print library, previews, review frames, recordings, score traces and any earlier pictures saved by older versions) |
 | `PluginRuntime` | `attach()`, `on_event()`, `reload()`, `serve()`, `authorise()`, `gate_paths()`, `close()` | QuickJS WASI inside wasmtime |
 | `Socket` ([`engine/sockets.py`](../printguard/engine/sockets.py)) | `send(text)`, `close()` | `websockets` connection + reader task |
 
@@ -139,7 +146,8 @@ Every command accepted by `Engine._handlers`:
 | Printers | `printer.add`, `printer.update`, `printer.remove`, `printer.action`, `printer.heat`, `printer.test`, `printer.cameras.refresh` |
 | Prints | `print.add`, `print.update`, `print.remove`, `print.start` |
 | Monitors | `monitor.add`, `monitor.update`, `monitor.verification`, `monitor.remove` |
-| History | `history.get`, `snapshot.get`, `review.get`, `review.add`, `review.bed`, `review.send`, `review.retry`, `review.dismiss`, `review.delete`, `recording.frame`, `recording.delete` |
+| Detection | `benchmark.start`, `benchmark.cancel`, `benchmark.apply`, `models.install`, `models.cancel`, `models.rescan` |
+| History | `history.get`, `snapshot.get`, `review.get`, `review.add`, `review.bed`, `review.submit`, `review.retry`, `review.dismiss`, `review.delete`, `recording.frame`, `recording.delete` |
 | Plugins | `plugin.install`, `plugin.remove`, `plugin.update`, `plugin.code`, `plugin.catalogue`, `plugin.page`, `plugin.http`, `plugin.socket`, `plugin.call`, `plugin.answer`, `plugin.publish`, `plugin.secrets`, `plugin.oauth`, `plugin.effect` |
 | System | `settings.update`, `notify.test`, `notify.send`, `token.create`, `token.remove`, `update.check`, `update.releases`, `update.install`, `report.send`, `report.bundle` |
 
@@ -147,15 +155,15 @@ Commands may pass a `req_id` echoed on the reply. Successful commands broadcast 
 
 Unknown IDs fail on both update and remove, unknown keys/bad values fail (with numeric monitor/camera bounds clamped, except `printer.heat` which rejects out-of-range targets), `camera.add` requires string device/path/url values, and `settings.update` accepts only `notifiers`, `update_check`, `auto_update`, `skipped_version`, `whats_new_seen`, `mqtt`, `theme`, `themes`, `glass`, `layout`, `model`, `inference_runtime`, `catalogue_url`, `fault_grace_s`, `preheat`, `feedback`, `bed_photos` and `recording_days` (`0`, `3`, `7` or `14`). Adapter configs and `mqtt` validate declared field types (and `mqtt` rejects unknown fields). Empty-message exceptions report their class name.
 
-`printer.test`, `notify.test` and `report.send` succeed as commands and carry `ok` inside their own events. `review.send` and `review.retry` kick off background uploads (refused when `settings.feedback == "off"`), emitting `review_sent` after the closing `state` under the same `req_id`. Re-submitting an uploading print updates its selections without re-sending already-uploaded frames.
+`printer.test`, `notify.test` and `report.send` succeed as commands and carry `ok` inside their own events. `review.submit` and `review.retry` start background uploads when reviews are on. The `review_sent` event follows the closing `state` with the same `req_id`.
 
 Events sent from the engine:
 
 | Event | Contents |
 |---|---|
 | `state` | Full hub snapshot on connect, after state-mutating commands, after update checks/OAuth sign-in, and on the 1 s ticker. Pure reads (`history.get`, `snapshot.get`, `review.get`, `recording.frame`, `camera.snapshot`) skip saving and emit only their own event. `UNSAVED_COMMANDS` (`discover`, tests, `update.check`, `report.bundle`, plugin requests) skip saving and send their closing `state` only to the caller |
-| `result` | Per-monitor score, thresholded verdict and smoothed latency `ms` (throttled to 5 Hz per monitor) |
-| `alert` | Sustained defect with score and outcome (`none`, `pause`, `cancel` or `failed`) |
+| `result` | Score, verdict, frame time `frame_ts`, result time `ts` and smoothed latency `ms`, up to five times a second per monitor |
+| `alert` | Defect score and outcome (`none`, `pause`, `cancel` or `failed`). `unconfirmed: true` means no second frame confirmed the fault |
 | `warning` | Watchdog faults/recoveries, MQTT outages/recoveries, `take_notices()`, printer webcam errors, alert JPEG encoding failures and dropped transport sinks (`recovered` indicates direction) |
 | `device` | Printer status, progress, job, remaining time and heaters when changed or after a printer command |
 | `print_started` | Print library file uploaded and started on a printer |
@@ -178,16 +186,17 @@ Fields inside `state_event()` ([`engine/engine.py`](../printguard/engine/engine.
 |---|---|
 | `host`, `version`, `update`, `installs_updates` | Deployment target, package version, release check status (`null` until checked, with `ready` naming a downloaded release) and whether the hub installs its own updates |
 | `cameras`, `printers`, `prints`, `tokens`, `plugins` | Public registry views (no token hashes, no plugin code/secret values, no adapter secrets, no Bambu access codes, URLs redacted) |
-| `monitors` | Monitor configs plus `detecting` (switched on and its printer printing), `watching` (detecting with a registered camera), latest `result` and active `alert` |
+| `monitors` | Monitor settings, `effective_threshold`, `wants_detection` (the monitor needs to check a print), `detecting` (a model is also running), `watching` (detecting with a registered camera), latest `result` and active `alert` |
+| `detection` | Model settings and saved print results, the running model, downloads and [benchmark results](#running-a-benchmark) |
 | `reviews`, `feedback_hub` | Per-print frame/recording summaries and review statuses, plus the public half of the hub's training token |
 | `startup_warnings` | Boot-time warnings (skipped GPU, reset setting, dropped record) retained until restart and toasted once per page load |
 | `settings` | Public settings (notifier configs without secrets, MQTT without password, theme/custom themes/glass/layout, model, runtime, catalogue URL, grace period, preheat presets, update check and automatic installs, skipped release, the last release whose highlights were shown, feedback/recording settings) |
 | `secrets_set` | Map of stored secret field names for notifiers and MQTT (`{"notifiers": {...}, "mqtt": [...]}`) |
-| `stats` | `inference_device`, `infer_ms` and `capacity_fps` |
+| `stats` | `inference_device`, `infer_ms`, `capacity_fps`, `checks_per_second` and `checks_per_second_minute` |
 | `integrations`, `notifiers` | Adapter schemas driving UI forms |
 | `plugin_permissions`, `plugin_events`, `plugin_event_permissions`, `plugin_oauth_callback`, `plugin_platforms`, `plugin_assets` | Shared plugin sandbox policy |
 
-[`server/events.py`](../printguard/server/events.py) gives each WebSocket its own queue: ordered events and command responses flush first without dropping, while slow clients conflate ticker `state` snapshots and per-monitor `result` events.
+[`server/events.py`](../printguard/server/events.py) gives each WebSocket its own queue. Alerts and command replies go first. If a client falls behind, the queue keeps the latest `state` snapshot and drops any pending `result` it supersedes.
 
 Each WebSocket command runs in its own task, up to 16 per tab. You can still pause a print while a camera stream opens. Updates that don't yield finish in order.
 
@@ -209,8 +218,9 @@ Cameras and printers are independent registries; monitors bind one camera and an
 |---|---|---|
 | `enabled` | `true` | Auto-detect with a printer, or whether it watches without one |
 | `override` | `null` | `true` or `false` while started or stopped by hand, with a printer only |
-| `threshold` | `0.85` for Standard, otherwise `0.75` | `0.05` to `0.95` |
-| `standard_vote` | `true` for new monitors unless given a consecutive count | Boolean, only used by Standard |
+| `sensitivity_by_model` | Empty map (recommended sensitivity) | 3.3 model ID to an integer from 0 to 4 |
+| `threshold` | `0.85` for Standard 3.2, otherwise `0.75` | `0.05` to `0.95` |
+| `standard_vote` | `true` for new monitors unless given a consecutive count | Boolean, only used by Standard 3.2 |
 | `consecutive` | `3` | `1` to `30` |
 | `cooldown_s` | `60` | `0` to `600` |
 | `on_defect` | `"none"` | `"none"`, `"pause"`, `"cancel"` |
@@ -246,15 +256,18 @@ Monitors keep their `camera_id` if a declared or printer-owned camera temporaril
 
 New cameras start with a 15 fps placeholder until attached, updating native FPS on each 1 s tick and re-attach. Allocation is dynamic:
 
-1. Smoothed inference latency (including per-camera image adjustments) gives sustainable throughput `workers / latency`, where `workers` was measured once on model load.
+1. The scheduler divides the worker count by the smoothed time per frame, including camera adjustments. It reserves 20% of that capacity when using settings from a benchmark.
 2. Capacity is water-filled across active cameras using max-min fairness, capped by each camera's native FPS and user `detect_fps`.
-3. Free workers always pick the most overdue camera and grab its latest frame at dispatch time. Frame sequence numbers ensure no frame is scored twice and backlogs never build up. When nothing is due, the dispatcher sleeps until the next camera's interval or any worker finishes.
+3. A free worker takes the latest frame from the most overdue camera. Sequence numbers prevent duplicate checks. Otherwise the dispatcher waits for a camera or worker.
+4. After a long check, a hub using benchmark settings can catch up by four intervals at most, within each camera's rate and detection cap. It never queues old frames.
 
-Changing `settings.model` or `settings.inference_runtime` waits up to `RUNTIME_DRAIN_TIMEOUT_S` (10 s) for in-flight inferences before swapping runtimes; if draining times out, the switch aborts unchanged.
+The scheduler counts each camera frame once after scoring, even when a second model checks it or several monitors share it. `checks_per_second` and `checks_per_second_minute` use the last 3 and 60 complete seconds respectively, including idle seconds. Both use the time available since startup. Only `capacity_fps` affects scheduling.
+
+The current model keeps running while the next one loads. The scheduler then waits up to `RUNTIME_DRAIN_TIMEOUT_S` (10 s) for checks to finish. If they time out or a monitored print starts, the hub keeps the current model.
 
 ```mermaid
 flowchart LR
-    lat["observed latency<br/>smoothed"] --> cap["sustainable total fps<br/>workers / latency"]
+    lat["observed latency<br/>smoothed"] --> cap["checks per second<br/>after the reserve"]
     cap --> fill["water-fill across cameras<br/>max-min fairness"]
     native["each camera's native fps<br/>held to its detection rate cap"] --> fill
     fill --> target["per-camera target fps"]
@@ -263,6 +276,8 @@ flowchart LR
 ```
 
 Because MediaMTX bursts its buffered GOP on RTSP connect, stream FPS comes from SDP `average_rate` when available (otherwise measured after warm-up; Bambu A1/P1 MJPEG streams are always measured because the raw demuxer reports a dummy 25 fps).
+
+The dashboard uses the HLS `EXT-X-PROGRAM-DATE-TIME` tag to find the last score at or before the picture on screen. The hub uses the video packet's timestamp when available, otherwise the capture time. WebKit rounds the native player's start time to the nearest second. The dashboard reads the segment date from the playlist to recover the fraction. If you run MediaMTX separately, keep its clock in sync with the hub's.
 
 Capture is demand-driven: cameras stay awake only while an enabled monitor is watching or an HLS viewer is connected. If MediaMTX crashes and the supervisor restarts it, the hub re-registers all pull paths automatically once it answers.
 
@@ -281,25 +296,32 @@ sequenceDiagram
     S->>P: grab the camera's freshest frame
     S->>V: transform (rotate, crop, adjust)
     S->>E: _infer_camera(camera, rgb)
-    E->>P: Score the view, screening and confirming for Standard
-    P-->>E: classification and the highest threshold the whole view supports, for the monitors watching at the start
+    E->>P: Score the prepared view with the active detector
+    P-->>E: model output
+    E-->>E: combine the readings for this camera
     E-->>S: result, supports
     S->>E: _on_result(camera, frame, result, supports)
     E-->>E: defect_score, record in history, emit result (up to 5 Hz)
     E->>W: on_score(monitor, frame, score, ts, confirmed), answering the streak and whether it fired
-    alt sustained defect under the selected rule, outside the cooldown
-        W-->>W: start the cooldown
-        opt the monitor pauses or cancels and verifies its alerts
-            W-->>W: wait for the verifier, and leave the printer alone if it dismisses the alert
+    alt the monitor's alert rule fires
+        opt automatic pause or cancel with a 3.3 model
+            W-->>W: wait for another frame to confirm the defect
         end
-        W->>I: pause / cancel the linked printer (retried on failure)
-        I-->>W: ok, or "failed" after retries
+        opt a plugin checks the alert before acting
+            W-->>W: wait for its verdict
+        end
+        opt the checks allow a printer action on the same print
+            W->>I: pause or cancel the linked printer
+            I-->>W: outcome
+        end
         W-->>W: emit alert event (action included)
         opt Push notifications enabled
             W->>N: send snapshot + outcome or schedule an alert-only check
         end
         W->>E: note_alert (alert into history, frame kept for the review)
-        W->>I: re-read a printer that took the action, so its monitor stands down
+        opt the printer accepted the action
+            W->>I: re-read its status
+        end
     else score below threshold
         W-->>W: streak and alert reset
     end
@@ -308,10 +330,11 @@ sequenceDiagram
 
 [`engine/vision.py`](../printguard/engine/vision.py) prepares the camera picture for the model.
 
-1. `transform` rotates the picture, crops it in the rotated coordinates and adjusts brightness, contrast and sharpness.
-2. `squares` divides wide crops into overlapping squares (`SQUARE_OVERLAP = 0.2`, `LONGEST_RATIO = 4`). An uncropped camera uses one centre square. `/classify` tiles the full image.
-3. `preprocess` matches the torchvision evaluation steps. It resizes the short edge with bilinear interpolation, converts Legacy pictures to luminance, takes a centre crop and normalises with `metadata.json`. Standard and Legacy resize to 256 pixels and crop to 224. Light resizes to 293 and crops to 256.
-4. `scheduler.infer_squares` uses the highest risk score. A non-finite output raises an inference error.
+`transform` rotates the picture, crops it in the rotated coordinates and adjusts brightness, contrast and sharpness. The 3.3 models use the whole result. Light and Standard 3.2 have three more steps.
+
+1. `squares` splits wide crops into overlapping squares (`SQUARE_OVERLAP = 0.2`, `LONGEST_RATIO = 4`). An uncropped camera uses one centre square. `/classify` tiles the supplied image.
+2. `preprocess` matches torchvision's evaluation steps. It resizes the short edge with bilinear interpolation, takes a centre crop and normalises with `metadata.json`. Standard resizes to 256 pixels and crops to 224. Light resizes to 293 and crops to 256.
+3. `scheduler.infer_squares` keeps the highest risk score. A non-finite output raises an inference error.
 
 `adjust` processes frames in cache-friendly blocks (`ADJUST_BLOCK_PIXELS = 32,768`, with a 1-row border for sharpening) so float32 temporaries (~400 KB) stay inside a Raspberry Pi 5 core's 512 KB L2 cache. Brightness and contrast fuse into one multiply-add and box blur separates into row/column passes (within 1 pixel level of unfused math). Median Pi 5 timings at brightness 1.1, contrast 1.05, sharpness 0.5:
 
@@ -322,11 +345,47 @@ sequenceDiagram
 | 2304×1296 | 225 | 45 |
 | 3840×2160 | 642 | 146 |
 
-Standard and Light end with a temperature-scaled sigmoid so their output is directly a calibrated `defect_score`; Legacy computes `0.5 * (1 + tanh((success² - failure²) / 2))` in float64 against its two class prototypes. All three use `0.5` as the decision boundary.
+Light and Standard 3.2 use a temperature-scaled sigmoid for `defect_score`. The camera's prediction changes to `failure` at `0.5`. Each monitor applies its own `effective_threshold`.
 
-`_on_result` fans out each inference to the monitors on that camera that have watched the same print since before the scheduler asked for the frame, so a frame from before a print started never counts against it. It records into in-memory [`engine/history.py`](../printguard/engine/history.py) (1,440 one-minute rollup buckets = 24 hours of watching, plus the latest 50 alerts). Alert snapshots persist on disk via [Print reviews](#print-reviews).
+Before asking for a frame, the scheduler records which print each monitor is watching and how many times it's reset its evidence. `_on_result` checks both before counting the frame. If one monitor stops and starts again, the others on that camera can still use the result.
 
-### How Standard checks a frame
+[`engine/history.py`](../printguard/engine/history.py) keeps 24 hours of one-minute readings and the latest 50 alerts in memory. The hub saves alert snapshots to disk with the [print reviews](#print-reviews).
+
+### How the 3.3 models check a frame
+
+In [`engine/detector.py`](../printguard/engine/detector.py), the first stage checks every frame. If its reading reaches the model's cut-off, the second stage checks the same frame. Otherwise the frame scores zero and stays out of the second stage's history.
+
+Light's second stage and both stages of Standard each use a DINOv3 encoder and a separate classifier. Heavy reuses Standard's second stage as its first. [`server/inference.py`](../printguard/server/inference.py) checks each file's size and SHA-256 before loading it. The encoder runs on the hardware you choose and the classifier stays on the CPU.
+
+Each stage keeps its previous two readings and the lowest value so far for each patch. The detector gives the latest raw score 65% of the weight and the higher of the last two 35%. It caps the result at the latest score. A single score 1.2 above the selected cut-off can trigger an alert on its own.
+
+The dashboard gets a score from 0 to 1. At the recommended sensitivity the threshold is 0.5. Before an automatic pause or cancellation, [another frame must confirm the fault](monitoring.md#how-a-defect-becomes-an-alert) 2 to 20 seconds later. [Second opinion](notifications.md#checking-an-alert) can still dismiss the alert.
+
+### Installing a model
+
+`settings.model` defaults to Standard 3.3 on a new hub. Detection stays off across restarts until `settings.update` or `benchmark.apply` starts a model. The engine records this in `state.json` as `model_chosen`. Older hubs without that field load their saved model if it's installed.
+
+`detection.loaded` is the model checking prints, or `null` if none is running. A hub can still show the camera and follow a print without a model. If a monitor needs to watch the print, the watchdog reports the gap. A missing model doesn't count as camera loss.
+
+`models.install` asks the hub to fetch the files from GitHub Releases or a [local folder](deployment.md#installing-models-offline). The hub can resume interrupted downloads. It checks each file's size and SHA-256 before moving it into place under `DATA_DIR/models/`. Heavy and Standard share two files.
+
+Use `models.cancel` to stop a download and `models.rescan` to check files copied into place. Files the hub can't read or verify appear in `startup_warnings` at boot. A rescan returns the updated state and sends a `warning` for those files. You can start detection during a print if no model is running.
+
+### Running a benchmark
+
+`benchmark.start` tests the installed 3.3 models. Pass an optional `install` list of model IDs to download first. To cancel the test, send `benchmark.cancel` with the current `run_id`.
+
+The hub won't start a benchmark while it's checking frames, starting a print or waiting for a monitored printer to finish. If any of these happen during the test, the hub stops it. A monitor without a linked printer only blocks the test once a model is running.
+
+The hub times the same synthetic frames on each setup with all workers busy. Timing includes rotation, cropping, brightness, contrast and sharpening. Each worker runs at least three full checks unless the round times out. The [throughput estimate](hardware.md#benchmarking-your-hub) divides the worker count by the mean seconds per check, weighted by how often the second stage ran on saved prints.
+
+Live detection and the benchmark use the same `DetectorSession`. The hub checks each model profile on each CPU setup before timing it. When a worker starts a stage and the others are free, it can use up to four threads. The hub only does this if the stage gave identical outputs on the reference frames at both thread counts. If the extra session fails, the worker retries the frame with its usual settings.
+
+`detection.benchmark` lists setups in order of throughput. A slower setup stays in the list if it finishes a full check sooner. The dashboard can switch between `speed`, `balanced` and `accuracy` without another run. `benchmark.apply` takes `run_id`, `candidate_id` and `priority`. Changing cameras leaves the results valid.
+
+If you cancel or the test fails, the last completed results keep their `run_id`. On failure, `skipped` lists the reasons from the failed test. A change to the hardware, runtime, models or timing calculation invalidates saved results.
+
+### How Standard 3.2 checks a frame
 
 1. MobileNetV4 checks each view unless a monitor on that camera had a hit in the last two readings. Skipped views score zero.
 2. TinyViT scores the remaining views. The highest score counts. Monitors on the same camera share this work.
@@ -335,7 +394,7 @@ Standard and Light end with a temperature-scaled sigmoid so their output is dire
 
 A low final score leaves earlier readings intact and doesn't start a cooldown. If the check itself errors, PrintGuard reports the error and lets the alert through. The startup benchmark times the main detector. Live latency covers all stages.
 
-Saved consecutive counts keep the streak rule, as do Light and Legacy. Standard checks the whole view under either rule, and only for a frame that would otherwise set off a response, so not during a cooldown. Changing the rule, threshold, model, camera view, linked printer or that printer's connection clears the history used for alerts. Single-image classification runs only the main detector.
+Light 3.2 and monitors with a saved consecutive count use the streak rule. Standard 3.2 checks the whole view under either rule, only when an alert is due. It skips that check during a cooldown. Changing the rule, threshold, model, camera view, linked printer or printer connection clears the history used for alerts. Single-image classification runs only the main detector.
 
 ### Selecting a verifier
 
@@ -359,7 +418,7 @@ Each monitor has a `Watch` that holds the cooldown, check and response for one p
 
 `Printer.print_run` changes when the printer connection changes or a print starts, ends, goes back to preparing or gives way to another job. An earlier layer also counts as a restart if progress drops or reads zero. Some slicers restart the layer count for each object on the plate while progress keeps going.
 
-With `verify` on, `_respond` asks the [verifier](notifications.md#checking-an-alert) before attempting a pause or cancellation and before emitting the alert. The monitor stays in `responding` so its review stays open and it can't raise another alert. The cooldown lasts at least `NOTIFY_COOLDOWN_S` from the start of the check.
+With `verify` on and a printer action pending, `_respond` asks the [verifier](notifications.md#checking-an-alert) before acting or emitting the alert. The monitor stays in `responding` so its review stays open and it can't raise another alert. The cooldown lasts at least `NOTIFY_COOLDOWN_S` from the start of the check.
 
 The wait ends with the `Watch`. PrintGuard checks the printer again before acting. If the monitor stopped watching in the meantime, the action is dropped even if detection has restarted. A camera loss pause can still take its place.
 
@@ -371,12 +430,13 @@ The context worker gets [layer data](printers.md#layer-previews-for-plugins) fro
 
 ### Cooldowns and retries
 
-An alert starts `cooldown_s`. Pausing keeps the cooldown and ending the print clears it. Notifications with the same outcome are at least 30 seconds apart per monitor. All channels run in parallel with a 30 second timeout each.
+An alert starts `cooldown_s`. After an unconfirmed alert, the cooldown only silences further unconfirmed alerts. Their saved snapshots still carry `unconfirmed: true` in `history.snaps` after a restart. Pausing keeps the cooldown and ending the print clears it. Notifications with the same outcome are at least 30 seconds apart per monitor. All channels run in parallel with a 30 second timeout each.
 
 - Printer actions get up to three attempts a second apart. They share a deadline of `ACT_DEADLINE_S` plus the adapter's `slow_action_s`. Each attempt checks the original `print_run` and current monitor settings.
+- After waiting for confirmation or a verifier, the watchdog reads the printer before each attempt. If the printer stops reporting a job name it gave earlier, the read fails. Each failed read uses up an attempt without sending a command. A different print ends the wait.
 - `Printer.commanding` serialises commands to one printer. When the printer accepts a pause or cancellation, the watchdog increments `Watch.called_off` for every monitor on that print. Other pending actions stop.
 - After a failed stop, the monitor can try again after `ACT_FAILED_COOLDOWN_S`. If the printer accepted the command but kept printing, the longer of that delay and the monitor cooldown applies.
-- Standby, switching cameras, disconnects and stalls clear the detection streak.
+- Standby, switching cameras, disconnects and stalls clear the detection streak. A camera outage ends an unfinished wait for a second frame.
 
 PrintGuard attempts the printer action and sends the alert before writing to disk. Storage failures emit `error` events.
 
@@ -402,7 +462,7 @@ With reviews and `bed_photos` on, a JPEG taken before printing stays in memory f
 
 `review.bed` takes a finished review ID. It captures a fresh photo, uses a recording `index` or discards the photo with `remove: true`. The `review` reply includes it under `bed`, outside the normal frame list. If removing the photo or letting it expire leaves no frames, the review changes from `ready` to `dismissed`.
 
-To queue the photo, `review.send` needs a `bed` object with the current photo's `id` and `state`. The usual upload limits and retries apply. The Worker accepts a single JPEG with `kind: bed`, `capture_stage` and `bed_state`. The pull script writes these rows to `bed.jsonl` separately from the defect dataset.
+To queue the photo, `review.submit` needs a `bed` object with the current photo's `id` and `state`. The usual upload limits and retries apply. The Worker accepts a single JPEG with `kind: bed`, `capture_stage` and `bed_state`. The pull script writes these rows to `bed.jsonl` separately from the defect dataset.
 
 `sample` holds JPEGs that reached the threshold in memory. It keeps up to two for Standard's vote or `consecutive - 1` for a streak.
 
@@ -421,7 +481,7 @@ Frames kept by `sample` or `keep_alert` include the `Scoring` values from the ti
 | Printer | `status`, `progress` |
 | Monitor | `threshold`, `consecutive`, `cooldown_s`, `on_defect` |
 
-The recording index only holds the time and score for frames added by hand.
+Each frame in `review.get` has a `detected` value. An alert, streak or spike reached the threshold. A near miss didn't. On regularly spaced frames, the saved streak records the decision before the score was rounded. A missing verdict is `null`, including on pictures added from the recording.
 
 After a pause command, `settle` waits until the printer reports a pause before changing `pause` from `sent` to `held`. Only then can a printing or preparing status mark it `resumed`. This prevents a poll just before the printer pauses from counting as a resume. The final read supplies `device_state.outcome` for `Review.outcome`.
 
@@ -433,16 +493,20 @@ When `settings.recording_days > 0`, prints also record one frame every 5 seconds
 
 Even with recording off, `sample` collects five seconds of scores at a time. It keeps the highest score, the number of frames scored and over threshold, and the latest printer status and progress. When the next interval starts it appends the previous one to `review-<id>.trace` as a line of JSON.
 
-`settle` records the start of each pause in `Review.pauses`. For each saved frame except `streak`, `ReviewLibrary.context` looks for the nearest recording frame 15 seconds earlier (±7.5 seconds) and 60 seconds earlier (±15 seconds). It never crosses a pause. `review.get` includes the earlier pictures for each frame.
-
-Before deleting the recording, `submit` saves these pictures at 320 pixels as `review-<id>-ctx<index>.jpg`. It skips pictures within 15 seconds of a removed frame. If you submit again after the recording has gone, it keeps the earlier snapshots.
+`settle` records the start of each pause in `Review.pauses`. For each saved frame except `streak`, `ReviewLibrary.context` looks for the nearest recording frame 15 seconds earlier (±7.5 seconds) and 60 seconds earlier (±15 seconds). It never crosses a pause. `review.get` includes their times and indices so the dashboard can show them alongside the saved frame. They stay on the hub.
 
 ### Training uploads
 
-Clicking Send in the dashboard starts the upload. REST, MCP and plugins can't submit reviews. [`engine/feedback.py`](../printguard/engine/feedback.py) sends one frame per HTTP request to the [Worker](../feedback-worker) in the background.
+`review.submit` takes a review `id`, a `labels` map from frame ID to `good` or `failure`, and an optional `bed` choice. The hub sends only the selected pictures. Older dashboards used `review.send` and treated every unflagged frame as good. Changing the command prevents a mismatched dashboard and hub from silently sending the wrong labels.
 
-- If a frame has earlier pictures or a score trace, the request uses `multipart/form-data` with `frame`, up to two `context` parts and an optional `trace`. The `X-Frame` header includes `context_offsets`. The Worker checks each part without decompressing it and stores the whole request body as one object. It counts as one upload at its full size.
-- The first regular print frame the inbox accepts carries the gzipped trace. The hub doubles the interval until it fits in 32 KB. It deletes the trace and earlier pictures once the print has been sent.
+The hub marks new submissions with `explicit: true`. On upgrade it holds older queued reviews for a fresh selection. Reopening a review leaves every picture unanswered, including ones added from the recording.
+
+`submission.labels` covers the current selection. `submission.sent` keeps every frame ID the inbox has accepted for this print, even if you cancel and pick different pictures.
+
+REST, MCP and plugins can't submit reviews. [`engine/feedback.py`](../printguard/engine/feedback.py) sends one picture per HTTP request to the [Worker](../feedback-worker).
+
+- The first regular print frame the inbox accepts carries the gzipped score trace in a multipart request. The hub doubles the interval until the trace fits in 32 KB. It deletes the trace once the print has been sent.
+- The Worker still accepts up to two `context` parts from older hubs.
 - `X-Frame` uses the saved `Scoring` values or the current monitor rule when those values are missing. It includes `outcome`, `alert`, `action` and `resumed` when known. Fields after the original ten are optional so older hubs can still upload. The Worker saves them as R2 custom metadata and `pull.py` copies them into `frames.jsonl`.
 
 | `status` | Meaning |
@@ -451,14 +515,18 @@ Clicking Send in the dashboard starts the upload. REST, MCP and plugins can't su
 | `ready` | Finished and waiting for review |
 | `dismissed` | Empty or dismissed when feedback was switched off |
 | `skipped` | Upload cancelled by user |
-| `queued` | Uploading, or waiting on a rate/limit `retry_at` |
-| `sent` | All chosen frames uploaded |
+| `queued` | Uploading, waiting to retry or awaiting a fresh selection after an update |
+| `sent` | Upload finished and the inbox accepted at least one picture from this selection |
 
-The Worker enforces all limits via a single Durable Object. Failed/rate-limited uploads retry automatically on the engine ticker (after `retry_at`, 6 hours if none given, or 1 minute if already passed). Oversized frames (>150 KB) re-encode once at 384px and skip if still too big (missing/rejected frames skip too; if all frames skip, the print returns to `ready` with an error). First upload registers a hub token (serialised across concurrent sends) whose public half surfaces as `feedback_hub`.
+The Worker uses one Durable Object to enforce the limits. The hub retries failed uploads at `retry_at`, after six hours if there's no retry time or after a minute if it's already passed.
+
+The hub tries pictures over 150 KB once more at 384 pixels. It skips any that are still too large, missing or rejected. If it skips the whole selection, the print returns to `ready` with an error and keeps its score history.
+
+The first upload registers a hub token. Other uploads wait for registration. The public half of the token appears in `feedback_hub`.
 
 ## Failing safely
 
-Inference gating lives in [`monitors.monitor_watching`](../printguard/engine/monitors.py):
+[`monitors.monitor_watching`](../printguard/engine/monitors.py) decides whether a monitor should check a print. A missing model stops inference, but the print still holds up automatic updates.
 
 | Linked printer state | Watched? | Reasoning |
 |---|---|---|
@@ -491,7 +559,9 @@ stateDiagram-v2
     end note
 ```
 
-The watchdog monitors four conditions: missing/offline watched camera, stalled camera (online with no completed inference for `STALL_GRACE_S` = 30 s), low coverage (<90% frame delivery over the last 10 minutes), and unreadable printer state while watching. Standby monitors forget prior camera faults so the next print gets a fresh grace period, and so does a print swapped in while the camera is down. A monitor with `pause_on_camera_loss` pauses its printer when an offline, stalled or missing camera is first announced, through the same retries as a defect pause. It never resumes the print, and after an outage it keeps the camera capturing, though nothing is inferred on it, and sends a recovery once the camera has held online for `RECOVER_HOLD_S`.
+The watchdog warns if a model isn't running, a camera is missing or offline, or a printer stops reporting. While a model is running it also checks for stalls (no completed inference for 30 seconds) and low coverage (under 90% frame delivery over 10 minutes).
+
+Standby monitors forget prior camera faults so the next print gets a fresh grace period, and so does a print swapped in while the camera is down. A monitor with `pause_on_camera_loss` pauses its printer when an offline, stalled or missing camera is first announced, through the same retries as a defect pause. It never resumes the print, and after an outage it keeps the camera capturing, though nothing is inferred on it, and sends a recovery once the camera has held online for `RECOVER_HOLD_S`.
 
 Fault warnings (both dashboard toasts and push notifications) wait for `settings.fault_grace_s` (default 120 s, clamped 30 to 900 s), repeat every 30 minutes while unresolved, and suppress flapping by doubling recovery hold times from 1 minute up to 15 minutes. Camera re-attach runs on its own timer so longer grace periods never slow down recovery. A stall that transitions into a disconnect consolidates into one fault. Nothing in the alert path uses silent `except: pass`.
 
@@ -588,7 +658,7 @@ The desktop app uses [Velopack](https://velopack.io) through `platform.updater` 
 
 1. With `settings.auto_update` on (the default on new installs), the app downloads a newer release unless it matches `settings.skipped_version`. It downloads a delta when the previous version is installed.
 2. The dashboard offers `update.ready` once per version. `update.install` starts installation immediately and downloads the update first if necessary.
-3. If automatic installation stays on, the engine waits one hour (`UPDATE_INSTALL_GRACE_S`). It waits longer while a monitor is watching or its linked printer is paused or preparing.
+3. If automatic installation stays on, the engine waits one hour (`UPDATE_INSTALL_GRACE_S`). It waits longer for benchmarks, model downloads and monitored prints, including paused prints and jobs still preparing.
 4. The app hands the release to Velopack and follows its normal shutdown path. Velopack swaps the bundle and restarts the app. It doesn't apply a pending update at launch, so skipped releases stay skipped.
 
 `settings.whats_new_seen` is the last version whose highlights the dashboard has shown. A hub with no saved state starts at its own version, so only a hub that was updated sees them. On its first snapshot, after the introduction, the dashboard opens a What's new dialog with every release in `WHATS_NEW` ([`web/src/guide.tsx`](../web/src/guide.tsx)) newer than that and not newer than the running version, then sets it to the running version. It takes priority over the update offer.
@@ -607,7 +677,6 @@ User settings live in `state.json`, and deployment variables are in [Deployment]
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `MODEL_DIR` | Directory containing per-model subfolders | `models/` |
 | `STATIC_DIR` | Built frontend directory | `web/dist` |
 | `MEDIAMTX_BINARY` | MediaMTX binary (`>= 1.19.0`) supervised by the hub with random per-boot API/read credentials (unset = use external MediaMTX) | Unset |
 | `MEDIAMTX_CONFIG` | MediaMTX config file (hub appends its login as the 2nd `authInternalUsers` entry, so custom configs must define exactly 1 entry there) | `mediamtx.yml` |
@@ -640,6 +709,8 @@ printguard/
     gcode.py         G-code / bgcode / 3mf metadata, thumbnails and temperature shifting
     layers.py        current layer text and top-down toolpath previews
     verification.py  private checks for alerts and suspected failure types
+    benchmark.py     hub throughput and model recommendations
+    detector.py      two-stage scoring and sensitivity
     scheduler.py     max-min fair inference scheduler
     vision.py        image transforms, preprocessing, square tiling and scoring
     history.py       in-memory risk buckets and alert log
@@ -663,6 +734,8 @@ printguard/
     app.py           FastAPI routes, WebSockets, HLS proxy, host/origin and plugin middleware
     platform.py      hub Platform implementation
     public_network.py DNS-pinning public-only client for plugins without net:local
+    benchmark.py     isolated hardware tests and saved results
+    model_store.py   model downloads and verification
     inference.py     model loading, runtime selection and worker benchmarking
     events.py        per-WebSocket event queue with state/result conflation
     publish.py       RTSP publisher for browser, MJPEG, USB and Bambu feeds
@@ -685,7 +758,8 @@ web/                 React + Tailwind dashboard (presentation only)
   scripts/           static plugin permission linter
 feedback-worker/     Cloudflare Worker + R2 training inbox and pull script
 plugins/             official plugins, catalogue.json, plugin.d.ts, schema.py and pin.py
-models/              legacy/, light/ and standard/ TFLite + ONNX models, metadata and the weights licence
+models/              model licences and notices
+scripts/             check detector files and prepare the model release
 tests/               pytest suite (engine simulation, adapters, hub, plugin sandbox) and saved_states/ from earlier releases
 packaging/           PyInstaller spec, build.sh (PyInstaller, then Velopack's vpk), notarise.sh, macOS entitlements, Windows config and the SignPath artifact configuration
 templates/           Unraid Community Applications template

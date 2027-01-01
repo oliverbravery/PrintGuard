@@ -1,7 +1,9 @@
 import { GripVertical } from "lucide-react";
+import { useRef } from "react";
 import { Link } from "react-router";
 import { useShallow } from "zustand/react/shallow";
 import { section, toggleHidden, type Tile } from "../layout";
+import { useShownScores } from "../playhead";
 import { useStore } from "../store";
 import type { Monitor } from "../types";
 import { ConfirmButton } from "./ConfirmButton";
@@ -18,16 +20,18 @@ function counted(count: number, noun: string): string {
 }
 
 function MonitorRow({ monitor, selected, handle, visible, group }: { monitor: Monitor; selected: boolean; handle?: SortableHandle; visible: string[]; group: string[] }) {
-  const { camera, printer, latestScore } = useStore(
+  const { camera, printer, modelRunning } = useStore(
     useShallow((s) => ({
       camera: s.engine?.cameras.find((c) => c.id === monitor.camera_id),
       printer: s.engine?.printers.find((p) => p.id === monitor.printer_id),
-      latestScore: s.history[monitor.id]?.at(-1)?.score ?? 0,
+      modelRunning: s.engine?.detection.loaded !== null,
     })),
   );
   const device = printer?.device_state;
-  const score = camera?.online && monitor.watching ? latestScore : null;
-  const state = monitorState(monitor, Boolean(camera?.online));
+  const video = useRef<HTMLVideoElement>(null);
+  const shownScore = useShownScores(monitor.id, video).at(-1)?.score ?? null;
+  const score = camera?.online && monitor.watching ? shownScore : null;
+  const state = monitorState(monitor, Boolean(camera?.online), modelRunning);
   const covered = useCovered();
   return (
     <LayoutRow
@@ -36,10 +40,10 @@ function MonitorRow({ monitor, selected, handle, visible, group }: { monitor: Mo
       handle={handle}
       visible={visible}
       group={group}
-      thumb={<Feed camera={camera} compact active={!covered} className="w-20 shrink-0" />}
+      thumb={<Feed ref={video} camera={camera} compact active={!covered} className="w-20 shrink-0" />}
       trailing={
         score !== null && (
-          <span className="mono text-xs font-semibold" style={{ color: riskColor(score, monitor.threshold) }}>
+          <span className="mono text-xs font-semibold" style={{ color: riskColor(score, monitor.effective_threshold) }}>
             <span className="sr-only">risk </span>
             {Math.round(score * 100)}%
           </span>

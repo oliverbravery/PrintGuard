@@ -1,10 +1,10 @@
 import { create } from "zustand";
 import { releasePages, unseenReleases, type Release } from "./guide";
-import { alertOutcome } from "./history";
+import { alertSummary } from "./history";
 import { section } from "./layout";
 import type { Finding } from "./lint";
 import { log } from "./log";
-import { applyOptimistic, commandFor, settle, withoutKeys, type OptimisticEntry, type OptimisticKind } from "./optimistic";
+import { applyOptimistic, commandFor, patchFields, settle, withoutKeys, type OptimisticEntry, type OptimisticKind } from "./optimistic";
 import { createPluginRuntime } from "./pluginRuntime";
 import { extOf, FORMATS, sendPrint, type PrintDraft } from "./prints";
 import { recordedFrameKey } from "./review";
@@ -36,6 +36,18 @@ function appendScore(history: Record<string, ScorePoint[]>, monitorId: string, p
   const points = history[monitorId] ?? [];
   if ((points.at(-1)?.ts ?? 0) >= point.ts) return history;
   return { ...history, [monitorId]: [...points, point].slice(-HISTORY_LIMIT) };
+}
+
+function scoringChanged(before: EngineState | null, now: EngineState, monitor: Monitor): boolean {
+  const previous = before?.monitors.find(({ id }) => id === monitor.id);
+  if (!before || !previous) return false;
+  const profileOf = ({ settings }: EngineState) => settings.inference?.profile ?? "normal";
+  return (
+    before.settings.model !== now.settings.model ||
+    profileOf(before) !== profileOf(now) ||
+    previous.camera_id !== monitor.camera_id ||
+    Boolean(previous.result && !monitor.result)
+  );
 }
 
 function saveBase64(filename: string, base64: string, type: string) {
@@ -200,14 +212,15 @@ export const useStore = create<PgStore>((set, get) => {
   };
 
   const queueUpdate = (key: string, kind: OptimisticKind, id: string | undefined, patch: Record<string, unknown>) => {
+    const fields = patchFields(patch);
     set((s) => {
       const prev = s.optimistic[key];
       const entry: OptimisticEntry = {
         kind,
         id,
-        patch: { ...(prev?.patch ?? {}), ...patch },
-        unsent: { ...(prev?.unsent ?? {}), ...patch },
-        sent: withoutKeys(prev?.sent ?? {}, Object.keys(patch)),
+        patch: { ...(prev?.patch ?? {}), ...fields },
+        unsent: { ...(prev?.unsent ?? {}), ...fields },
+        sent: withoutKeys(prev?.sent ?? {}, Object.keys(fields)),
       };
       const optimistic = { ...s.optimistic, [key]: entry };
       const { [key]: _resaving, ...savedAt } = s.savedAt;
@@ -263,6 +276,7 @@ export const useStore = create<PgStore>((set, get) => {
           location.reload();
           return;
         }
+        const previousSnapshot = lastSnapshot;
         lastSnapshot = server;
         const optimistic = event.req_id == null ? get().optimistic : settle(get().optimistic, event.req_id);
         const acknowledged = Object.keys(get().optimistic).filter((key) => !(key in optimistic));
@@ -276,6 +290,7 @@ export const useStore = create<PgStore>((set, get) => {
         const engine = Object.keys(optimistic).length ? applyOptimistic(server, optimistic) : server;
         let history = get().history;
         for (const monitor of server.monitors) {
+          if (scoringChanged(previousSnapshot, server, monitor)) history = withoutKeys(history, [monitor.id]);
           if (monitor.result) history = appendScore(history, monitor.id, monitor.result);
         }
         applyTheme(engine.settings?.theme ?? "system", engine.settings?.themes ?? [], engine.settings?.glass);
@@ -330,11 +345,11 @@ export const useStore = create<PgStore>((set, get) => {
         set({ catalogue: event.plugins });
         break;
       case "result":
-        set((s) => ({ history: appendScore(s.history, event.monitor_id, { ts: event.ts, score: event.score }) }));
+        set((s) => ({ history: appendScore(s.history, event.monitor_id, { ts: event.ts, frame_ts: event.frame_ts, score: event.score }) }));
         break;
       case "alert": {
         const name = get().engine?.monitors.find((m) => m.id === event.monitor_id)?.name ?? "monitor";
-        get().toast("alert", [`Defect on ${name}, ${(event.score * 100).toFixed(0)}%`, alertOutcome(event.action)].filter(Boolean).join(", "));
+        get().toast("alert", alertSummary(`Defect on ${name}, ${(event.score * 100).toFixed(0)}%`, event));
         break;
       }
       case "diagnosis":

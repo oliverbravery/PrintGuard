@@ -29,7 +29,7 @@ export function PagedGuideDialog({ title, progressLabel, pages, closingAction }:
             <div
               key={`${version}:${section.id}`}
               tabIndex={i === page ? 0 : undefined}
-              className={`col-start-1 row-start-1 min-h-0 overflow-y-auto overscroll-contain focus-visible:outline-offset-[-2px] ${i === page ? "page-swap" : ""}`}
+              className={`col-start-1 row-start-1 -mr-4 min-h-0 min-w-0 overflow-y-auto overscroll-contain pr-4 focus-visible:outline-offset-[-2px] ${i === page ? "page-swap" : ""}`}
               style={{ visibility: i === page ? undefined : "hidden" }}
               aria-hidden={i !== page}
               inert={i !== page}

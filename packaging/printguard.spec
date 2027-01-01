@@ -4,7 +4,7 @@
 Set ``MEDIAMTX_BUNDLE`` to the path of a MediaMTX binary to ship video streaming,
 ``PRINTGUARD_ICON`` to a platform icon (.icns / .ico), and ``APPLE_SIGNING_IDENTITY`` to
 sign the macOS app with the hardened runtime. The web UI must be built
-into ``web/dist`` and the model present in ``models`` before building.
+into ``web/dist`` and ``scripts/stage_models.py --bundle build/models`` run before building.
 """
 
 import os
@@ -33,7 +33,7 @@ if MEDIAMTX:
     binaries.append((MEDIAMTX, "."))
 
 datas = [
-    (str(ROOT / "models"), "models"),
+    (str(ROOT / "build" / "models"), "models"),
     (str(ROOT / "mediamtx.yml"), "."),
     (str(ROOT / "THIRD_PARTY_NOTICES.md"), "."),
     (str(ROOT / "LICENSE.md"), "."),

@@ -4,7 +4,10 @@ import { fileURLToPath } from "node:url";
 import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { deflateSync } from "node:zlib";
 import { SHOT_SIZES } from "../src/guideShots";
-import type { Camera, CatalogueEntry, DeviceState, EngineState, Monitor, PluginRecord, PrintFile, Printer, ScorePoint } from "../src/types";
+import type {
+  Camera, CatalogueEntry, DeviceState, EngineState, InferenceConfig, Monitor, PluginRecord, PrintFile, Printer, ScorePoint,
+} from "../src/types";
+import { benchmark, candidate, detection } from "../tests/fixtures";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const asset = (name: string) => resolve(here, "../../docs/assets", name);
@@ -15,7 +18,10 @@ const VERSION = readFileSync(resolve(here, "../../pyproject.toml"), "utf8").matc
 
 const NOW = 1_700_000_000_000;
 const series = (fn: (i: number) => number, n = 48): ScorePoint[] =>
-  Array.from({ length: n }, (_, i) => ({ ts: NOW - (n - i) * 1500, score: Math.min(1, Math.max(0, fn(i))) }));
+  Array.from({ length: n }, (_, i) => {
+    const ts = (NOW - (n - i) * 1500) / 1000;
+    return { ts, frame_ts: ts, score: Math.min(1, Math.max(0, fn(i))) };
+  });
 
 const camera = (id: string, name: string, source: Camera["source"], inferring = false): Camera => ({
   id, name, source, printer_id: null, max_fps: 30, detect_fps: 60, brightness: 1, contrast: 1, sharpness: 0,
@@ -46,8 +52,8 @@ const PREHEAT = [
 ];
 
 const monitor = (id: string, name: string, camera_id: string, printer_id: string, alerting = false): Monitor => ({
-  id, name, camera_id, printer_id, enabled: true, override: null, threshold: 0.85, consecutive: 3, standard_vote: true,
-  notify: true, on_defect: "pause", cooldown_s: 90, pause_on_camera_loss: false, detecting: !alerting, watching: true,
+  id, name, camera_id, printer_id, enabled: true, override: null, threshold: 0.85, effective_threshold: 0.5, consecutive: 3, standard_vote: true,
+  notify: true, on_defect: "pause", cooldown_s: 90, pause_on_camera_loss: false, detecting: !alerting, wants_detection: !alerting, watching: true,
   alert: alerting ? { score: 0.86, action: "pause", ts: NOW } : null,
 });
 
@@ -56,6 +62,20 @@ const history: Record<string, ScorePoint[]> = {
   m2: series((i) => (i < 30 ? 0.12 + 0.03 * Math.sin(i / 3) : 0.12 + (i - 29) * 0.045)),
   m3: series((i) => 0.08 + 0.04 * Math.sin(i / 4 + 1)),
 };
+
+const TWO_CHECKS_AT_ONCE: InferenceConfig = { provider: "cpu", threads: 2, workers: 2, profile: "normal" };
+const DETECTION = detection({
+  benchmark: benchmark({
+    candidates: [
+      candidate("light", "light-3.3", 48.8, 104.96, 102.67, 19.1, TWO_CHECKS_AT_ONCE),
+      candidate("light-4x1", "light-3.3", 42.2, 67.94, 58.76, 19.1),
+      candidate("standard", "standard-3.3", 14.3, 424.29, 418.58, 17.4, TWO_CHECKS_AT_ONCE),
+      candidate("standard-4x1", "standard-3.3", 13.4, 224.57, 218.05, 17.4),
+    ],
+    recommendations: { speed: "light", balanced: "standard", accuracy: "standard" },
+    slowed: true,
+  }),
+});
 
 function engine(): EngineState {
   return {
@@ -80,8 +100,8 @@ function engine(): EngineState {
       monitor("m2", "Ender 3 V3", "c2", "p2", true),
       monitor("m3", "Bambu X1C", "c3", ""),
     ],
-    settings: { notifiers: {}, update_check: true, auto_update: false, skipped_version: "", whats_new_seen: VERSION, theme: "dark", themes: [], glass: { opacity: 0, tone: 0 }, model: "standard", inference_runtime: "auto", catalogue_url: "", fault_grace_s: 120, preheat: PREHEAT, feedback: "ask", recording_days: 7 },
-    tokens: [], stats: { inference_device: "CPU", infer_ms: 18, capacity_fps: 1783 }, integrations: INTEGRATIONS, notifiers: [],
+    settings: { notifiers: {}, update_check: true, auto_update: false, skipped_version: "", whats_new_seen: VERSION, theme: "dark", themes: [], glass: { opacity: 0, tone: 0 }, model: "standard-3.3", detection_priority: "accuracy", inference: TWO_CHECKS_AT_ONCE, inference_runtime: "auto", catalogue_url: "", fault_grace_s: 120, preheat: PREHEAT, feedback: "ask", recording_days: 7 },
+    tokens: [], stats: { inference_device: "CPU", infer_ms: 18, capacity_fps: 44.4, checks_per_second: 15, checks_per_second_minute: 14.8 }, integrations: INTEGRATIONS, notifiers: [], detection: DETECTION,
     plugins: [], plugin_permissions: PERMISSIONS, plugin_events: {}, plugin_platforms: PLATFORMS,
     plugin_event_permissions: { state: "state:read", frame: "camera:frames", history: "history:read" },
     plugin_oauth_callback: "", plugin_assets: {},
@@ -98,7 +118,7 @@ const PERMISSIONS = [
     id: "state:read", label: "Read the dashboard",
     description: "Monitor names, scores and alerts, camera and printer status.",
     fields: {
-      monitors: ["id", "name", "camera_id", "printer_id", "enabled", "override", "detecting", "watching", "threshold", "result", "alert"],
+      monitors: ["id", "name", "camera_id", "printer_id", "enabled", "override", "detecting", "watching", "threshold", "effective_threshold", "result", "alert"],
       cameras: ["id", "name", "online", "standby", "in_use", "max_fps", "achieved_fps"],
       printers: ["id", "name", "provider", "online", "device_state"],
     },
@@ -176,14 +196,14 @@ const RECORDED = 1020;
 const contextOf = (ts: number) =>
   [15, 60].filter((before) => ts - before >= NOW / 1000 - 5400).map((before) => ({ index: (ts - before - (NOW / 1000 - 5400)) / 5, ts: ts - before }));
 const REVIEW_FRAMES = [
-  ...[0.04, 0.06, 0.05, 0.07, 0.08, 0.11].map((score, index) => ({ id: `s${index}`, kind: "spaced" as const, score, ts: NOW / 1000 - 5400 + index * 600, action: "none", size: 41_000 })),
-  ...[0.58, 0.66].map((score, index) => ({ id: `n${index}`, kind: "near" as const, score, ts: NOW / 1000 - 1500 + index * 300, action: "none", size: 43_000 })),
-  { id: "a0", kind: "alert" as const, score: 0.91, ts: NOW / 1000 - 600, action: "pause", size: 44_000 },
+  { id: "s0", kind: "spaced", score: 0.04, detected: false, ts: NOW / 1000 - 1500, action: "none", size: 41_000 },
+  { id: "k0", kind: "spike", score: 0.9989, detected: true, ts: NOW / 1000 - 1200, action: "none", size: 43_000 },
+  { id: "a0", kind: "alert", score: 0.91, detected: true, ts: NOW / 1000 - 600, action: "pause", size: 44_000 },
 ].map((frame) => ({ ...frame, context: contextOf(frame.ts) }));
 const REVIEW_TIMELINE = Array.from({ length: RECORDED }, (_, index) => [NOW / 1000 - 5400 + index * 5, index > RECORDED - 140 ? 0.62 + (index % 7) / 30 : 0.05 + (index % 11) / 100]);
 const REVIEW = {
   id: "r1", monitor_id: "m2", started: NOW / 1000 - 5400, ended: NOW / 1000 - 300, status: "ready" as const,
-  frames: REVIEW_FRAMES.length, bytes: 373_000, alerts: 1, chosen: 0, sent: 0, code: null, retry_at: null,
+  frames: REVIEW_FRAMES.length, bytes: 128_000, alerts: 1, chosen: 0, sent: 0, code: null, retry_at: null,
   recording: { frames: RECORDED, bytes: 17_400 * RECORDED, expires: NOW / 1000 - 300 + 7 * 86_400 },
 };
 
@@ -201,8 +221,8 @@ async function openReview(page: Page): Promise<void> {
     },
     { review: REVIEW, frames: REVIEW_FRAMES, timeline: REVIEW_TIMELINE, pictures: FRAMES },
   );
-  await page.getByRole("button", { name: /^Something went wrong in/ }).last().click();
-  await page.getByRole("button", { name: /^Something went wrong in/ }).nth(-2).click();
+  await page.getByRole("button", { name: "Yes", exact: true }).first().click();
+  await page.getByRole("button", { name: "Yes", exact: true }).last().click();
 }
 
 const HISTORY_SNAPS = [0.86, 0.91, 0.88].map((score, index) => ({ id: `h${index}`, ts: NOW / 1000 - 120 - index * 1500, score, action: index === 2 ? "none" : "pause" }));
@@ -238,7 +258,7 @@ const SCENES: Scene[] = [
   { name: "history", width: 1360, height: 860, theme: "dark", route: "/monitors/m2/history", mutate: (e) => void (e.reviews = PRINTS_KEPT), prepare: openHistory },
   { name: "camera-editor", width: 1360, height: 760, theme: "dark", route: "/cameras/c1" },
   { name: "settings-storage", width: 1360, height: 860, theme: "dark", route: "/settings/storage", mutate: (e) => void (e.reviews = PRINTS_KEPT) },
-  { name: "settings-detection", width: 1360, height: 1210, theme: "dark", route: "/settings/detection" },
+  { name: "settings-detection", width: 1360, height: 1320, theme: "dark", route: "/settings/detection" },
 
   { name: "dashboard", width: 1360, height: 900, theme: "dark", route: "/monitors/m2" },
   { name: "dashboard-light", width: 1360, height: 900, theme: "light", route: "/monitors/m2" },
@@ -277,7 +297,7 @@ const surfaces = (e: EngineState) => {
 const stoodDown = (e: EngineState) => {
   e.monitors = [
     { ...e.monitors[1], alert: null, watching: true },
-    { ...e.monitors[2], name: "Ender 3 V3", printer_id: "p2", detecting: false, watching: false },
+    { ...e.monitors[2], name: "Ender 3 V3", printer_id: "p2", detecting: false, wants_detection: false, watching: false },
   ];
   e.printers[1] = { ...e.printers[1], device_state: idle };
   e.cameras[2] = { ...e.cameras[2], name: "Garage - Ender", inferring: false, target_fps: 0, achieved_fps: 0, in_use: false };

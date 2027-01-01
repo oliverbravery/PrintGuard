@@ -65,7 +65,7 @@ Start with the message on the dashboard. If you need to report a bug, you can [d
 | Error ending "No space left on device" | `/data` volume is full, blocking saves and frame storage | Detection, pausing and alerts keep working (the error repeats every 30s). Free up disk space on `/data` |
 | Video plays normally, though defect score never updates | Monitor is on standby because the linked printer reports it isn't printing | Intended behaviour. See [failing safely](architecture.md#failing-safely) |
 | Warning starting "Cannot tell whether the printer for" | Monitor is watching, though PrintGuard can't read printer status (network issue, rejected key or unknown state) | Intended behaviour: PrintGuard keeps watching, though auto-pause won't work until reconnected. Check **Printers**; the warning sends once the [fault grace period](notifications.md#faults-and-the-grace-period) elapses |
-| Smooth with one camera, choppy with several | Inference capacity is split across all active cameras | Check **Capacity** and **Latency**, then see [Hardware](hardware.md#how-much-hardware-you-need) |
+| Checks slow down when you add a camera | Active cameras share the hub | Compare Live with Last minute under [Detection in Settings](hardware.md#live-speed) and check each camera's detection limit |
 
 ## Printers
 
@@ -85,7 +85,7 @@ Start with the message on the dashboard. If you need to report a bug, you can [d
 | ntfy alerts arrive without images and dashboard reports snapshot refused | Self-hosted ntfy server doesn't have attachments enabled | Configure `attachment-cache-dir` and `base-url` on your ntfy server. See [Notifications](notifications.md) |
 | Printer webcam never appears under **Cameras**, with "Could not open the camera" or "Could not list the cameras" | PrintGuard skips webcams it can't open, usually because a relative webcam path resolved to the wrong port (like OctoPrint mapped `5000:80`) | Check [Where a printer's webcam is read from](printers.md#where-a-printers-webcam-is-read-from), fix the address, then click **Refresh** under **Cameras** |
 | Adjusting a print file's temperature fails saying *lowering the bed* or *the nozzle would turn it off* | A later layer in the G-code is cooler than the first layer, and your offset would push it to 0°C or below | Pick a slightly higher first-layer temperature or re-slice the file |
-| Pause or cancel did nothing | Print service rejected the command | Check the dashboard error, notification text and the printer service's own logs |
+| Automatic pause or cancellation failed | The printer refused the command or PrintGuard couldn't check which print was running | Check the print first. Read the dashboard error and test the connection under Printers |
 | **Print** button is disabled or printer isn't listed | Printer isn't idle, file is tagged for different printers, or printer doesn't support that file extension | Wait for the current print to finish (or cancel it) and check the file's printer tags. See [Sending prints](printers.md#sending-prints) |
 | Defect alert says pause/cancel failed on Bambu Lab | Developer Mode is turned off, or access code is wrong | Enable Developer Mode under Network in the printer's Settings and verify the access code |
 | FlashForge **Test connection** says to turn on LAN-only mode | The printer only answers PrintGuard in LAN-only mode, and replied `Lan mode error` | Turn on LAN-only mode on the printer's network screen. If the error stays, restart the printer |
@@ -95,13 +95,18 @@ Start with the message on the dashboard. If you need to report a bug, you can [d
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Too many false alarms | Threshold is too low for your camera or the alert rule is too sensitive | Raise the threshold or switch off Two out of three and require more consecutive detections. See [Choosing values](monitoring.md#choosing-values) |
-| Failures caught too late | Threshold or alert rule is too strict | Try Two out of three on Standard or lower the threshold using your [risk history](monitoring.md#risk-history) as a guide |
+| I can see the camera but PrintGuard isn't checking the print | No model is running, often [after updating from 3.2](monitoring.md#after-an-upgrade) | Open Detection in Settings. Download a model if needed and select it. If it won't load, choose another model |
+| PrintGuard couldn't verify a model file | The hub couldn't read it or the file didn't match this version | Check the hub can read and write to the [models folder](deployment.md#your-data-and-backups). Download the model again under Detection in Settings |
+| A model download stopped | The connection dropped, the server sent the wrong file or the hub ran out of space | Resume the download. If the hub ran out of space, make room and click Check free space again. If it can't reach GitHub, [install the model offline](deployment.md#installing-models-offline) |
+| Too many false alarms | The monitor is too sensitive | Lower [Sensitivity](monitoring.md#choosing-values) in Tune. On a 3.2 model, raise the threshold |
+| Failures caught too late | The model misses early signs of a failure | Check the camera crop and [risk history](monitoring.md#risk-history). Try moving Sensitivity up a step |
 | Detection doesn't start while the printer heats and levels | The printer reports [preparing a print](printers.md#preparing-a-print), so Auto-detect waits for the first layer | Nothing to fix. Press **Start detection** to watch it anyway |
 | The empty bed is watched while the printer heats and levels | Prusa, OctoPrint and Elegoo Centauri can't say they're preparing, and a Klipper file with no first-layer line from its slicer counts from the first extrusion | Turn **Auto-detect** off and start detection by hand once the first layer begins |
-| Real failures barely move the risk score | Print is tiny in frame or outside the default centre square | Crop tightly around your build plate under **Cameras**. See [Tuning the camera](monitoring.md#tuning-the-camera) |
+| Real failures barely move the risk score | The print takes up very little of the picture | Crop tightly around your build plate under **Cameras**. See [Tuning the camera](monitoring.md#tuning-the-camera) |
 | Saving/testing an alert channel says it *needs* `<field>` *filled in* | Required field left blank | Fill in the named field. See [Channels](notifications.md#channels) |
 | I see an alert in History but my print kept going or I didn't get a notification | The monitor may be set to Alert only, notifications may be off or the verifier may have dismissed it | Check the action in Tune. Open Configure to check Push notifications and the last result under Alert checks |
+| No second frame confirmed the fault | The model didn't see the fault again [2 to 20 seconds later](monitoring.md#how-a-defect-becomes-an-alert) | Check the print. If this keeps happening, check the camera feed and detection rate |
+| History says the printer action failed | The printer didn't take the command or PrintGuard [couldn't tell which print was running](monitoring.md#how-a-defect-becomes-an-alert) | Check the print yourself. Open the monitor's Control tab to check the printer status and job name |
 | An alert check failed | The model didn't reply in time, the plugin was unavailable or the service refused the request | Check the model name, full URL, key and [plugin permissions](plugins.md#checking-defect-alerts). If the model is slow to load, increase Wait up to. The print keeps running while you wait |
 | Alerts never reach your phone | **Push notifications** is off on that monitor (default for new monitors), or the channel is failing | Turn on **Push notifications** in the monitor's **Configure** tab and test the channel under Alerts in Settings |
 | Repeated camera warnings | The feed is still offline or frozen. The monitor cooldown only applies to defect alerts | Check the connection and power supply. PrintGuard repeats the warning every 30 minutes until the feed recovers |
@@ -147,8 +152,8 @@ Start with the message on the dashboard. If you need to report a bug, you can [d
 | NVIDIA GPU isn't being used | Missing NVIDIA Container Toolkit, wrong runtime config, or wrong image tag | Check startup logs for the provider error (hub falls back to CPU). See [NVIDIA GPU](hardware.md#nvidia-gpu) |
 | **Compute** shows CPU in the Windows desktop app | No GPU driver installed for DirectML or Windows ML | Install your GPU driver and restart PrintGuard |
 | **Compute** shows `microsoft gpu` on Windows 11 24H2+ | Falling back to DirectML because Windows App Runtime 2.x isn't installed | Install the x64 runtime from [Windows App SDK downloads](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads) and restart |
-| **Compute** shows CPU even though you have an accelerator | Provider didn't expose it, or compiling/running the model on it failed | Check startup logs for `execution providers offer:` and any `cannot run the model, so detection is not using it` warning (also shown on the dashboard). See [Execution providers by platform](hardware.md#execution-providers-by-platform) |
-| Speed isn't what you expected | Automatic mode benchmarks the main detector. Standard spends more time on frames that need checking | Check the startup log, or pin a runtime / switch to Light under Detection in Settings |
+| Active compute shows CPU even though you have an accelerator | The 3.3 models start on the CPU. The driver or model may also have failed to load | Run the [benchmark](hardware.md#benchmarking-your-hub) and check Compare results. If the accelerator is missing, check the [driver and image](hardware.md#execution-providers-by-platform) and look for `execution providers offer:` in the startup logs |
+| Checks are slower than expected | The benchmark shows the maximum across the hub | Check the camera frame rate and detection limit. Try [Faster checks](hardware.md#benchmarking-your-hub) |
 
 ## Getting logs and diagnostics
 

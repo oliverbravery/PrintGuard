@@ -1,4 +1,4 @@
-import { Flag } from "lucide-react";
+import { Check } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../store";
 import { NewTab } from "./NewTab";
@@ -19,14 +19,13 @@ export function ReviewOptIn() {
     <div className="space-y-3">
       <ul className="divide-y divide-line-0 border border-line-0">
         <li className="flex gap-3 px-3.5 py-2.5">
-          <span aria-hidden className="mt-0.5 grid size-7 shrink-0 place-items-center border border-bad bg-bad text-on-bad">
-            <Flag size={13} />
+          <span aria-hidden className="mt-0.5 grid size-7 shrink-0 place-items-center border border-line-1 bg-ink-0 text-ok">
+            <Check size={16} />
           </span>
           <div className="min-w-0">
-            <div className="text-sm text-text-0">Flag frames where something went wrong</div>
+            <div className="text-sm text-text-0">Check what PrintGuard saw</div>
             <div className="text-xs leading-relaxed text-text-2">
-              Alert frames start as False alarm and flip to Real failure when you flag them. Other frames start as Good
-              and flip to Failure.
+              Choose Yes if PrintGuard got it right or No to correct it. Leave a picture unanswered to skip it.
             </div>
           </div>
         </li>
@@ -35,10 +34,9 @@ export function ReviewOptIn() {
             ×
           </span>
           <div className="min-w-0">
-            <div className="text-sm text-text-0">Drop frames or add missed ones</div>
+            <div className="text-sm text-text-0">Choose what to share</div>
             <div className="text-xs leading-relaxed text-text-2">
-              Press × to leave out any frame you'd rather not share, or scrub the print's recording to add moments
-              PrintGuard missed. Press Send when you're ready, or Ignore to delete them.
+              Press × to remove a picture. If PrintGuard missed a failure, you can add it from the recording.
             </div>
           </div>
         </li>

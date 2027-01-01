@@ -18,16 +18,17 @@ I built **PrintGuard** because my prints kept coming loose from the bed and I wa
 
 All you need is a camera and a computer running PrintGuard. If you link your printer, PrintGuard can also pause or cancel a failing print. Detection runs locally without a subscription.
 
-I recommend Standard, the default model in 3.2.0. I tested all three models by replaying 4,691 saved frames from 268 prints on 52 hubs.
+On the same [saved prints](docs/hardware.md#how-i-tested-them), Standard 3.3 caught 39.6% more failures than Standard 3.2 and flagged 42.1% fewer good prints.
 
-| | Standard | Light | Legacy |
-|---|---|---|---|
-| Failed prints caught | 26 of 47 | 17 of 47 | 0 of 47 |
-| Good prints flagged | 7 of 221 | 13 of 221 | 4 of 221 |
-| ONNX weights | 49.1 MiB | 9.5 MiB | 4.8 MiB |
-| Mean per frame, one M1 Max CPU thread | 26.1 ms | 13.7 ms | 8.4 ms |
+| | Light | Standard | Heavy |
+|---|---:|---:|---:|
+| Failures caught | 50.5% | 72.0% | 79.6% |
+| Good prints flagged | 3.7% | 2.6% | 3.0% |
+| Checks per second on my Raspberry Pi 5 | 36.6 | 14.4 | 1.6 |
 
-Standard missed 21 of the 47 failures in that test. Results on a live feed will vary. Light uses less CPU time and Legacy is my original model. See [how I tested them](docs/hardware.md#detection-models).
+I'd start with Standard. Heavy caught more failures, but one frame took 2.3 seconds on my Pi. I measured speed separately with test images. [Benchmark your hub](docs/hardware.md#benchmarking-your-hub) to see how many frames a second it can check with each model.
+
+Built with DINOv3. The hub downloads [the models you choose](docs/hardware.md#detection-models) from GitHub Releases. Once installed, they work offline.
 
 ![PrintGuard dashboard: three cameras at a glance, one print mid-failure and auto-paused](docs/assets/dashboard.png)
 
@@ -36,7 +37,7 @@ Standard missed 21 of the 47 failures in that test. Results on a live feed will 
 - Watches as many cameras as your hardware can keep up with.
 - Sends a snapshot when it spots a failure such as spaghetti or a part coming loose.
 - Warns you if a camera freezes or a printer stops responding.
-- Lets you set a different alert threshold and action for each printer.
+- Lets you choose how sensitive each monitor is and what to do if a print fails.
 - Shows print progress and temperatures on your phone or computer.
 - Lets you preview sliced files and start prints from the dashboard.
 - Works with [Home Assistant](#home-assistant) and [JavaScript plugins](#plugins).
@@ -59,7 +60,7 @@ Install the desktop app on the computer you want to leave running. It stays in t
 
 </div>
 
-Turn on Start at login in the tray menu to start PrintGuard automatically. The app asks before restarting to install an update. If you don't answer within an hour, it waits for monitoring to finish, including any paused prints or printers preparing a job.
+Turn on Start at login in the tray menu to start PrintGuard automatically. The app asks before restarting to [install an update](docs/deployment.md#desktop-updates). If you don't answer within an hour, it waits for monitoring, benchmarks and model downloads to finish.
 
 > [!NOTE]
 > The macOS app is signed and notarised. Windows SmartScreen may warn you about an unsigned build. There's also a portable `PrintGuard-windows-x64.zip` on the [releases page](https://github.com/oliverbravery/PrintGuard/releases/latest). On Linux, use [Docker](#docker-for-an-always-on-server-or-nas).
@@ -91,11 +92,12 @@ For GPU image tags, extra ports for push streams or passing through a USB webcam
 
 ### First five minutes
 
-1. Open Cameras and add a camera. If your printer provides a webcam, add the printer first and check Printer cams.
-2. Crop the feed around the build plate. Leave a little space around the edges.
-3. Add a monitor and choose the camera. You can start watching with just the camera.
-4. To pause or cancel a failed print, link the printer in Configure and choose the action in Tune.
-5. To get notifications, set up a channel under Alerts in Settings. Turn on Push notifications in the monitor's Configure tab.
+1. Download Standard and click Use Standard, or [benchmark your hub](docs/hardware.md#benchmarking-your-hub) and click Use recommendation. If you skipped setup, open Detection in Settings.
+2. Open Cameras and add a camera. If your printer provides a webcam, add the printer first and check Printer cams.
+3. Crop the feed around the build plate. Leave a little space around the edges.
+4. Add a monitor and choose the camera. You can start watching with just the camera.
+5. To pause or cancel a failed print, link the printer in Configure and choose the action in Tune.
+6. To get notifications, set up a channel under Alerts in Settings. Turn on Push notifications in the monitor's Configure tab.
 
 ## Printers and cameras
 
@@ -111,9 +113,9 @@ See how to [connect your printer](docs/printers.md), [add a camera](docs/cameras
 
 ## Tune every monitor
 
-Select a monitor and open Tune to choose when PrintGuard should act. On a new install, Standard checks the latest frame and the two before it. The latest frame and at least one of the others need to score 0.85 or more. Standard then checks the whole view.
+Open Tune on your monitor to choose what happens if a print fails. With the 3.3 models, one frame can trigger an alert. PrintGuard needs a second frame to confirm the failure before it pauses or cancels the print.
 
-If you get a false alarm, open History to see the snapshot and risk score. You can [adjust the threshold](docs/monitoring.md#choosing-values) for that camera or [ask a second model to check](plugins/second-opinion).
+If you get a false alarm, check the snapshot and risk score in History. You can [lower the sensitivity](docs/monitoring.md#choosing-values) or [ask a second model to check](plugins/second-opinion).
 
 ![The selected monitor: its feed, live risk, temperatures, pause and cancel, with the Tune and Preheat panes beside them](docs/assets/printer-detail.png)
 
@@ -174,7 +176,7 @@ Open the guide with the ? button in the top bar.
 
 ## Hardware acceleration
 
-You can run detection on a Raspberry Pi without a separate GPU. I haven't benchmarked the new Standard on a Pi yet. PrintGuard tests [LiteRT](https://github.com/google-ai-edge/LiteRT) and [ONNX Runtime](https://onnxruntime.ai/) at startup and uses the faster one. ONNX Runtime can use Core ML, Windows ML, OpenVINO or TensorRT depending on your hardware.
+You can run PrintGuard on a Raspberry Pi without a separate GPU.
 
 For Docker with an Intel or NVIDIA GPU, use the matching image.
 
@@ -190,6 +192,8 @@ See [Hardware](docs/hardware.md) for driver requirements and how to choose a run
 Anyone who can reach the dashboard can see your cameras and control your printers. I use Tailscale for remote access. The [deployment guide](docs/deployment.md) also covers Cloudflare Tunnel with Access and `oauth2-proxy`.
 
 ## Updates and support
+
+If you're [updating from 3.2 or earlier](docs/monitoring.md#after-an-upgrade), check a model is running before your next print. You can still see your cameras without one, but PrintGuard won't spot failures.
 
 PrintGuard checks GitHub for updates once a day. Click the version in the top bar to read the release notes. On a phone, open Updates in Settings.
 
@@ -232,6 +236,8 @@ You can turn off update checks and automatic downloads under Updates in Settings
 
 ## Licence
 
-PrintGuard and the Legacy model are licensed under [GPL-2.0-only](LICENSE.md).
+PrintGuard is [GPL-2.0-only](LICENSE.md). The same licence still applies to the Legacy weights in earlier releases.
 
-The **Standard** and **Light** detection model weights under `models/` are separately dual-licensed under `AGPL-3.0-only` and a commercial licence: see [models/LICENSE.md](models/LICENSE.md). Self-hosted PrintGuard is explicitly permitted to bundle and run them under `GPL-2.0-only`, and open-source `AGPL-3.0-only` projects may use them directly with attribution. Closed-source products, proprietary firmware and hosted third-party services require a commercial licence.
+Light and Standard from 3.0 to 3.2 keep their [AGPL-3.0-only licence and self-hosting exception](models/LICENSE.md#dual-licence). You can run them with PrintGuard on your own printers, including in a print farm. You can also [contact me about a commercial licence](models/LICENSE.md#commercial-licensing).
+
+[Meta's licence](models/DINOv3-LICENSE.md) covers the DINOv3 encoders in all three 3.3 models. I offer the same choice of licences for [my own contributions](models/LICENSE.md#what-the-dual-licence-covers).

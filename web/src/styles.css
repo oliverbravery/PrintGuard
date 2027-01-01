@@ -23,9 +23,6 @@
   --color-on-bad: #090908;
   --color-rule: color-mix(in srgb, var(--color-text-0) 18%, var(--color-ink-0));
   --color-focus: #66b3ff;
-  --color-series-orange: #d95926;
-  --color-series-blue: #3987e5;
-  --color-series-aqua: #199e70;
   --font-display: "IBM Plex Mono", ui-monospace, monospace;
   --font-body: "Instrument Sans Variable", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
@@ -52,9 +49,6 @@
   --color-on-bad: #ffffff;
   --color-rule: var(--color-text-0);
   --color-focus: #005fcc;
-  --color-series-orange: #eb6834;
-  --color-series-blue: #2a78d6;
-  --color-series-aqua: #1baf7a;
 }
 
 html {
@@ -401,7 +395,7 @@ button.chip:hover {
   align-items: center;
   padding-inline: 1rem;
   border-right: 1px solid var(--color-rule);
-  font-size: 0.9375rem;
+  font-size: 1rem;
 }
 
 .topbar-nav {
@@ -453,6 +447,10 @@ button.chip:hover {
   color: var(--color-warn);
 }
 
+.topbar-status .boot-cursor {
+  padding-inline: 1rem;
+}
+
 .topbar-readouts {
   display: none;
 }
@@ -497,6 +495,10 @@ a.topbar-readout:hover {
   padding-inline: 0;
 }
 
+.topbar .tuner-anchor {
+  max-width: 10rem;
+}
+
 @media (width >= 80rem) {
   .topbar-tab {
     padding-inline: 1rem;
@@ -513,8 +515,14 @@ a.topbar-readout:hover {
   }
 }
 
-@media (width < 100rem) {
+@media (width < 108rem) {
   .topbar-compute {
+    display: none;
+  }
+}
+
+@media (width < 100rem) {
+  .topbar-latency {
     display: none;
   }
 }
@@ -526,6 +534,29 @@ a.topbar-readout:hover {
 
   .topbar-brand {
     border-right: 0;
+  }
+}
+
+@media (width < 80rem) {
+  .topbar[data-reconnecting] .tuner-anchor {
+    max-width: 5rem;
+  }
+}
+
+@media (width < 64rem) {
+  .topbar[data-reconnecting] :is(.topbar-tab, .boot-cursor) {
+    padding-inline: 0.5rem;
+  }
+}
+
+@media (width < 24rem) {
+  .topbar[data-reconnecting] .topbar-brand {
+    padding-inline: 0.5rem;
+    font-size: 0.8125rem;
+  }
+
+  .topbar[data-reconnecting] .boot-cursor {
+    padding-inline: 0.25rem;
   }
 }
 
@@ -1204,6 +1235,93 @@ dialog.modal::backdrop {
   box-shadow: inset 3px 0 0 var(--color-accent);
 }
 
+.sensitivity {
+  --thumb: 0.75rem;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding-bottom: 1.5rem;
+}
+
+.sensitivity input[type="range"] {
+  position: relative;
+  z-index: 1;
+  grid-column: 1 / -1;
+  justify-self: center;
+  width: calc(80% + var(--thumb));
+  height: 2rem;
+  touch-action: pan-y;
+}
+
+.sensitivity input[type="range"]::-webkit-slider-runnable-track {
+  background: transparent;
+}
+
+.sensitivity input[type="range"]::-moz-range-track {
+  background: transparent;
+}
+
+.sensitivity-track {
+  position: absolute;
+  top: 1rem;
+  left: 10%;
+  right: 10%;
+  height: 2px;
+  background: linear-gradient(to right, var(--color-accent) var(--level), var(--color-line-1) var(--level));
+}
+
+.sensitivity-track span {
+  position: absolute;
+  top: 50%;
+  width: 0.5rem;
+  height: 0.5rem;
+  translate: -50% -50%;
+  background: var(--color-line-1);
+}
+
+.sensitivity-track span:nth-child(2) { left: 25%; }
+.sensitivity-track span:nth-child(3) { left: 50%; }
+.sensitivity-track span:nth-child(4) { left: 75%; }
+.sensitivity-track span:nth-child(5) { left: 100%; }
+
+.sensitivity-track span[data-past] {
+  background: var(--color-accent);
+}
+
+.sensitivity-track span[data-recommended] {
+  background: var(--color-ok);
+  outline: 2px solid var(--color-ok);
+  outline-offset: 0.5rem;
+}
+
+.sensitivity button {
+  position: relative;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.125rem;
+  font-size: 0.75rem;
+  line-height: 1.2;
+  color: var(--color-text-2);
+  cursor: pointer;
+}
+
+.sensitivity button:hover {
+  color: var(--color-text-0);
+}
+
+.sensitivity button[aria-pressed="true"] {
+  font-weight: 700;
+  color: var(--color-accent);
+}
+
+.sensitivity-recommended {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  translate: -50% 0;
+  font-weight: 600;
+  color: var(--color-ok);
+}
+
 .segmented {
   display: grid;
   border: 1px solid var(--color-line-1);
@@ -1398,7 +1516,7 @@ video {
     animation-duration: 0.001ms !important;
     animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.001ms !important;
+    transition-duration: 0s !important;
     scroll-behavior: auto !important;
   }
 }
@@ -1436,6 +1554,14 @@ video {
   input[type="range"]::-moz-range-thumb {
     width: 1.25rem;
     height: 1.75rem;
+  }
+
+  .sensitivity {
+    --thumb: 1.25rem;
+  }
+
+  .sensitivity button {
+    min-height: 2.75rem;
   }
 
   button.chip,

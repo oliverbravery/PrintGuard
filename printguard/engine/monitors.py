@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 from typing import TYPE_CHECKING, Any
 
+from . import detector
 from .bounds import clamp
 
 if TYPE_CHECKING:
@@ -23,6 +24,7 @@ MONITOR_DEFAULTS: dict[str, Any] = {
     "threshold": 0.75,
     "consecutive": 3,
     "standard_vote": True,
+    "sensitivity_by_model": {},
     "notify": False,
     "on_defect": "none",
     "cooldown_s": 60,
@@ -39,9 +41,30 @@ ALERT_RULE = ("threshold", "consecutive", "cooldown_s", "on_defect")
 # trained on, Light passes 0.95 on one in twelve and never reaches 0.99, so a
 # threshold above this would switch a monitor off without saying so.
 THRESHOLD_MAX = 0.95
+SENSITIVITY_LEVELS = 5
 
 _CLAMPS = {"threshold": (0.05, THRESHOLD_MAX), "consecutive": (1, 30), "cooldown_s": (0, 600), "timeout_s": (10, 60)}
 VERIFICATION_DEFAULTS = {"context_plugin": "", "verify": True, "identify": False, "timeout_s": 20}
+
+
+def alert_threshold(monitor: dict[str, Any], model: str, profile: str) -> float:
+    """The defect score a monitor alerts at with a model.
+
+    Args:
+        monitor: The stored monitor.
+        model: The detection model, as ``settings.model`` names it.
+        profile: The detector profile in use, which the earlier models have none of.
+
+    Returns:
+        The score its sensitivity for that model stands for, or its own threshold with an earlier model.
+    """
+    if model not in detector.MODELS:
+        return monitor["threshold"]
+    return detector.threshold(model, profile, monitor["sensitivity_by_model"].get(model, detector.MODELS[model]["recommended"]))
+
+
+def _is_sensitivity(model: Any, level: Any) -> bool:
+    return model in detector.MODELS and type(level) is int and 0 <= level < SENSITIVITY_LEVELS
 
 
 def defect_action(monitor: dict[str, Any]) -> str:
@@ -120,16 +143,18 @@ def sanitise_monitor(monitor_id: str, patch: dict[str, Any], base: dict[str, Any
 
     Args:
         monitor_id: Stable identifier for the monitor.
-        patch: Partial monitor fields supplied by the UI.
+        patch: Partial monitor fields supplied by the UI. A sensitivity for
+            one model leaves those set for the others.
         base: Existing record when updating, else None.
 
     Returns:
         A complete, validated monitor record.
 
     Raises:
-        ValueError: If the patch names a setting a monitor does not have, the
-            threshold, streak or cooldown is not a finite number, or another
-            value is not of the kind its setting takes.
+        ValueError: If the patch names a setting a monitor does not have, a
+            sensitivity names no detector or level there is, the threshold,
+            streak or cooldown is not a finite number, or another value is not
+            of the kind its setting takes.
     """
     unknown = sorted(set(patch) - set(MONITOR_DEFAULTS))
     if unknown:
@@ -147,6 +172,10 @@ def sanitise_monitor(monitor_id: str, patch: dict[str, Any], base: dict[str, Any
         raise ValueError("a monitor's override is true, false or null")
     if record["on_defect"] not in ON_DEFECT:
         raise ValueError(f"on_defect is one of {', '.join(ON_DEFECT)}")
+    chosen = patch.get("sensitivity_by_model", {})
+    if not isinstance(chosen, dict) or not all(_is_sensitivity(model, level) for model, level in chosen.items()):
+        raise ValueError(f"sensitivity_by_model gives a detector a level from 0 to {SENSITIVITY_LEVELS - 1}")
+    record["sensitivity_by_model"] = {**(base or MONITOR_DEFAULTS)["sensitivity_by_model"], **chosen}
     record["name"] = record["name"].strip() or "Monitor"
     record["threshold"] = clamp("threshold", record["threshold"], *_CLAMPS["threshold"])
     record["consecutive"] = int(clamp("consecutive", record["consecutive"], *_CLAMPS["consecutive"]))
@@ -180,7 +209,8 @@ def stored_monitor(record: dict[str, Any]) -> dict[str, Any]:
     """Reads a monitor back from the state store, leaving out a setting a later version retired.
 
     A monitor with no printer, which an earlier version stored as null, has an
-    empty printer id.
+    empty printer id. A sensitivity this version cannot read goes back to the
+    recommended one, and the monitor is kept.
 
     Raises:
         KeyError: If the record has no id.
@@ -189,6 +219,8 @@ def stored_monitor(record: dict[str, Any]) -> dict[str, Any]:
     patch = {key: record[key] for key in MONITOR_DEFAULTS if key in record}
     if "printer_id" in patch and patch["printer_id"] is None:
         patch["printer_id"] = ""
+    chosen = patch.get("sensitivity_by_model")
+    patch["sensitivity_by_model"] = {model: level for model, level in chosen.items() if _is_sensitivity(model, level)} if isinstance(chosen, dict) else {}
     monitor = sanitise_monitor(record["id"], patch)
     if isinstance(record.get("verification"), dict):
         with contextlib.suppress(KeyError, ValueError):

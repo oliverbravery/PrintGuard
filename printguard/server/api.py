@@ -129,6 +129,7 @@ class MonitorFields(_FiniteNumbers):
     threshold: float | None = None
     consecutive: int | None = None
     standard_vote: bool | None = None
+    sensitivity_by_model: dict[str, int] | None = None
     notify: bool | None = None
     on_defect: Literal["none", "pause", "cancel"] | None = None
     cooldown_s: int | None = None
@@ -162,15 +163,26 @@ class ProviderTest(BaseModel):
     config: FiniteObject = {}
 
 
+ModelId = Literal["light", "standard", "light-3.3", "standard-3.3", "heavy-3.3"]
+
+
 class SettingsPatch(_FiniteNumbers):
     notifiers: dict[str, FiniteObject] | None = None
     mqtt: FiniteObject | None = None
-    model: Literal["legacy", "light", "standard"] | None = None
+    model: ModelId | None = None
     inference_runtime: Literal["auto", "litert", "onnx"] | None = None
     preheat: list[FiniteObject] | None = None
     fault_grace_s: float | None = None
     update_check: bool | None = None
     feedback: Literal["ask", "off"] | None = None
+
+
+class ModelInstall(BaseModel):
+    model: ModelId
+
+
+class ModelCancel(BaseModel):
+    run_id: str
 
 
 class ActionBody(BaseModel):
@@ -271,13 +283,16 @@ class MonitorOut(_ReadModel):
     enabled: bool | None = None
     override: bool | None = None
     threshold: float | None = None
+    effective_threshold: float | None = None
     consecutive: int | None = None
     standard_vote: bool | None = None
+    sensitivity_by_model: dict[str, int] | None = None
     notify: bool | None = None
     on_defect: Literal["none", "pause", "cancel"] | None = None
     cooldown_s: int | None = None
     pause_on_camera_loss: bool | None = None
     detecting: bool | None = None
+    wants_detection: bool | None = None
     watching: bool | None = None
     result: MonitorResult | None = None
     alert: MonitorAlert | None = None
@@ -619,6 +634,22 @@ def build_api_app(auth: ApiAuth) -> FastAPI:
         """
         await engine.request({"cmd": "settings.update", "patch": body.model_dump(exclude_none=True)})
         return public_state(engine)["settings"]
+
+    @api.post("/models/install", operation_id="install_model", tags=["manage"])
+    async def install_model(body: ModelInstall, engine: Engine = Depends(get_engine)) -> dict[str, Any]:
+        """Downloads a model without changing the one in use.
+
+        Check `detection.install` in `get_state` for progress and the run ID.
+        Once the model is installed, select it with `update_settings`.
+        """
+        await engine.request({"cmd": "models.install", "model": body.model})
+        return public_state(engine)["detection"]
+
+    @api.post("/models/cancel", operation_id="cancel_model_install", tags=["manage"])
+    async def cancel_model_install(body: ModelCancel, engine: Engine = Depends(get_engine)) -> dict[str, Any]:
+        """Stops the download. Request the same model to resume it."""
+        await engine.request({"cmd": "models.cancel", "run_id": body.run_id})
+        return public_state(engine)["detection"]
 
     @api.post("/notifiers/test", operation_id="test_notifier", tags=["manage"])
     async def test_notifier(body: ProviderTest, engine: Engine = Depends(get_engine)) -> dict[str, Any]:

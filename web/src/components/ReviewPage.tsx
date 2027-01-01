@@ -1,10 +1,8 @@
-import { Flag } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { useShallow } from "zustand/react/shallow";
 import {
   clock,
-  contextSent,
   day,
   framesLabel,
   FRAMES_PER_DAY,
@@ -15,12 +13,13 @@ import {
   printsToReview,
   recordedFrameKey,
   reviewable,
+  risk,
   sending,
   waitingMessage,
 } from "../review";
 import { useLazySnapshot } from "../snapshot";
 import { useStore } from "../store";
-import type { ContextFrame, Monitor, ReviewFrame, ReviewSummary } from "../types";
+import type { ContextFrame, FrameLabel, Monitor, ReviewFrame, ReviewSummary } from "../types";
 import { BedPhoto, type BedChoice } from "./BedPhoto";
 import { Dialog } from "./Dialog";
 import { DetailHead, ListHead, Page, Split } from "./Page";
@@ -30,26 +29,21 @@ import { SnapshotLightbox } from "./SnapshotLightbox";
 import { Status } from "./Status";
 import { TabPanel, Tabs } from "./Tabs";
 
-function toggled(ids: Set<string>, id: string): Set<string> {
-  const next = new Set(ids);
-  if (!next.delete(id)) next.add(id);
-  return next;
-}
+const ANSWERS: { label: FrameLabel; text: string }[] = [
+  { label: "good", text: "Good" },
+  { label: "failure", text: "Failure" },
+];
 
-function flaggedWithItsStreak(ids: Set<string>, frames: ReviewFrame[], frame: ReviewFrame): Set<string> {
-  const flagging = !ids.has(frame.id);
-  const next = new Set(ids);
-  for (const member of frames) {
-    if (member.id !== frame.id && !(frame.kind === "alert" && member.alert === frame.id)) continue;
-    if (flagging) next.add(member.id);
-    else next.delete(member.id);
-  }
-  return next;
-}
-
-function verdict(frame: ReviewFrame, failure: boolean): string {
-  if (frame.kind === "alert" || frame.kind === "streak") return failure ? "Real failure" : "False alarm";
-  return failure ? "Failure" : "Good";
+function choicesFor(frame: ReviewFrame): { question: string; answers: typeof ANSWERS } {
+  if (typeof frame.detected !== "boolean") return { question: "What do you see?", answers: ANSWERS };
+  const [correct, wrong] = frame.detected ? (["failure", "good"] as const) : (["good", "failure"] as const);
+  return {
+    question: "Was PrintGuard correct?",
+    answers: [
+      { label: correct, text: "Yes" },
+      { label: wrong, text: "No" },
+    ],
+  };
 }
 
 function pickedAs(frame: ReviewFrame, frames: ReviewFrame[]): string | null {
@@ -81,60 +75,61 @@ function FrameCard({
   monitorId,
   reviewId,
   frame,
-  context,
   position,
   pickedAs,
-  failure,
-  onFlag,
+  answer,
+  onAnswer,
   onRemove,
   onEnlarge,
 }: {
   monitorId: string;
   reviewId: string;
   frame: ReviewFrame;
-  context: ContextFrame[];
   position: string;
   pickedAs: string | null;
-  failure: boolean;
-  onFlag: () => void;
+  answer: FrameLabel | null;
+  onAnswer: (label: FrameLabel | null) => void;
   onRemove: () => void;
   onEnlarge: () => void;
 }) {
   const { ref, url, nearViewport } = useLazySnapshot<HTMLLIElement>(monitorId, frame.id);
   const at = `${position.toLowerCase()} at ${clock(frame.ts)}`;
+  const judged = typeof frame.detected === "boolean";
+  const { question, answers } = choicesFor(frame);
   return (
-    <li ref={ref} className="relative border-b border-r border-line-0">
+    <li ref={ref} className="relative flex flex-col border-b border-r border-line-0">
       <button type="button" className="block aspect-video w-full cursor-zoom-in bg-ink-1" aria-label={`Enlarge ${at}`} onClick={onEnlarge}>
         {url && <img src={url} alt="" className="h-full w-full object-contain" />}
       </button>
-      {context.length > 0 && (
-        <div className="flex gap-2 px-3 pt-2" aria-label={`Sent with ${at}`} role="group">
-          {context.map((recorded) => (
-            <ContextThumbnail key={recorded.index} reviewId={reviewId} frame={frame} context={recorded} nearViewport={nearViewport} />
-          ))}
+      {frame.context && frame.context.length > 0 && (
+        <div className="px-3 pt-2" aria-label={`Earlier pictures for ${at}`} role="group">
+          <span aria-hidden className="label mb-1 block">Earlier pictures</span>
+          <div className="flex gap-2">
+            {frame.context.map((recorded) => (
+              <ContextThumbnail key={recorded.index} reviewId={reviewId} frame={frame} context={recorded} nearViewport={nearViewport} />
+            ))}
+          </div>
         </div>
       )}
-      <span className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-2 pr-12">
-        <Status tone={failure ? "bad" : "ok"}>{verdict(frame, failure)}</Status>
-        <span className="mono text-xs text-text-2">
-          {[pickedAs, clock(frame.ts), `${(frame.score * 100).toFixed(0)}%`].filter(Boolean).join(" · ")}
-        </span>
-      </span>
+      <div className="space-y-1 px-3 pt-2">
+        {judged && <Status tone={frame.detected ? "bad" : "ok"}>{frame.detected ? "Failure detected" : "Good print"}</Status>}
+        <p className="text-sm font-semibold">{risk(frame.score)}</p>
+        <p className="mono text-xs text-text-2">{[pickedAs, clock(frame.ts)].filter(Boolean).join(" · ")}</p>
+      </div>
+      <div role="group" aria-label={`${question} ${position} at ${clock(frame.ts)}`} className="mt-auto space-y-1.5 px-3 py-2">
+        <p className="text-sm">{question}</p>
+        <div className="flex flex-wrap gap-2">
+          {answers.map(({ label, text }) => (
+            <button key={label} type="button" className="btn flex-1" aria-pressed={answer === label} onClick={() => onAnswer(answer === label ? null : label)}>
+              {text}
+            </button>
+          ))}
+        </div>
+        {judged && <p className="min-h-4 text-xs text-text-1">{answer && `Your label: ${ANSWERS.find(({ label }) => label === answer)!.text}`}</p>}
+      </div>
       <button
         type="button"
-        className={`absolute right-2 top-2 grid size-8 cursor-pointer place-items-center border pointer-coarse:size-11 ${
-          failure ? "border-bad bg-bad text-on-bad" : "border-line-1 bg-ink-0 text-text-0 hover:border-bad hover:text-bad"
-        }`}
-        aria-pressed={failure}
-        aria-label={`Something went wrong in ${at}`}
-        title="Something went wrong in this frame"
-        onClick={onFlag}
-      >
-        <Flag size={14} aria-hidden />
-      </button>
-      <button
-        type="button"
-        className="absolute bottom-0 right-0 grid size-11 cursor-pointer place-items-center border-l border-t border-line-0 text-lg hover:bg-bad hover:text-on-bad"
+        className="absolute right-2 top-2 grid size-8 cursor-pointer place-items-center border border-line-1 bg-ink-0 text-lg hover:border-bad hover:bg-bad hover:text-on-bad pointer-coarse:size-11"
         aria-label={`Don't send ${at}`}
         onClick={onRemove}
       >
@@ -188,11 +183,11 @@ type Column = "picked" | "scrubber";
 
 function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSummary }) {
   const navigate = useNavigate();
-  const { switchedOff, send, submitting, deleting, fetchReview, detail, reconnecting } = useStore(
+  const { switchedOff, send, changing, deleting, fetchReview, detail, reconnecting } = useStore(
     useShallow((s) => ({
       switchedOff: s.engine?.settings.feedback === "off",
       send: s.send,
-      submitting: s.isPending("review.send", review.id) || s.isPending("review.bed", review.id),
+      changing: s.isPending("review.submit", review.id) || s.isPending("review.bed", review.id) || s.isPending("review.add", review.id),
       deleting: s.isPending("review.delete", review.id),
       fetchReview: s.fetchReview,
       detail: s.reviewData[review.id],
@@ -201,7 +196,8 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
   );
   const [choice, chooseBed] = useState<BedChoice>();
   const bed = !switchedOff && choice?.id === detail?.bed?.id ? choice : undefined;
-  const [flagged, setFlagged] = useState<Set<string>>(new Set());
+  const [answers, setAnswers] = useState<Record<string, FrameLabel | null>>({});
+  const [adding, setAdding] = useState<{ req_id: string; ts: number; label: FrameLabel } | null>(null);
   const [removed, setRemoved] = useState<Set<string>>(new Set());
   const [ignoring, setIgnoring] = useState(false);
   const [enlarged, setEnlarged] = useState<ReviewFrame | null>(null);
@@ -209,43 +205,55 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
 
   useEffect(() => {
     if (!reconnecting) fetchReview(review.id);
-  }, [reconnecting, review.id, review.frames, Boolean(review.recording)]);
+  }, [reconnecting, review.id, review.frames, review.sent, Boolean(review.recording)]);
+
+  useEffect(() => {
+    if (!adding || detail?.req_id !== adding.req_id) return;
+    const arrived = detail.frames.find((frame) => frame.kind === "added" && frame.ts === adding.ts);
+    if (arrived) setAnswers((current) => ({ [arrived.id]: adding.label, ...current }));
+    setAdding(null);
+  }, [detail, adding]);
 
   const loaded = detail?.frames;
   const frames = loaded ?? [];
   const recordingBed = bed && detail?.bed?.capture_stage === "recording" ? detail.bed.ts : undefined;
   const kept = frames.filter((frame) => !removed.has(frame.id) && frame.ts !== recordingBed);
-  const removedTimes = frames.filter((frame) => removed.has(frame.id)).map((frame) => frame.ts);
-  if (detail?.bed) removedTimes.push(detail.bed.ts);
-  const count = kept.length + (bed ? 1 : 0);
+  const answerTo = (frame: ReviewFrame) => answers[frame.id] ?? null;
+  const labels = Object.fromEntries(kept.map((frame) => [frame.id, answerTo(frame)]).filter(([, label]) => label));
+  const count = Object.keys(labels).length + (bed ? 1 : 0);
   const over = count - FRAMES_PER_DAY;
-  const showsFailure = (frame: ReviewFrame) => (frame.kind === "added" && frame.label === "failure") !== flagged.has(frame.id);
   const list = `/monitors/${monitor.id}/review`;
   const scrubber = detail && detail.timeline.length > 1 && !switchedOff;
 
   const clearAll = () => {
-    setRemoved(new Set(frames.map((frame) => frame.id)));
+    setAnswers({});
+    setAdding(null);
     chooseBed(undefined);
   };
 
-  const submit = () =>
-    send({
-      cmd: "review.send",
-      id: review.id,
-      failures: kept.filter(showsFailure).map((frame) => frame.id),
-      removed: [...removed],
-      ...(bed && { bed }),
-    });
+  const add = (index: number, label: FrameLabel) => {
+    const ts = detail!.timeline[index][0];
+    const hidden = frames.find((frame) => removed.has(frame.id) && frame.ts === ts);
+    if (!hidden) {
+      const req_id = send({ cmd: "review.add", id: review.id, index, label });
+      if (req_id !== null) setAdding({ req_id, ts, label });
+      return;
+    }
+    setRemoved((current) => new Set([...current].filter((id) => id !== hidden.id)));
+    setAnswers((current) => ({ ...current, [hidden.id]: label }));
+  };
+
+  const submit = () => send({ cmd: "review.submit", id: review.id, labels, ...(bed && { bed }) });
 
   const picked = (
-    <section aria-label="Frames to send" className="flex min-h-0 flex-1 flex-col">
-      <ListHead title="Frames to send">
+    <section aria-label="Review frames" className="flex min-h-0 flex-1 flex-col">
+      <ListHead title="Review frames">
         {loaded && (
           <span className={`mono text-sm font-semibold ${over > 0 ? "text-warn" : ""}`}>
             {count} of {FRAMES_PER_DAY}
           </span>
         )}
-        {count > 1 && (
+        {count > 0 && (
           <button className="btn-inline" onClick={clearAll}>
             Clear all
           </button>
@@ -256,9 +264,9 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
           <div className={`h-full ${over > 0 ? "bg-warn" : "bg-accent"}`} style={{ width: `${Math.min(100, (count / FRAMES_PER_DAY) * 100)}%` }} />
         </div>
       )}
-      {loaded && over >= 0 && (
+      {loaded && over > 0 && (
         <p role="status" className="border-b border-line-0 px-4 py-2 text-sm text-warn">
-          {over > 0 ? `You can send ${FRAMES_PER_DAY} frames a day. Leave ${over} out to send this print.` : `You can send ${FRAMES_PER_DAY} frames a day. Leave one out to add another.`}
+          You can send up to {FRAMES_PER_DAY} frames a day. Clear {over} to continue.
         </p>
       )}
       {!loaded && (
@@ -268,7 +276,7 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
       )}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {detail && !switchedOff && <BedPhoto review={detail} selected={bed} choose={chooseBed} />}
-        {loaded && count === 0 && !detail?.bed && <p className="px-4 py-6 text-sm text-text-2">No frames picked. Add some from the recording.</p>}
+        {loaded && kept.length === 0 && <p className="px-4 py-6 text-sm text-text-2">No pictures left. You can add one from the recording.</p>}
         <ul className="relative grid grid-cols-2 xl:grid-cols-3">
           {kept.map((frame, index) => (
             <FrameCard
@@ -276,12 +284,11 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
               monitorId={monitor.id}
               reviewId={review.id}
               frame={frame}
-              context={contextSent(frame, removedTimes)}
               position={`Frame ${index + 1} of ${kept.length}`}
               pickedAs={pickedAs(frame, frames)}
-              failure={showsFailure(frame)}
-              onFlag={() => setFlagged((current) => flaggedWithItsStreak(current, frames, frame))}
-              onRemove={() => setRemoved((current) => toggled(current, frame.id))}
+              answer={answerTo(frame)}
+              onAnswer={(label) => setAnswers((current) => ({ ...current, [frame.id]: label }))}
+              onRemove={() => setRemoved((current) => new Set(current).add(frame.id))}
               onEnlarge={() => setEnlarged(frame)}
             />
           ))}
@@ -297,7 +304,8 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
         <RecordingScrubber
           review={detail}
           full={over >= 0}
-          onAdd={(index, label) => send({ cmd: "review.add", id: review.id, index, label })}
+          usedTimes={new Set([...kept.map((frame) => frame.ts), ...(recordingBed === undefined ? [] : [recordingBed])])}
+          onAdd={add}
           onBed={(index) => {
             send({ cmd: "review.bed", id: review.id, index });
             setColumn("picked");
@@ -310,8 +318,7 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
         <details className="text-sm text-text-2">
           <summary className="cursor-pointer py-1 hover:text-text-1 pointer-coarse:py-3">What's sent</summary>
           <ul className="mt-1.5 list-disc space-y-2 pl-5 leading-relaxed">
-            <li>Your selected frames and labels. Check the smaller pictures too. These show the print about 15 and
-              60 seconds earlier and go with the frame above them. Frames leading up to an alert have no extra pictures.</li>
+            <li>Your selected pictures and labels. The smaller pictures stay on your hub.</li>
             <li>The time, score and reason for picking each frame. Where available, this includes the model, runtime,
               crop status, consecutive count, printer status and progress.</li>
             <li>The print's score history, alert settings, any action PrintGuard took, whether you resumed a paused
@@ -321,8 +328,9 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
               print and each picture. Monitor names and camera URLs stay on your hub.</li>
           </ul>
           <p className="mt-2 leading-relaxed">
-            I store uploads privately in the EU and use them to train PrintGuard's detection models. The models
-            are open source under AGPL-3.0. Commercial licences help pay for hosting and development.
+            I store your pictures privately in the EU and use them to train PrintGuard's detection models.
+            The 3.3 models use a DINOv3 encoder under Meta's licence. I offer my part of each classifier
+            under AGPL-3.0-only or a separate commercial licence.
           </p>
           <p className="mt-2 leading-relaxed">
             The service sees your IP address and keeps a keyed hash until the next day to enforce the daily limit.
@@ -341,9 +349,12 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
       {reviewable(review) && (
         <>
           <div className="space-y-1 border-b border-line-0 px-4 py-3 text-sm">
-            <p className="text-text-1">
-              Click the flag on any frame where something went wrong, or × to leave a frame out.
-            </p>
+            {review.needs_review && (
+              <p role="status" className="text-warn">
+                Check the remaining pictures before sending. Anything you already sent is left out.
+              </p>
+            )}
+            <p className="text-text-1">Answer for each picture you want to send. Tap your answer again to clear it.</p>
             {review.recording && review.recording.expires !== null && (
               <p className="text-text-2">
                 This print's recording uses {megabytes(review.recording.bytes)}. It expires on {day(review.recording.expires)} or when you send or ignore the review.{" "}
@@ -359,7 +370,7 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
               label="Review sections"
               cells
               tabs={[
-                { id: "picked", label: `Picked · ${count}` },
+                { id: "picked", label: `Labelled · ${count}` },
                 { id: "scrubber", label: "Recording" },
               ]}
               value={column}
@@ -383,8 +394,8 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
             ) : (
               <span />
             )}
-            <button className="cell-action cell-action-primary" disabled={switchedOff || count === 0 || over > 0 || submitting} onClick={submit}>
-              Send {framesLabel(loaded ? count : review.frames)}{bed && <span className="block">Includes bed photo</span>}
+            <button className="cell-action cell-action-primary" disabled={switchedOff || count === 0 || over > 0 || changing} onClick={submit}>
+              Send{count > 0 && ` ${framesLabel(count)}`}{bed && <span className="block">Includes bed photo</span>}
             </button>
           </div>
         </>
@@ -417,7 +428,7 @@ function ReviewDetail({ monitor, review }: { monitor: Monitor; review: ReviewSum
         </Dialog>
       )}
       {enlarged && (
-        <SnapshotLightbox snapshotId={enlarged.id} onClose={() => setEnlarged(null)} caption={`${clock(enlarged.ts)} · ${(enlarged.score * 100).toFixed(0)}%`} />
+        <SnapshotLightbox snapshotId={enlarged.id} onClose={() => setEnlarged(null)} caption={`${clock(enlarged.ts)} · ${risk(enlarged.score)}`} />
       )}
     </div>
   );

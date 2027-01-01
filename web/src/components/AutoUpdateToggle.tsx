@@ -18,7 +18,8 @@ export function AutoUpdateToggle() {
       />
       <span className="block text-sm text-text-2">
         The app downloads updates and asks before restarting. If you don't answer within an hour, it waits
-        until no monitor is watching and no linked print is paused or preparing.
+        for monitoring to finish, including paused prints and printers preparing a job.
+        It also waits for benchmarks and model downloads.
       </span>
     </div>
   );

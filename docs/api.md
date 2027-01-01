@@ -147,7 +147,7 @@ Like the dashboard, `/api/v1` and `/mcp` enforce [host and origin checking](depl
 | `GET` | `/cameras` | List cameras with FPS stats, health and latest classification |
 | `GET` | `/cameras/{id}` | Single camera |
 | `GET` | `/cameras/{id}/frame` | Latest camera frame as `image/jpeg` (`404` if camera is on standby or offline) |
-| `POST` | `/classify` | Score any supplied JPEG or PNG (up to 32 MB / 50 MP) without registering a camera. Wide images are tiled into overlapping squares and return the highest-risk score. Standard runs its main detector alone here, with no history or alert checks. Over 32 MB returns `413`; over 50 MP or non-JPEG/PNG returns `400`. Runs up to 2 concurrently (shared with MCP), queues 8 more, returns `503` past that |
+| `POST` | `/classify` | Score a JPEG or PNG without registering a camera. The 3.3 models check the whole image with no previous frames. The 3.2 models return the highest score from overlapping squares. Standard 3.2 runs only its main detector. Files over 32 MB return `413`. Images over 50 MP or in other formats return `400`. REST and MCP share two slots and eight queue places. Further requests return `503` |
 | `GET` | `/prints` | List print library files with format, size, printer tags and slicer metadata |
 | `GET` | `/prints/{id}` | Single print file |
 | `GET` | `/prints/{id}/file` | Download the raw stored print file |
@@ -187,6 +187,8 @@ Like the dashboard, `/api/v1` and `/mcp` enforce [host and origin checking](depl
 | `POST` | `/prints?filename=` | Upload a sliced file (up to 512 MB raw body). Optional query params: `name`, comma-separated `printer_ids`, first-layer `nozzle` and `bed`. Rejects empty files or `.3mf` files with unsupported compression |
 | `PATCH` | `/prints/{id}` | Rename a print or update its `printer_ids` tags |
 | `DELETE` | `/prints/{id}` | Delete a print file |
+| `POST` | `/models/install` | `{"model":"standard-3.3"}` downloads and checks the files without switching models |
+| `POST` | `/models/cancel` | `{"run_id":"..."}` stops that download. Asking for the same model again resumes it |
 | `PATCH` | `/settings` | Update `notifiers`, `mqtt`, `model`, `inference_runtime`, `preheat`, `fault_grace_s`, `update_check` or `feedback`. Each field replaces its stored value while [keeping omitted secrets](#the-resource-model). Wrong types return `422`. Dashboard-only settings (theme, layout, plugin catalogue) aren't exposed here |
 | `POST` | `/notifiers/test` | `{"provider", "config"}` sends a test alert (fills blank secrets from the saved channel [for the same address](#the-resource-model)) |
 
@@ -196,16 +198,20 @@ Payload shapes for manage routes (every field is optional on `PATCH`):
 
 | Resource | Fields |
 |---|---|
-| Monitor | `name`, `camera_id`, `printer_id` (send `""` to unlink), `enabled` (Auto-detect), `threshold`, `consecutive`, `standard_vote` (boolean, used by Standard), `cooldown_s`, `on_defect`, `notify`, `pause_on_camera_loss`. Defaults and ranges in [Monitoring](monitoring.md#monitor-settings) |
+| Monitor | `name`, `camera_id`, `printer_id` (send `""` to unlink), `enabled` (Auto-detect), `sensitivity_by_model`, `threshold`, `consecutive`, `standard_vote` (boolean, used by Standard 3.2), `cooldown_s`, `on_defect`, `notify`, `pause_on_camera_loss`. Defaults and ranges in [Monitoring](monitoring.md#monitor-settings) |
 | New camera | `name` and `source` (`{"kind": "url", "url"}` for streams, or an object returned by `/cameras/discover`) |
 | Camera update | `name`, `brightness`, `contrast`, `sharpness`, `rotation` (`0`, `90`, `180` or `270`), `detect_fps`, `crop` (`{"x", "y", "w", "h"}` as fractions 0 to 1; full frame clears it) |
 | Printer | `name`, `provider`, `model`, `config` |
 | Print file update | `name`, `printer_ids` |
-| Settings | `notifiers` (keyed by channel ID), [`mqtt`](#home-assistant), `model` (`standard` by default, `light`, `legacy`), `inference_runtime` (`auto`, `litert`, `onnx`), `preheat` (list of `{"name", "nozzle", "bed"}`), `fault_grace_s` (30 to 900, clamped), `update_check` (boolean), `feedback` (`ask` or `off`) |
+| Settings | `notifiers` (keyed by channel ID), [`mqtt`](#home-assistant), `model` (an installed `standard-3.3`, `light-3.3` or `heavy-3.3`, or `standard` or `light` for 3.2), `inference_runtime` (`auto`, `litert`, `onnx`), `preheat` (list of `{"name", "nozzle", "bed"}`), `fault_grace_s` (30 to 900, clamped), `update_check` (boolean), `feedback` (`ask` or `off`) |
 
 Monitor thresholds/streaks/cooldown and camera brightness/contrast/sharpness/detect_fps/crop clamp out-of-range numbers and still return `200`; invalid `rotation` and out-of-range heater targets are rejected.
 
-A new monitor starts at 0.85 on Standard and 0.75 otherwise. Sending `consecutive` selects the streak rule unless the same request sets `standard_vote: true`. Standard checks the whole view under either rule.
+Both model routes return the `detection` section of [the hub state](#reading-detection-state). Wait for `downloads["standard-3.3"].installed` before sending `{"model":"standard-3.3"}` to `PATCH /settings`. You can start the first model during a print. To switch a running model, wait until the print finishes or stop the monitor.
+
+For 3.3 models, `sensitivity_by_model` maps each model ID to a level from 0 (Quietest) to 4 (Most sensitive). For example, `{"sensitivity_by_model":{"standard-3.3":2,"heavy-3.3":3}}` selects Balanced for Standard and More sensitive for Heavy. A `PATCH` leaves other models alone. Models without a saved level use the recommended one. Read `effective_threshold` for the current cut-off.
+
+The 3.2 models use `threshold` and `consecutive`. New monitors start at 0.85 on Standard 3.2 and 0.75 otherwise. Sending `consecutive` selects the streak rule unless you send `standard_vote: true` in the same request. Standard 3.2 checks the whole view under either rule.
 
 Check `integrations` and `notifiers` inside `GET /state` for the exact schema of every printer service and alert channel.
 
@@ -252,6 +258,7 @@ Arguments containing `NaN` or `Infinity` return a tool error, as do any REST err
 | `read` | `get_camera_frame`, `get_monitor_snapshot` (return native image content an AI agent can view directly; fail wherever their REST route returns `404`) |
 | `read` | `classify_frame` (scores a base64 JPEG/PNG up to 32 MB / 50 MP with no registered camera needed) |
 | `control` | `control_printer`, `heat_printer`, `set_detection`, `start_print` |
+| `manage` | `install_model`, `cancel_model_install`. Use `get_state` to check progress and `update_settings` to select the model |
 | `manage` | `add_monitor`, `update_monitor`, `remove_monitor`, `add_printer`, `update_printer`, `remove_printer`, `test_printer`, `add_camera`, `update_camera`, `remove_camera`, `discover_cameras`, `refresh_printer_cameras`, `update_print`, `remove_print`, `update_settings`, `test_notifier` |
 
 Uploading and downloading print files stay REST-only because of their raw binary bodies.
@@ -382,7 +389,21 @@ Every printer integration normalises to the same schema:
 
 ## Reading detection state
 
-Two small details are worth knowing up front: cameras carry raw per-frame classifications (`last_result`), while per-monitor scores and thresholded alerts live on monitors.
+In `GET /state`, `settings.model` is the saved choice. It defaults to `standard-3.3` on a new hub. Check `detection.loaded` to see which model is running. It stays `null` until you start a model. While it's `null`, the hub can't spot failures and `POST /classify` returns `400`.
+
+| Field | What it tells you |
+|---|---|
+| `stats.checks_per_second` | Frames checked per second across all cameras over the last three complete seconds |
+| `stats.checks_per_second_minute` | The same rate over the last 60 complete seconds. Both rates include idle time and use the available seconds after startup |
+| `stats.capacity_fps` | The [scheduler's estimate](architecture.md#scheduling-inference) based on recent latency |
+| `detection.downloads` | For each model ID, `installed`, `download_bytes` remaining, whether the download is `resumable`, `required_bytes` and `free_bytes`. A reason in `blocked` means you need more space |
+| `detection.install` | The last download you requested outside the benchmark, or `null`. Includes `model`, `run_id`, `progress` from 0 to 1, `status` (`downloading`, `done`, `cancelled` or `error`) and any `error` message |
+| `detection.benchmark_downloads` | `added_bytes` shows what each missing model adds to the test. Each entry in `choices` lists the `models`, their combined `download_bytes` and `required_bytes`, and whether the selection `fits` |
+| `detection.benchmark.candidates` | Tested setups in descending order of `checks_per_second` across the hub, before the live reserve. `full_ms` is the mean time for both checks and `longest_ms` the slowest frame |
+| `detection.benchmark.downloading` | Model ID while the benchmark downloads a model, otherwise `null` |
+| `detection.benchmark.skipped` | Each skipped `model`, its `reason` and, where relevant, the `provider`. When `status` is `error`, these reasons are from the failed test even if the results are from an earlier one |
+
+Read `last_result` on the camera for the model's prediction. Read the monitor for alerts at your chosen sensitivity.
 
 Camera object (`GET /cameras` and `GET /cameras/{id}`):
 
@@ -400,7 +421,7 @@ Camera object (`GET /cameras` and `GET /cameras/{id}`):
   "reason": null,                                           // failure reason if offline
   "last_result": {                                          // latest per-frame model output
     "prediction": "success",                                //   "success" | "failure" at 0.5
-    "defect_score": 0.08                                    //   model probability of a failing print
+    "defect_score": 0.08                                    //   risk score from 0 to 1
   },
   "brightness": 1.0, "contrast": 1.0, "sharpness": 0.0, "crop": null, "rotation": 0
 }
@@ -418,16 +439,19 @@ Monitor object (`GET /monitors` and `GET /monitors/{id}`):
   "name": "Left printer",
   "enabled": true,             // Auto-detect, or whether a monitor without a printer watches
   "override": null,            // true or false while started or stopped by hand
-  "threshold": 0.6,            // defect score cutoff for this monitor
-  "standard_vote": false,      // true uses the latest hit plus one of the previous two on Standard
+  "sensitivity_by_model": {"standard-3.3": 2},
+  "effective_threshold": 0.5,  // current cut-off
+  "threshold": 0.6,            // saved cut-off for 3.2 models
+  "standard_vote": false,      // Two out of three on Standard 3.2
   "consecutive": 3, "cooldown_s": 60,
   "on_defect": "pause",        // "none" | "pause" | "cancel"
   "notify": true,
   "pause_on_camera_loss": false, // pause the printer once a camera fault is announced
-  "detecting": true,           // switched on and its printer printing
-  "watching": true,            // detecting with a registered camera, so inferring right now
-  "result": {                  // latest score, or null before first inference
-    "score": 0.42, "ts": 1720000000.0
+  "wants_detection": true,     // the monitor should check this print, even if no model is running
+  "detecting": true,           // wants_detection with a model running
+  "watching": true,            // detecting with a registered camera
+  "result": {                  // latest live score, or null while waiting for a new one
+    "score": 0.42, "ts": 1720000000.0, "frame_ts": 1719999999.92
   },
   "alert": {                   // populated during an active defect, resets to null below threshold
     "score": 0.82, "action": "pause", "ts": 1720000000.0   // action: "none" | "pause" | "cancel" | "failed"
@@ -435,15 +459,21 @@ Monitor object (`GET /monitors` and `GET /monitors/{id}`):
 }
 ```
 
-`alert.action` is `"failed"` if the printer rejected or missed the pause/cancel. Inside `/state`, `alert` is omitted until the monitor's first alert.
+`alert.action` is `"failed"` if a pause or cancellation failed, including when PrintGuard couldn't check which print was running. In `/state`, `alert` is omitted until the monitor's first alert.
+
+If no second frame confirmed the fault, the alert has `"unconfirmed": true` and `"action": "none"`. In `GET /monitors/{id}/history`, only these snapshots have `snaps[].unconfirmed`.
 
 ### Prediction against defect score
 
 The [model](hardware.md#detection-models) scores each picture from 0 to 1. A higher score means the picture looks more like a failure. You can read the score in these places.
 
-- WebSocket `result` events (`{"event": "result", "monitor_id", "camera_id", "score", "prediction", "ms", "ts"}`, where `prediction` uses that monitor's `threshold`, throttled to 5 Hz per monitor)
+- WebSocket `result` events, up to five a second per monitor. Each includes `monitor_id`, `camera_id`, `score`, `prediction`, `ms`, `frame_ts` and `ts`. The prediction uses the monitor's `effective_threshold`.
 - `monitor.result` in `/monitors` and full `state` snapshots
 - `monitor.alert.score` once an alert triggers
 - The MQTT **Defect score** sensor (scaled 0 to 100)
+
+In both the event and `monitor.result`, `frame_ts` is the time of the picture and `ts` is when the hub scored it. Both are Unix timestamps in seconds. If the stream has no timestamp, the hub uses the capture time for `frame_ts`.
+
+`monitor.result` resets to `null` when the monitor stops watching, starts a new print or changes camera, printer, model or profile. History keeps the earlier scores.
 
 For a quick raw per-camera read, check `last_result.prediction` on `GET /cameras/{id}`. For a monitor's thresholded state, read the monitor object or subscribe to `result` events.

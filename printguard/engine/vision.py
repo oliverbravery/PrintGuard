@@ -23,48 +23,36 @@ ADJUST_BLOCK_PIXELS = 32768
 
 @dataclass(frozen=True)
 class Assets:
-    """How one model's frames are prepared and its output read.
+    """How to prepare a frame for Light or Standard 3.2.
 
     Attributes:
-        name: The model's name as people see it, such as ``Standard``.
         size: Side of the square the model takes, in pixels.
         resize_shortest: Length the shorter side is resized to before the centre crop.
-        grey: Whether frames are collapsed to luminance, as the model was trained on.
         mean: Per-channel normalisation mean.
         std: Per-channel normalisation spread.
-        prototypes: Class prototypes the model's embedding is compared against,
-            or None for a model that gives its own probability.
     """
 
-    name: str
     size: int
     resize_shortest: int
-    grey: bool
     mean: np.ndarray
     std: np.ndarray
-    prototypes: dict[str, np.ndarray] | None
 
 
-def assets_from_dicts(meta: dict[str, Any], protos: dict[str, list[float]] | None) -> Assets:
-    """Builds Assets from a model's parsed metadata.json and, for an embedding model, its prototypes.
+def assets_from_metadata(meta: dict[str, Any]) -> Assets:
+    """Reads the input size and normalisation values from a model's metadata.
 
     Args:
-        meta: Parsed model metadata document.
-        protos: Mapping of class name to prototype embedding, or None for a
-            model whose output is a probability.
+        meta: Parsed metadata.json.
 
     Returns:
-        Immutable Assets ready for preprocessing and classification.
+        The settings for preprocessing a frame.
     """
     pre = meta["preprocessing"]
     return Assets(
-        name=meta["name"],
         size=int(pre["center_crop_px"]),
         resize_shortest=int(pre["resize_shortest_edge_px"]),
-        grey=pre["color"] == "grey",
         mean=np.asarray(pre["normalise_mean"], dtype=np.float32),
         std=np.asarray(pre["normalise_std"], dtype=np.float32),
-        prototypes=None if protos is None else {k: np.asarray(v, dtype=np.float32) for k, v in protos.items()},
     )
 
 
@@ -73,8 +61,7 @@ def preprocess(rgb: np.ndarray, assets: Assets, *, whole: bool = False) -> np.nd
 
     Follows the torchvision eval transforms each model was trained with:
     ``Resize`` of the shortest edge through Pillow's bilinear filter, sized
-    and rounded as torchvision sizes it, then ``CenterCrop``, with the frame
-    collapsed to luminance first for a model trained on grey frames. Sampling
+    and rounded as torchvision sizes it, then ``CenterCrop``. Sampling
     single pixels instead hands each frame's sensor noise to the model, so a
     still scene's score jitters. Only the middle of the long side survives the
     crop, so no more than ``LONGEST_RATIO`` times the short side is resized,
@@ -98,10 +85,8 @@ def preprocess(rgb: np.ndarray, assets: Assets, *, whole: bool = False) -> np.nd
         left, top = (image.width - width) // 2, (image.height - height) // 2
         resized = tuple(assets.resize_shortest if side == short else int(assets.resize_shortest * side / short) for side in (width, height))
         image = image.resize(resized, Image.Resampling.BILINEAR, box=(left, top, left + width, top + height))
-    if assets.grey:
-        image = image.convert("L")
     left, top = (int(round((side - assets.size) / 2.0)) for side in image.size)
-    pixels = np.atleast_3d(np.asarray(image.crop((left, top, left + assets.size, top + assets.size)), dtype=np.float32) / 255.0)
+    pixels = np.asarray(image.crop((left, top, left + assets.size, top + assets.size)), dtype=np.float32) / 255.0
     return ((pixels - assets.mean) / assets.std).transpose(2, 0, 1)[np.newaxis].astype(np.float32)
 
 
@@ -146,18 +131,11 @@ def squares(rgb: np.ndarray) -> list[np.ndarray]:
     return [rgb[start : start + width] for start in square_starts(height, width)]
 
 
-def classify(output: np.ndarray, assets: Assets) -> dict[str, Any]:
-    """Reads a model's output as its probability that the frame shows a failing print.
-
-    A model with prototypes gives an embedding, scored with the softmax over
-    negative squared prototype distances the Prototypical Network was trained
-    with. Every other model gives its own calibrated probability. Either way
-    0.5 is the decision boundary, so the score reads as the model's own
-    confidence.
+def classify(output: np.ndarray) -> dict[str, Any]:
+    """Reads the probability that a frame shows a failed print.
 
     Args:
-        output: The model's first output for one frame.
-        assets: Prototypes to compare an embedding against.
+        output: The model's score for one frame.
 
     Returns:
         Dict with the verdict at the decision boundary and the defect score in [0, 1].
@@ -168,11 +146,7 @@ def classify(output: np.ndarray, assets: Assets) -> dict[str, Any]:
     """
     if not np.isfinite(output).all():
         raise ValueError("the model returned a non-finite output")
-    if assets.prototypes is None:
-        score = float(output)
-    else:
-        success, failure = (float(np.linalg.norm(output.astype(np.float64) - assets.prototypes[name])) for name in ("success", "failure"))
-        score = 0.5 * (1.0 + math.tanh((success - failure) * (success + failure) / 2))
+    score = float(output)
     return {"prediction": "failure" if score >= DECISION_BOUNDARY else "success", "defect_score": score}
 
 

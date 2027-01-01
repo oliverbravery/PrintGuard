@@ -3,6 +3,7 @@
 You can run PrintGuard locally without a printer. The [engine tests](tests/test_engine.py) use a fake hub and the [dashboard tests](web/tests) simulate its replies. See [Architecture](docs/architecture.md) for how the engine talks to the hub.
 
 - [Development setup](#development-setup)
+- [Model weights](#model-weights)
 - [Documentation is part of the change](#documentation-is-part-of-the-change)
 - [Regenerating the docs screenshots](#regenerating-the-docs-screenshots)
 - [Adding a printer integration](#adding-a-printer-integration)
@@ -13,6 +14,8 @@ You can run PrintGuard locally without a printer. The [engine tests](tests/test_
 - [What a merge does to the issues it fixes](#what-a-merge-does-to-the-issues-it-fixes)
 
 ## Development setup
+
+You can start the hub without a model. To check a print, open Detection in Settings and download one or use a [local copy](#model-weights).
 
 ```bash
 uv sync                              # Python engine + hub server
@@ -67,11 +70,38 @@ npx wrangler deploy --secrets-file <file>   # TOKEN_SECRET, REMINDER_TO and REMI
 
 Note that rotating `TOKEN_SECRET` issues fresh hub IDs and makes previously uploaded frames untraceable for [deletion requests](docs/feedback.md#having-your-frames-deleted). Also, because every request (even rejected ones) counts toward Cloudflare's free Worker quota, put a WAF rate-limiting rule on the route in the Cloudflare dashboard, and make sure the `ratelimits` namespace IDs in `wrangler.jsonc` aren't shared with another Worker.
 
-Finally, `web/launch/launch.spec.ts` runs an end-to-end smoke test against real builds: it spins up a fake MJPEG server with one healthy print and one failing print, registers both cameras and monitors, and confirms only the failing print triggers an alert. CI runs **launch** on PRs into `main` across the Docker container, macOS app (via Playwright WebKit) and Windows app (driving its real WebView2 window over DevTools via `PRINTGUARD_DEBUG_PORT`). The same job then installs the last release, seeds it with a user's data through `web/launch/upgrade.spec.ts`, updates it the ways users do (the new image, the new disk image, Setup.exe and a reinstall, and a Velopack update from a local feed) and checks every record survives. To run it locally against a fresh hub (with Chrome installed):
+The launch tests install Standard from a [local model feed](#model-weights) and watch two simulated cameras. Only the failing print should trigger an alert. CI runs them on Docker, macOS and Windows for PRs into `main`. The upgrade tests check saved data survives the update and a downloaded model still runs after a reinstall.
+
+To run the launch test, start an empty hub with the feed configured and run
 
 ```bash
 cd web && PRINTGUARD_URL=http://localhost:8000 npx playwright test --project=launch
 ```
+
+## Model weights
+
+I keep the weights on [GitHub Releases](https://github.com/oliverbravery/PrintGuard/releases/tag/models-3.3). Docker and desktop builds include the licences. Don't commit model files, training data or backups.
+
+When changing a model, commit [the terms for each file](models/LICENSE.md), the upstream notices and the new file sizes and SHA-256 hashes before publishing the weights.
+
+To test a release locally, put each model's files in its own folder under `exports/`. Keep the [paths from the licence](models/LICENSE.md#scope), including the two files Heavy shares with Standard.
+
+```bash
+uv run --locked scripts/stage_models.py /path/to/exports --feed build/model-feed
+PRINTGUARD_MODEL_FEED="$PWD/build/model-feed" uv run --locked printguard
+```
+
+The script checks the files and writes the release assets to a new folder. Try downloading and selecting a model from the dashboard. Restart the hub without the feed and check the model still runs.
+
+The tests use small stand-ins by default. To load and score with all five models, run
+
+```bash
+PRINTGUARD_TEST_WEIGHTS="$PWD/build/model-feed" uv run --locked pytest tests/test_model_store.py
+```
+
+When you're ready to publish, attach the files and notices to a separate draft for `models-3.3`. Mark it as a pre-release and leave Set as latest release off. Publish the models before the app's release checks so the launch tests can download them. Use a new tag if the files change.
+
+The `models` job runs `uv run --locked scripts/stage_models.py --published` before the launch tests on PRs into `main` and before publishing the Docker image. It checks GitHub's file sizes and SHA-256 hashes against the pins and looks for the licences and notices.
 
 ## Documentation is part of the change
 

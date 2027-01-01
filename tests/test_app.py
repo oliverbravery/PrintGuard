@@ -364,33 +364,76 @@ async def test_a_proxied_hub_answers_to_the_name_in_printguard_origins(monkeypat
         assert unlisted.status_code == 403 and "PRINTGUARD_ORIGINS=https://other.example.com" in unlisted.text
 
 
+def scored(monitor_id: str, ts: float, camera_id: str = "camera") -> dict:
+    return {"event": "result", "monitor_id": monitor_id, "camera_id": camera_id, "score": 0.5, "ts": ts}
+
+
+def snapshot(*results: dict, **fields) -> dict:
+    monitors = [{"id": result["monitor_id"], "camera_id": result["camera_id"], "result": {"score": result["score"], "ts": result["ts"]}} for result in results]
+    return {"event": "state", "monitors": monitors, **fields}
+
+
+async def drained(queue: ConflatedEventQueue) -> list[dict]:
+    events = []
+    while queue._events or queue._state or queue._results:
+        events.append(await queue.get())
+    return events
+
+
 async def test_event_queue_conflates_telemetry_without_dropping_ordered_events() -> None:
     queue = ConflatedEventQueue()
-    queue.put({"event": "state", "version": "old"})
-    queue.put({"event": "result", "monitor_id": "one", "score": 0.1})
-    queue.put({"event": "warning", "message": "camera stalled"})
-    queue.put({"event": "state", "version": "new"})
-    queue.put({"event": "result", "monitor_id": "one", "score": 0.9})
-    queue.put({"event": "result", "monitor_id": "two", "score": 0.4})
-    queue.put({"event": "state", "req_id": 7, "version": "command"})
-    queue.put({"event": "state", "version": "newest"})
+    warning, alert = {"event": "warning", "message": "camera stalled"}, {"event": "alert", "monitor_id": "one"}
+    command, newest = snapshot(scored("one", 2), scored("two", 2), req_id=7), snapshot(scored("one", 2), scored("two", 2))
+    queue.put(snapshot())
+    queue.put(scored("one", 1))
+    queue.put(warning)
+    queue.put(snapshot(scored("one", 1)))
+    queue.put(scored("one", 2))
+    queue.put(alert)
+    queue.put(scored("two", 2))
+    queue.put(command)
+    queue.put(newest)
+    queue.put(scored("two", 3))
 
-    assert await queue.get() == {"event": "warning", "message": "camera stalled"}
-    assert await queue.get() == {"event": "state", "req_id": 7, "version": "command"}
-    assert await queue.get() == {"event": "state", "version": "newest"}
-    assert await queue.get() == {"event": "result", "monitor_id": "one", "score": 0.9}
-    assert await queue.get() == {"event": "result", "monitor_id": "two", "score": 0.4}
+    assert await drained(queue) == [warning, alert, command, newest, scored("one", 2), scored("two", 3)]
+
+
+@pytest.mark.parametrize("fields", [{}, {"req_id": 7}])
+@pytest.mark.parametrize(
+    "latest",
+    [
+        pytest.param([], id="monitor removed"),
+        pytest.param([scored("one", 2)], id="newer score"),
+        pytest.param([scored("one", 1, "another camera")], id="camera changed"),
+    ],
+)
+async def test_a_result_superseded_by_a_state_is_not_delivered_after_it(fields, latest) -> None:
+    queue = ConflatedEventQueue()
+    state = snapshot(*latest, **fields)
+    queue.put(scored("one", 1))
+    queue.put(state)
+    assert await drained(queue) == [state]
+
+
+async def test_a_model_change_drops_waiting_results_and_keeps_later_ones() -> None:
+    queue = ConflatedEventQueue()
+    monitors = [{"id": key, "camera_id": "camera", "result": None} for key in ("one", "two")]
+    changed = {"event": "state", "req_id": 7, "monitors": monitors}
+    queue.put(scored("one", 1))
+    queue.put(scored("two", 1))
+    queue.put(changed)
+    queue.put(scored("one", 2))
+    assert await drained(queue) == [changed, scored("one", 2)]
 
 
 async def test_a_tick_state_queued_before_a_commands_state_is_not_delivered_after_it() -> None:
     queue = ConflatedEventQueue()
-    queue.put({"event": "state", "version": "before the command"})
-    queue.put({"event": "state", "req_id": 7, "version": "command"})
-    queue.put({"event": "warning", "message": "camera stalled"})
+    command, warning = snapshot(req_id=7), {"event": "warning", "message": "camera stalled"}
+    queue.put(snapshot())
+    queue.put(command)
+    queue.put(warning)
 
-    assert await queue.get() == {"event": "state", "req_id": 7, "version": "command"}
-    assert await queue.get() == {"event": "warning", "message": "camera stalled"}
-    assert queue._state is None and not queue._events
+    assert await drained(queue) == [command, warning]
 
 
 async def test_a_queue_nobody_is_reading_fails_its_reader_instead_of_growing() -> None:

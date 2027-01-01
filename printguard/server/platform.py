@@ -15,27 +15,31 @@ import sys
 import threading
 import time
 import zlib
+from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
 from fractions import Fraction
 from functools import partial
 from importlib import metadata
 from pathlib import Path
-from typing import Any, AsyncIterable, Callable
+from typing import Any, AsyncIterable, Callable, Iterator
 from urllib.parse import urlsplit
 
 import av
 import httpx
 import numpy as np
 import websockets
+from av.codec.context import Flags
 from av.video.reformatter import VideoReformatter
-from ..engine import logs
+from ..engine import detector, logs
 from ..engine.adapters import redirect_message
 from ..engine.platform import CAMERA_OPEN_WAIT_S as OPEN_WAIT_S
 from ..engine.platform import PLUGIN_HEADER, Frame, Notice, Redirects, Updater
 from ..engine.reports import scrub_url, url_secrets
 from .bambu_camera import open_bambu_jpeg_stream
+from .benchmark import Benchmark
 from .events import parse_json, require_finite
-from .inference import Inference
+from .inference import DetectorInference, Inference, default_config
 from .mediamtx import MediaMTX, pull_source
+from .model_store import ModelStore
 from .plugins import WasmPluginRuntime
 from .public_network import PublicOnlyTransport, connect_to_public
 from .publish import H264Push
@@ -333,6 +337,26 @@ def _decodable_video_stream(container: Any) -> Any:
     return stream
 
 
+def _dated_frames(container: Any, stream: Any) -> Iterator[av.VideoFrame]:
+    """Carries MediaMTX's producer reference time through the decoder.
+
+    H.264 can return pictures in a different order from the packets that
+    carried them. FFmpeg copies the packet's date to the right picture.
+
+    Args:
+        container: The open camera feed.
+        stream: The video track to decode.
+
+    Yields:
+        Pictures with the stream time in seconds in ``opaque``, or None there
+        if the packet had no date.
+    """
+    for packet in container.demux(stream):
+        if packet.has_sidedata("prft"):
+            packet.opaque = struct.unpack_from("=q", packet.get_sidedata("prft"))[0] / 1e6
+        yield from packet.decode()
+
+
 class AVSource:
     """Continuously decodes a stream, keeping only the freshest frame.
 
@@ -494,11 +518,12 @@ class AVSource:
         a disconnect: the open session is kept and the read retried, rather than
         torn down and reconnected as a network drop would be.
         """
+        stream.codec_context.flags |= Flags.copy_opaque
         warmup_until = time.monotonic() + MEASURE_WARMUP_S
         samples: list[float] = []
         while not self._stop:
             try:
-                for frame in container.decode(stream):
+                for frame in _dated_frames(container, stream):
                     if self._stop or not self._demanded():
                         return
                     if self._container_format is not None:
@@ -548,7 +573,8 @@ class AVSource:
         with self._converting:
             if self._latest_rgb is not None and self._latest_rgb.seq == seq:
                 return self._latest_rgb
-            result = Frame(rgb=self._reformatter.reformat(frame, format="rgb24", threads=1).to_ndarray(), seq=seq, ts=ts)
+            rgb = self._reformatter.reformat(frame, format="rgb24", threads=1).to_ndarray()
+            result = Frame(rgb=rgb, seq=seq, ts=ts, stream_ts=frame.opaque)
             if self._latest is latest:
                 self._latest_rgb = result
             return result
@@ -755,7 +781,6 @@ class ServerPlatform:
 
     def __init__(
         self,
-        model_dir: Path,
         data_dir: Path,
         mediamtx_api: str,
         mediamtx_rtsp: str,
@@ -771,11 +796,13 @@ class ServerPlatform:
         prepare_data_directory(data_dir)
         prepare_data_directory(data_dir / "prints")
         self.files = DiskFileStore(data_dir / "prints")
-        self._model_dir = model_dir
-        self._inference: Inference | None = None
+        self._data_dir = data_dir
+        self._model_store = ModelStore(data_dir)
+        self._benchmark = Benchmark(data_dir, self._model_store)
+        self._inference: Inference | DetectorInference | None = None
         self.workers = 1
-        self.inference_device = "Initialising"
-        self.inference_runtime = "Initialising"
+        self.inference_device = ""
+        self.inference_runtime = ""
         self._client = httpx.AsyncClient(follow_redirects=True)
         self._public_client = httpx.AsyncClient(transport=PublicOnlyTransport())
         self._mediamtx_client = httpx.AsyncClient(trust_env=False)
@@ -783,7 +810,7 @@ class ServerPlatform:
         self.secrets = frozenset(url_secrets(mediamtx_api) | url_secrets(mediamtx_rtsp) | url_secrets(mediamtx_hls) | set((mediamtx_login or ())[1:]))
         self._sources: dict[str, AVSource] = {}
         self._closing: dict[str, AVSource] = {}
-        self._notices: list[Notice] = []
+        self._notices = [Notice(damage)] if (damage := self._model_store.damage_at_start) else []
         self._state_file = StateFile(
             data_dir / "state.json", lambda message, recovered: self._notices.append(Notice(message, recovered))
         )
@@ -792,31 +819,58 @@ class ServerPlatform:
         if self.plugin_runtime is None:
             logger.warning("plugins are disabled by PRINTGUARD_PLUGINS=off")
 
-    async def configure(self, settings: dict[str, Any]) -> None:
-        """Loads the detection model the settings name on the requested runtime.
+    async def configure(self, settings: dict[str, Any], *, swapping: AbstractAsyncContextManager[None] = nullcontext()) -> None:
+        """Loads the detection model the settings name, then swaps it in.
 
-        The model it replaces is closed once every frame already sent to it
-        has come back, including one a ``classify`` call made outside the scheduler.
+        Whatever is running stays in use until the new model has loaded, and
+        for good if it fails to. The one it replaces is closed once every frame
+        already sent to it has come back, including one a ``classify`` call
+        made outside the scheduler.
+
+        Args:
+            settings: The engine's settings. ``inference`` is the configuration
+                a detector runs on, or None for the default one, and
+                ``inference_runtime`` chooses the runtime of the other models.
+            swapping: Held around the swap alone, once the model has loaded. If
+                it refuses by raising, nothing is switched.
         """
-        runtime = settings["inference_runtime"]
-        inference = await asyncio.to_thread(Inference, self._model_dir / settings["model"], runtime)
-        previous = self._inference
-        self._inference = inference
-        self.workers = inference.workers
-        self.inference_device = inference.device
-        self.inference_runtime = inference.runtime
+        try:
+            inference = await asyncio.to_thread(self._load, settings)
+        except Exception:
+            await asyncio.to_thread(self._model_store.refresh)
+            raise
+        try:
+            async with swapping:
+                previous, self._inference = self._inference, inference
+                self.workers = inference.workers
+                self.inference_device = inference.device
+                self.inference_runtime = inference.runtime
+        except BaseException:
+            await asyncio.to_thread(inference.close)
+            raise
+        self._notices += [Notice(message) for message in inference.skipped]
         if previous is not None:
             await previous.drained()
-            previous.close()
-        self._notices += [Notice(message) for message in inference.skipped]
+            await asyncio.to_thread(previous.close)
         logger.info(
-            "inference ready: the %s model on %s via %s (%d workers, %.0f fps)",
-            inference.assets.name,
-            self.inference_device,
-            self.inference_runtime,
-            self.workers,
-            inference.capacity_fps,
+            "inference ready: the %s model on %s via %s (%d workers%s)",
+            inference.name,
+            inference.device,
+            inference.runtime,
+            inference.workers,
+            f", {inference.capacity_fps:.0f} fps" if inference.capacity_fps else "",
         )
+
+    def default_inference(self, profile: str) -> dict[str, Any]:
+        """Gives the CPU configuration this computer runs a detector on by default, with the profile asked for."""
+        return {**default_config(), "profile": profile}
+
+    def _load(self, settings: dict[str, Any]) -> Inference | DetectorInference:
+        """Loads the model the settings name, on exactly the configuration they give if there is one."""
+        model = settings["model"]
+        if model not in detector.MODELS:
+            return Inference(self._data_dir, model, settings["inference_runtime"])
+        return DetectorInference(self._data_dir, model, settings.get("inference") or default_config())
 
     async def close(self) -> None:
         """Writes any state still queued, then releases the HTTP clients and the inference workers once a runtime is up."""
@@ -825,7 +879,7 @@ class ServerPlatform:
         await self._public_client.aclose()
         await self._mediamtx_client.aclose()
         if self._inference is not None:
-            self._inference.close()
+            await asyncio.to_thread(self._inference.close)
 
     def take_notices(self) -> list[Notice]:
         """Hands over what the hub has had to work around since the last call."""
@@ -841,8 +895,58 @@ class ServerPlatform:
         return await self._inference.confirm(rgb)
 
     async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
-        """Scores a frame with the loaded model through the selected hardware provider."""
+        """Scores a frame on its own with the loaded model.
+
+        A detector's two stages both run on the model loaded when the call was
+        made, whatever is switched in between them.
+        """
         return await self._inference.infer(rgb)
+
+    def pinned(self) -> AbstractContextManager[Inference | DetectorInference]:
+        """Holds the loaded model for a request of several frames, open until the last is scored."""
+        return self._inference.in_flight()
+
+    async def run_stage(self, index: int, rgb: np.ndarray) -> np.ndarray:
+        """Runs one stage of the loaded detector and returns its raw output as a flat vector."""
+        return await self._inference.run_stage(index, rgb)
+
+    def detection_info(self) -> dict[str, Any]:
+        """Returns model availability, remaining download sizes and the last benchmark."""
+        return {
+            "downloads": self._model_store.status(),
+            "benchmark_downloads": self._model_store.benchmark_downloads(),
+            "benchmark": self._benchmark.snapshot(),
+        }
+
+    async def install_model(self, model: str, progress: Callable[[float], None]) -> None:
+        """Downloads and verifies missing files. A cancelled download can resume.
+
+        Args:
+            model: The model to install.
+            progress: Called with the fraction downloaded so far.
+        """
+        await self._model_store.install(model, progress)
+
+    async def benchmark(
+        self, install: list[str], progress: Callable[[dict[str, Any]], None]
+    ) -> dict[str, Any]:
+        """Measures the detectors on this hardware, ending cleanly if it is cancelled.
+
+        Args:
+            install: The models to download first if they are missing.
+            progress: Called with each partial result.
+
+        Returns:
+            The finished benchmark.
+        """
+        return await self._benchmark.run(install, progress)
+
+    def rescan_models(self) -> None:
+        """Checks the files again and drops results for models removed from disk."""
+        try:
+            self._model_store.rescan()
+        finally:
+            self._benchmark.drop_missing()
 
     async def discover_cameras(self) -> list[dict[str, Any]]:
         """Lists the host's video devices and active MediaMTX paths as attachable sources.

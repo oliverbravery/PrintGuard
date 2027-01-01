@@ -1,7 +1,9 @@
-import { Bug, Camera, CircleHelp, Layers, type LucideIcon, Printer, ScanEye, Settings } from "lucide-react";
+import { Bug, Camera, CircleHelp, Layers, type LucideIcon, Printer, ScanEye, Settings, TriangleAlert } from "lucide-react";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { Link, Outlet, useLocation } from "react-router";
+import { speedReadouts } from "../detection";
+import { COPY } from "../detectionCopy";
 import { useStore } from "../store";
 import { applyTheme, GLASS, nextScheme } from "../theme";
 import { useTopModal } from "./Dialog";
@@ -82,20 +84,19 @@ function Dock() {
 function Readouts() {
   const stats = useStore((s) => s.engine?.stats);
   if (!stats) return null;
+  const compute = stats.inference_device || "none";
   return (
     <div className="topbar-readouts">
-      <Link to="/settings/detection" className="topbar-readout topbar-compute" aria-label={`Compute: ${stats.inference_device}. Choose the detection model and runtime`}>
-        <span>{stats.inference_device.toLowerCase()}</span>
+      <Link to="/settings/detection" className="topbar-readout topbar-compute" aria-label={`Compute: ${compute}. Choose the detection model and runtime`}>
+        <span>{compute.toLowerCase()}</span>
         <span className="label">Compute</span>
       </Link>
-      <div className="topbar-readout">
-        <span>{stats.capacity_fps.toFixed(1)} fps</span>
-        <span className="label">Capacity</span>
-      </div>
-      <div className="topbar-readout">
-        <span>{stats.infer_ms.toFixed(0)} ms</span>
-        <span className="label">Latency</span>
-      </div>
+      {speedReadouts(stats).map(({ label, value }) => (
+        <div key={label} className={`topbar-readout ${label === "Latency" ? "topbar-latency" : ""}`}>
+          <span>{value}</span>
+          <span className="label">{label}</span>
+        </div>
+      ))}
     </div>
   );
 }
@@ -127,7 +128,7 @@ function ThemeCell() {
   return (
     <>
       <button
-        className="topbar-cell tuner-anchor max-w-40 max-lg:hidden"
+        className="topbar-cell tuner-anchor max-lg:hidden"
         aria-label={`Theme: ${name}. Switch theme`}
         onClick={() => {
           const next = nextScheme(theme);
@@ -147,15 +148,15 @@ function TopBar() {
   const reconnecting = useStore((s) => s.reconnecting);
   const openDialog = useStore((s) => s.openDialog);
   return (
-    <header className="topbar">
+    <header className="topbar" data-reconnecting={reconnecting ? "" : undefined}>
       <Link to="/" className="topbar-brand">
-        <Wordmark size="text-base" />
+        <Wordmark size="" />
       </Link>
       <TopNav />
       <span role="status" className="topbar-status">
-        {reconnecting && <span className="boot-cursor truncate px-4">Reconnecting</span>}
+        {reconnecting && <span className="boot-cursor truncate">Reconnecting</span>}
       </span>
-      <Readouts />
+      {!reconnecting && <Readouts />}
       <VersionCell />
       <ThemeCell />
       <button className="topbar-cell topbar-icon" aria-label="Open the guide" title="Guide" onClick={() => openDialog("guide")}>
@@ -165,6 +166,25 @@ function TopBar() {
         <Bug size={18} aria-hidden />
       </button>
     </header>
+  );
+}
+
+function NoModelBanner() {
+  const missing = useStore((s) => s.engine?.detection.loaded === null);
+  return (
+    <div role="status" className="shrink-0">
+      {missing && (
+        <p className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 border-b border-rule bg-warn/10 px-4 py-2 text-sm font-semibold">
+          <span className="flex items-center gap-2">
+            <TriangleAlert size={16} aria-hidden className="shrink-0 text-warn" />
+            {COPY.noModel}
+          </span>
+          <Link to="/settings/detection" className="btn-inline">
+            {COPY.noModelAction}
+          </Link>
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -245,6 +265,7 @@ export function Shell() {
         Skip to content
       </a>
       <TopBar />
+      <NoModelBanner />
       <main id="main" tabIndex={-1} className="app-main">
         <Outlet />
       </main>

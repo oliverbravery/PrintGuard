@@ -1,6 +1,9 @@
 import { useState } from "react";
 import ReactCrop, { type PercentCrop } from "react-image-crop";
 import { useFocusKept } from "../a11y";
+import { CROP_COPY } from "../detectionCopy";
+import { isDetector } from "../models";
+import { useStore } from "../store";
 import type { Camera, Crop } from "../types";
 import { Feed } from "./Feed";
 
@@ -75,14 +78,16 @@ export function CropEditor({
   onChange: (crop: Crop | null) => void;
 }) {
   const crop = camera.crop ?? null;
+  const wholeView = useStore((s) => Boolean(s.engine && isDetector(s.engine.settings.model)));
   const [editing, setEditing] = useState(false);
   const controls = useFocusKept<HTMLDivElement>();
   const [draft, setDraft] = useState<PercentCrop | null>(null);
   const [freeform, setFreeform] = useState(false);
   const aspect = frameAspect(frame, camera.rotation);
-  const watched = toPercent(crop ?? squareIn(WHOLE_FRAME, aspect));
-  const region = editing && draft ? fromPercent(draft) : (crop ?? squareIn(WHOLE_FRAME, aspect));
-  const squares = crop || editing ? scoredSquares(region, aspect) : [region];
+  const uncropped = wholeView ? WHOLE_FRAME : squareIn(WHOLE_FRAME, aspect);
+  const watched = toPercent(crop ?? uncropped);
+  const region = editing && draft ? fromPercent(draft) : (crop ?? uncropped);
+  const squares = !wholeView && (crop || editing) ? scoredSquares(region, aspect) : [region];
 
   const measureFrame = (size: FrameSize) => {
     onFrame(size);
@@ -96,7 +101,7 @@ export function CropEditor({
           className={`ReactCrop--no-animate select-none ${editing ? "touch-none" : ""}`}
           style={{ display: "block", width: `min(100cqw, ${aspect * 100}cqh)` }}
           crop={editing && draft ? draft : watched}
-          aspect={freeform ? undefined : 1}
+          aspect={wholeView || freeform ? undefined : 1}
           minWidth={MIN_SIZE_PX}
           keepSelection
           disabled={!editing}
@@ -130,24 +135,26 @@ export function CropEditor({
       </div>
       {editing && (
         <div className="flex flex-wrap items-center gap-2 border-t border-line-0 px-4 py-2">
-          <div role="group" aria-label="Crop shape" className="flex flex-1 gap-1">
-            {[false, true].map((shape) => (
-              <button
-                key={String(shape)}
-                className="btn-inline"
-                aria-pressed={freeform === shape}
-                onClick={() => {
-                  setFreeform(shape);
-                  if (shape) return;
-                  const square = squareIn(region, aspect);
-                  setDraft(toPercent(square));
-                  onChange(square);
-                }}
-              >
-                {shape ? "Freeform" : "Square"}
-              </button>
-            ))}
-          </div>
+          {!wholeView && (
+            <div role="group" aria-label="Crop shape" className="flex flex-1 gap-1">
+              {[false, true].map((shape) => (
+                <button
+                  key={String(shape)}
+                  className="btn-inline"
+                  aria-pressed={freeform === shape}
+                  onClick={() => {
+                    setFreeform(shape);
+                    if (shape) return;
+                    const square = squareIn(region, aspect);
+                    setDraft(toPercent(square));
+                    onChange(square);
+                  }}
+                >
+                  {shape ? "Freeform" : "Square"}
+                </button>
+              ))}
+            </div>
+          )}
           <button
             className="btn-inline"
             onClick={() => {
@@ -162,13 +169,15 @@ export function CropEditor({
           </button>
         </div>
       )}
-      {editing && freeform && (
+      {editing && freeform && !wholeView && (
         <p role="status" className="border-t border-line-0 px-4 py-2 text-xs leading-snug text-warn">
           Square crops generally catch defects better than wide ones. Freeform crops still work, though accuracy can drop a bit.
         </p>
       )}
       <p role="status" className="border-t border-line-0 px-4 py-2 text-xs leading-snug text-text-2">
-        {!crop && !editing
+        {wholeView
+          ? crop || editing ? CROP_COPY.set : CROP_COPY.none
+          : !crop && !editing
           ? "Until you set a crop, the model only watches this centre square. Crop tightly around your build plate for the best results."
           : squares.length > 1
             ? `The model splits this wide crop into ${squares.length} overlapping squares, which takes ${squares.length}x the work. Keep it tight around the print.`

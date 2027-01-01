@@ -397,7 +397,7 @@ Register listeners with `plugin.on(name, handler)` (or `pg.on(name, handler)` in
 | `answer` | Reply to your `ctx.call` | `tag`, `from`, `channel`, `body` | `link:consume` |
 | `message` | Broadcast from a consumed plugin channel | `from`, `channel`, `body` | `link:consume` |
 | `result` | Inference result (up to 5 Hz per monitor) | `monitor_id`, `camera_id`, `score`, `prediction`, `ms`, `ts` | `state:read` |
-| `alert` | Sustained defect triggered | `monitor_id`, `score`, `action`, `ts` | `state:read` |
+| `alert` | Defect alert | `monitor_id`, `score`, `action`, `ts` | `state:read` |
 | `warning` | Watchdog fault or recovery | `monitor_id`, `message`, `recovered` | `state:read` |
 | `device` | Printer status/temp/progress changed | `printer_id`, `status`, `progress`, `job`, `remaining_s`, `nozzle`, `bed`, `outcome`, optional `layer` and `layers` | `state:read` |
 | `error` | Hub-level error (command errors go only to their caller) | `message` | `state:read` |
@@ -406,7 +406,9 @@ Register listeners with `plugin.on(name, handler)` (or `pg.on(name, handler)` in
 
 Registering a second handler for the same event name replaces the first. `plugin.js` and `worker.js` receive `(event, ctx)`; `panel.html` receives `(event)`.
 
-Note that `result` fires on every raw inference before streak/threshold logic, so if you react directly to `result`, track consecutive hits in `ctx.store` if you don't want single-frame spikes:
+Read `action` on `alert` to see whether PrintGuard paused the printer. A high `result` score alone can't tell you that.
+
+For your own rule, compare `result` scores with the monitor's `effective_threshold` and count consecutive hits in `ctx.store`. Reading the monitor needs `state:read`. The `threshold` field holds the saved setting for 3.2 models.
 
 ```js
 plugin.on("result", (event, ctx) => {

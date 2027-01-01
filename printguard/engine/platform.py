@@ -7,6 +7,7 @@ disk. Those services live behind these protocols, implemented by the hub in
 
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterable, AsyncIterator, Awaitable, Callable, Literal, Protocol
 
@@ -55,11 +56,13 @@ class Frame:
         seq: Monotonic identity of the frame; equal seq means equal frame,
             which the scheduler uses to never infer the same frame twice.
         ts: Capture wall-clock time in seconds.
+        stream_ts: Time of the picture in the stream, in Unix seconds, if available.
     """
 
     rgb: np.ndarray
     seq: float
     ts: float
+    stream_ts: float | None = None
 
 
 @dataclass
@@ -227,7 +230,23 @@ class Updater(Protocol):
         ...
 
 
-class Platform(Protocol):
+class Scorer(Protocol):
+    """Scores frames, on whichever model is loaded or on one held for a whole request."""
+
+    async def screen(self, rgb: np.ndarray) -> bool:
+        """Checks whether the frame needs Standard’s main detector."""
+        ...
+
+    async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
+        """Runs the model on an RGB frame and returns a classify() result.
+
+        A detector scores it as the first frame of a print, both stages on the
+        model that was loaded when this was called.
+        """
+        ...
+
+
+class Platform(Scorer, Protocol):
     """Runtime services the engine needs but cannot implement portably."""
 
     host: str
@@ -264,8 +283,79 @@ class Platform(Protocol):
     login in the address of an external video server. The engine scrubs them
     from every message and report."""
 
-    async def configure(self, settings: dict[str, Any]) -> None:
-        """Loads the detection model and runtime the settings name before inference starts."""
+    async def configure(self, settings: dict[str, Any], *, swapping: AbstractAsyncContextManager[None] = ...) -> None:
+        """Loads the detection model and runtime the settings name, keeping the working one if that fails.
+
+        The working one keeps scoring frames while the new one loads.
+
+        Args:
+            settings: The engine's settings. ``inference`` is the configuration
+                a detector runs on, or None for the platform's own choice.
+            swapping: Entered once the new model has loaded and left once it has
+                taken over, with nothing awaited in between. It refuses the swap
+                by raising, which is raised here too.
+        """
+        ...
+
+    def default_inference(self, profile: str) -> dict[str, Any]:
+        """Gives the configuration a detector runs on until a benchmarked one is applied.
+
+        Args:
+            profile: The detector profile it is to run with.
+
+        Returns:
+            A whole ``inference`` setting, which ``configure`` takes.
+        """
+        ...
+
+    def pinned(self) -> AbstractContextManager[Scorer]:
+        """Holds the loaded model for a request of several frames, whatever is swapped in meanwhile."""
+        ...
+
+    async def run_stage(self, index: int, rgb: np.ndarray) -> np.ndarray:
+        """Runs one stage of the loaded detector on a whole frame.
+
+        Args:
+            index: 0 for the check every frame gets, 1 for the full one.
+            rgb: The transformed frame.
+
+        Returns:
+            The stage's raw output as a flat vector, for ``detector.Detector``.
+        """
+        ...
+
+    def detection_info(self) -> dict[str, Any]:
+        """Returns model availability and benchmark results from memory.
+
+        ``downloads`` reports the remaining bytes and free space for each
+        model. ``benchmark_downloads`` counts shared files once per selection.
+        The running benchmark names the model it's downloading.
+        """
+        ...
+
+    async def install_model(self, model: str, progress: Callable[[float], None]) -> None:
+        """Downloads missing files on request. Cancelling keeps the partial download.
+
+        Args:
+            model: The model to install.
+            progress: Called with the fraction downloaded so far.
+        """
+        ...
+
+    async def benchmark(self, install: list[str], progress: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+        """Measures the detectors on this hardware, stopping when its task is cancelled.
+
+        Args:
+            install: Model IDs the user authorised the hub to download.
+            progress: Called with what has changed as the benchmark goes on.
+
+        Returns:
+            The finished benchmark, which ``detection_info`` holds too.
+        """
+        ...
+
+    def rescan_models(self) -> None:
+        """Checks for changes to the model files on disk. Run this off the event loop."""
         ...
 
     def take_notices(self) -> list[Notice]:
@@ -277,16 +367,8 @@ class Platform(Protocol):
         """
         ...
 
-    async def screen(self, rgb: np.ndarray) -> bool:
-        """Checks whether the frame needs Standard’s main detector."""
-        ...
-
     async def confirm(self, rgb: np.ndarray) -> float:
         """Finds the highest alert threshold the whole view supports for a possible Standard alert."""
-        ...
-
-    async def infer(self, rgb: np.ndarray) -> dict[str, Any]:
-        """Runs the model on an RGB frame and returns a classify() result."""
         ...
 
     async def discover_cameras(self) -> list[dict[str, Any]]:
