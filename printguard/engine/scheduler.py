@@ -30,7 +30,7 @@ import numpy as np
 from . import logs, vision
 from .platform import Frame, Platform, Scorer
 from .registry import Camera, CameraRegistry
-from .watchdog import Supports, Watch
+from .watchdog import Capture, Supports
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +40,8 @@ STALE_RETRY_S = 0.1
 CATCH_UP_INTERVALS = 4
 ERROR_THROTTLE_S = 30.0
 
-Watching = Callable[[Camera], dict[str, Watch]]
-Evaluate = Callable[[Camera, np.ndarray, dict[str, Watch]], Awaitable[tuple[dict[str, Any], Supports]]]
+Watching = Callable[[Camera], dict[str, Capture]]
+Evaluate = Callable[[Camera, np.ndarray, dict[str, Capture]], Awaitable[tuple[dict[str, Any], Supports]]]
 ResultSink = Callable[[Camera, Frame, dict[str, Any], Supports], Awaitable[None]]
 ErrorSink = Callable[[str], None]
 

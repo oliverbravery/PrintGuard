@@ -16,7 +16,7 @@ The models are separate downloads. You can [copy your 3.2 model across](docs/dep
 
 - Standard 3.3 caught 39.6% more failures than Standard 3.2 and flagged 42.1% fewer good prints on my saved prints.
 - Light 3.3 caught 50.5% of failures on the same prints. Light and Standard 3.2 are still under Previous models.
-- One frame can trigger an alert on the 3.3 models. PrintGuard needs [a second frame](docs/monitoring.md#how-a-defect-becomes-an-alert) to confirm a failure before pausing or cancelling. History shows which alerts went unconfirmed.
+- One frame can trigger an alert on the 3.3 models. PrintGuard needs [a second frame](docs/monitoring.md#how-a-defect-becomes-an-alert) to confirm a failure before pausing or cancelling. If the camera drops out before then, it needs two fresh frames. History shows which alerts went unconfirmed.
 - After waiting for a frame or plugin, PrintGuard checks the same print is still running. If the job name disappears, it retries and sends no command unless the same name comes back.
 - The hub downloads the models you choose from GitHub Releases and keeps them in your data folder. All three 3.3 models are [built with DINOv3](models/LICENSE.md).
 - The hub still starts if a model file is damaged or unreadable. You can download that model again under Detection in Settings.

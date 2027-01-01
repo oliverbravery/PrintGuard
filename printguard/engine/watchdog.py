@@ -17,7 +17,7 @@ import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Coroutine, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Coroutine, Iterable, NamedTuple
 
 from . import logs, verification
 from .bounds import clamp
@@ -145,6 +145,7 @@ class Watch:
         deadline: The time limit of the check a pause or cancellation is waiting on.
         called_off: How often the print was paused or cancelled, or the monitor
             stood down. Any action from before the last time is not sent.
+        discarded: How often the monitor has ruled out frames still being checked.
         confirmation: The second frame an alert's action needs, held until that
             action is sent or ruled out.
     """
@@ -156,6 +157,7 @@ class Watch:
     check: _Check | None = None
     deadline: asyncio.Timeout | None = None
     called_off: int = 0
+    discarded: int = 0
     confirmation: _Confirmation | None = None
 
     def call_off(self) -> None:
@@ -165,8 +167,15 @@ class Watch:
             self.confirmation.settle("called_off")
 
 
-Supports = dict[str, tuple[Watch, float]]
-"""What each monitor was watching when capture began, and the highest alert threshold the whole view supports."""
+class Capture(NamedTuple):
+    """The watch and its reset count when the scheduler asked for a frame."""
+
+    watch: Watch
+    discarded: int
+
+
+Supports = dict[str, tuple[Capture, float]]
+"""Each monitor's capture and the highest alert threshold the whole view supports."""
 
 
 class Watchdog:
@@ -381,6 +390,7 @@ class Watchdog:
             monitor_id: The monitor, which need not be registered any more.
         """
         self.drop_streak(monitor_id)
+        self._engine.forget_result(monitor_id)
         over = self._watches.pop(monitor_id, None)
         if over:
             over.call_off()
@@ -407,6 +417,18 @@ class Watchdog:
             self._forget(f"stalled:{mid}")
         return self._watches.setdefault(mid, Watch(print_run))
 
+    def capture(self, monitor: dict[str, Any]) -> Capture:
+        """Records which frames can still count for a monitor.
+
+        Args:
+            monitor: The monitor watching the camera.
+
+        Returns:
+            The current watch and its count of evidence resets.
+        """
+        watch = self.watch_of(monitor)
+        return Capture(watch, watch.discarded)
+
     def _still_acting(self, monitor_id: str, watch: Watch, called_off: int) -> dict[str, Any] | None:
         """The monitor as it stands now, if its printer can still be sent an action from when ``watch.called_off`` was that."""
         monitor = self._engine.monitors.get(monitor_id)
@@ -415,21 +437,23 @@ class Watchdog:
         return monitor
 
     def stand_down(self, monitor_id: str) -> None:
-        """Calls off whatever a monitor that has stopped watching still had to send, even if it soon watches again.
+        """Clears the live score, discards unfinished checks and calls off pending actions.
 
         Args:
             monitor_id: The monitor, whose defect streak goes too.
         """
         self.drop_streak(monitor_id)
-        if monitor_id in self._watches:
-            self._watches[monitor_id].call_off()
+        self._engine.forget_result(monitor_id)
+        if watch := self._watches.get(monitor_id):
+            watch.discarded += 1
+            watch.call_off()
 
     def drop_streak(self, monitor_id: str) -> None:
         """Forgets the defect frames a monitor has counted towards an alert."""
         self._recent.pop(monitor_id, None)
         self._streaks.pop(monitor_id, None)
 
-    def discard_evidence(self, monitor_id: str, *, keep_confirmed: bool = False) -> None:
+    def discard_evidence(self, monitor_id: str, *, keep_confirmed: bool = False, keep_in_flight: bool = False) -> None:
         """Forgets what a monitor saw before a gap in its feed or a change to its view or alert rule.
 
         A pause or cancellation that rests on it is not sent.
@@ -438,9 +462,13 @@ class Watchdog:
             monitor_id: The monitor, which needs two new frames before it acts.
             keep_confirmed: Whether an action two frames already confirmed
                 still goes ahead, as when the camera drops out after them.
+            keep_in_flight: Count the frame being checked. A slow camera can
+                still finish a check, and 3.2 applies an edited rule to it.
         """
         self.drop_streak(monitor_id)
         watch = self._watches.get(monitor_id)
+        if watch and not keep_in_flight:
+            watch.discarded += 1
         if watch and watch.confirmation:
             if keep_confirmed:
                 watch.confirmation.settle("unconfirmed")
@@ -591,7 +619,7 @@ class Watchdog:
             self._pause_for_lost_camera(monitor, offline=offline, stalled=stalled)
             restart = restart or (camera.online and not progressing and self._due_restart(stall_key, camera, now))
             if not (camera.online and progressing):
-                self.discard_evidence(mid, keep_confirmed=True)
+                self.discard_evidence(mid, keep_confirmed=True, keep_in_flight=camera.online)
             if scoring:
                 await self._cover(monitor, camera, offline_key in self._warned or stall_key in self._warned, camera.online and progressing, now)
             if restart:

@@ -52,7 +52,7 @@ from .scheduler import Scheduler, infer_squares
 from .settings import CHECKS, require_broker
 from .sockets import SocketBroker, SocketRefused
 from .tokens import new_token, stored_token
-from .watchdog import GRACE_DEFAULT_S, Supports, Watch, Watchdog
+from .watchdog import GRACE_DEFAULT_S, Capture, Supports, Watch, Watchdog
 
 logger = logging.getLogger(__name__)
 
@@ -1181,8 +1181,8 @@ class Engine:
     def _on_pipeline_error(self, message: str) -> None:
         self.emit({"event": "error", "message": message})
 
-    def _camera_watches(self, camera: Camera) -> dict[str, Watch]:
-        return {mid: self.watchdog.watch_of(monitor) for mid in self.monitors if (monitor := self._watching_through(mid, camera))}
+    def _camera_watches(self, camera: Camera) -> dict[str, Capture]:
+        return {mid: self.watchdog.capture(monitor) for mid in self.monitors if (monitor := self._watching_through(mid, camera))}
 
     def alert_threshold(self, monitor: dict[str, Any]) -> float:
         """The defect score a monitor alerts at with the model in use."""
@@ -1203,7 +1203,7 @@ class Engine:
         rule = {**{key: monitor[key] for key in ALERT_RULE}, "threshold": self.alert_threshold(monitor)}
         return {**rule, "consecutive": 1} if self.uses_detector else rule
 
-    async def _detect(self, camera: Camera, rgb: np.ndarray, watching: dict[str, Watch]) -> dict[str, Any]:
+    async def _detect(self, camera: Camera, rgb: np.ndarray, watching: dict[str, Capture]) -> dict[str, Any]:
         """Scores a camera's whole frame with a detector, which compares it with the frames before.
 
         It starts over for a print it has not seen, a changed view, a
@@ -1215,11 +1215,12 @@ class Engine:
             The detector's result.
         """
         now = time.monotonic()
+        watches = {capture.watch for capture in watching.values()}
         gap = max(WATCH_GAP_S, 3 / max(0.1, camera.target_fps or camera.effective_fps))
         state = self._detections.get(camera.id)
-        if state is None or not state.watches.issuperset(watching.values()) or now - camera.last_done > gap:
+        if state is None or not state.watches.issuperset(watches) or now - camera.last_done > gap:
             state = self._detections[camera.id] = _Detection(detector.Detector(self.settings["model"], self._profile))
-        state.watches = set(watching.values())
+        state.watches = watches
         try:
             needed = state.detector.check(await self.platform.run_stage(0, rgb))
             return state.detector.finish(await self.platform.run_stage(1, rgb) if needed else None)
@@ -1228,19 +1229,17 @@ class Engine:
                 del self._detections[camera.id]
             raise
 
-    async def _infer_camera(self, camera: Camera, rgb: np.ndarray, watching: dict[str, Watch]) -> tuple[dict[str, Any], Supports]:
+    async def _infer_camera(self, camera: Camera, rgb: np.ndarray, watching: dict[str, Capture]) -> tuple[dict[str, Any], Supports]:
         """Scores a camera's frame, checking the whole view when Standard is about to alert on it.
 
         A check that fails cannot hold back a defect the detector has already found.
 
         Returns:
-            The classify() result, and for each monitor that was watching when
-            capture began what it was watching and the highest alert threshold the
-            whole view supports. One that started since is left out, as the frame
-            may predate its print.
+            The score and each monitor's capture and supported threshold.
+            Monitors that started watching after capture began are left out.
         """
         def supporting(threshold: float) -> Supports:
-            return {mid: (watch, threshold) for mid, watch in watching.items()}
+            return {mid: (capture, threshold) for mid, capture in watching.items()}
 
         if self.uses_detector:
             return await self._detect(camera, rgb, watching), supporting(1.0)
@@ -1248,7 +1247,7 @@ class Engine:
         if self.settings["model"] != "standard":
             return await infer_squares(self.platform, frames), supporting(1.0)
         result = await infer_squares(self.platform, frames, screen=not any(self.watchdog.supported(mid) for mid in watching))
-        current = [monitor for mid, watch in watching.items() if (monitor := self._watching_through(mid, camera, watch))]
+        current = [monitor for mid, capture in watching.items() if (monitor := self._watching_through(mid, camera, capture))]
         if not any(self.watchdog.would_respond(monitor, result["defect_score"]) for monitor in current):
             return result, supporting(0.0)
         try:
@@ -1258,15 +1257,15 @@ class Engine:
             return result, supporting(1.0)
 
     async def _on_result(self, camera: Camera, frame: Frame, result: dict[str, Any], supports: Supports) -> None:
-        """Scores a frame for every monitor that has watched the same print through its camera since before it was scored.
+        """Records the score for each monitor that can still count this frame.
 
         Each monitor is read afresh when its turn comes and again after
         anything awaited, since one edited, switched off or removed while an
         earlier monitor's frame was being kept must not be acted on as it was.
         """
         score = result["defect_score"]
-        for monitor_id, (watch, supported) in supports.items():
-            monitor = self._watching_through(monitor_id, camera, watch)
+        for monitor_id, (capture, supported) in supports.items():
+            monitor = self._watching_through(monitor_id, camera, capture)
             if monitor is None:
                 continue
             ts = time.time()
@@ -1275,7 +1274,7 @@ class Engine:
             self._results[monitor_id] = point
             self.history.setdefault(monitor_id, MonitorHistory()).record(ts, score, threshold)
             emitted_at = time.monotonic()
-            if emitted_at - self._result_emitted_at.get(monitor_id, 0.0) >= RESULT_EVENT_INTERVAL_S:
+            if emitted_at - self._result_emitted_at.get(monitor_id, float("-inf")) >= RESULT_EVENT_INTERVAL_S:
                 self._result_emitted_at[monitor_id] = emitted_at
                 self.emit(
                     {
@@ -1310,12 +1309,21 @@ class Engine:
                 except Exception as exc:
                     self.report_failure(f"keeping a frame of '{monitor['name']}' for review", exc)
 
-    def _watching_through(self, monitor_id: str, camera: Camera, watch: Watch | None = None) -> dict[str, Any] | None:
-        """The monitor as it stands now, if it is still watching through this camera, and still that print when one is given."""
+    def _watching_through(self, monitor_id: str, camera: Camera, capture: Capture | None = None) -> dict[str, Any] | None:
+        """Returns the monitor if it's still watching this camera and can use the captured frame."""
         monitor = self.monitors.get(monitor_id)
         if not monitor or monitor["camera_id"] != camera.id or not monitor_watching(monitor, self.printers):
             return None
-        return monitor if watch is None or self.watchdog.watch_of(monitor) is watch else None
+        return monitor if capture is None or self.watchdog.capture(monitor) == capture else None
+
+    def forget_result(self, monitor_id: str) -> None:
+        """Clears the live score and lets the monitor send its next one straight away.
+
+        Args:
+            monitor_id: The monitor that stopped watching or started over.
+        """
+        self._results.pop(monitor_id, None)
+        self._result_emitted_at.pop(monitor_id, None)
 
     async def note_alert(self, monitor_id: str, alert: dict[str, Any], frame: Frame) -> None:
         """Records a fired alert in a monitor's history and keeps the frame that fired it.
@@ -2202,7 +2210,7 @@ class Engine:
         if not monitor_watching(updated, self.printers):
             self.watchdog.stand_down(updated["id"])
         elif rule_changed or self.alert_threshold(updated) != self.alert_threshold(existing):
-            self.watchdog.discard_evidence(updated["id"])
+            self.watchdog.discard_evidence(updated["id"], keep_in_flight=not self.uses_detector)
         if not monitor_on(updated):
             updated["alert"] = None
 
@@ -2242,8 +2250,6 @@ class Engine:
         self.bed_photos.pending.pop(message["id"], None)
         self.history.pop(message["id"], None)
         await self._tidy_up("delete the kept frames of a removed monitor", self.reviews.forget(message["id"]))
-        self._results.pop(message["id"], None)
-        self._result_emitted_at.pop(message["id"], None)
 
     async def _cmd_history_get(self, message: dict[str, Any]) -> None:
         history = self.history.get(message["monitor_id"]) or MonitorHistory()
@@ -2523,8 +2529,8 @@ class Engine:
                 self._share_capacity()
                 self._detections.clear()
                 if (self.settings["model"], self._profile) != scored_by:
-                    self._results.clear()
                     for mid in self.monitors:
+                        self.forget_result(mid)
                         self.watchdog.discard_evidence(mid)
         except TimeoutError:
             raise RuntimeError("A frame took too long to check. Try switching again.") from None

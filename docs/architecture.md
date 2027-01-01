@@ -345,7 +345,9 @@ sequenceDiagram
 
 Light and Standard 3.2 use a temperature-scaled sigmoid for `defect_score`. The camera's prediction changes to `failure` at `0.5`. Each monitor applies its own `effective_threshold`.
 
-`_on_result` fans out each inference to the monitors on that camera that have watched the same print since before the scheduler asked for the frame, so a frame from before a print started never counts against it. It records into in-memory [`engine/history.py`](../printguard/engine/history.py) (1,440 one-minute rollup buckets = 24 hours of watching, plus the latest 50 alerts). Alert snapshots persist on disk via [Print reviews](#print-reviews).
+Before asking for a frame, the scheduler records which print each monitor is watching and how many times it's reset its evidence. `_on_result` checks both before counting the frame. If one monitor stops and starts again, the others on that camera can still use the result.
+
+[`engine/history.py`](../printguard/engine/history.py) keeps 24 hours of one-minute readings and the latest 50 alerts in memory. The hub saves alert snapshots to disk with the [print reviews](#print-reviews).
 
 ### How the 3.3 models check a frame
 

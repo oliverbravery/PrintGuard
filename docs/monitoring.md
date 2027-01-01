@@ -22,7 +22,9 @@ I'd start with Standard on Balanced. If the toolhead sets off an alert every tim
 
 The 3.3 models check the whole picture after your [camera adjustments](#tuning-the-camera). If something looks wrong, a second model checks the same frame. PrintGuard also takes the previous two scores into account. One high score can trigger an alert.
 
-To pause or cancel a print, PrintGuard needs to see the fault in another frame 2 to 20 seconds later. If the camera drops out, it needs two fresh frames. If checks are more than 20 seconds apart, you can still get an alert but PrintGuard can't confirm the fault.
+To pause or cancel a print, PrintGuard needs to see the fault in another frame 2 to 20 seconds later. If checks are further apart, you can still get an alert but PrintGuard can't confirm the fault.
+
+If the camera drops out before the second frame, PrintGuard needs two fresh frames. The same applies if you restart detection, resume a print or change the sensitivity.
 
 Unconfirmed alerts appear in History. Their cooldown only silences other unconfirmed alerts.
 

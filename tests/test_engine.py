@@ -905,7 +905,8 @@ async def test_standard_shares_the_whole_view_check_and_keeps_evidence_after_a_v
     assert [alert["score"] for alert in _of(events, "alert")] == [0.95, 0.95]
 
 
-async def test_a_rule_loosened_while_a_frame_is_scored_applies_to_that_frame() -> None:
+@pytest.mark.parametrize(("toggled", "alerts"), [(False, 1), (True, 0)], ids=["rule only", "switched off and on"])
+async def test_a_rule_loosened_while_a_frame_is_scored_applies_to_that_frame(toggled: bool, alerts: int) -> None:
     platform = FakePlatform(infer_s=0.0)
     entered, release = asyncio.Event(), asyncio.Event()
 
@@ -922,9 +923,11 @@ async def test_a_rule_loosened_while_a_frame_is_scored_applies_to_that_frame() -
         await engine.request({"cmd": "monitor.add", "monitor": {"camera_id": engine.cameras.values()[0].id, "consecutive": 3}})
         await asyncio.wait_for(entered.wait(), 3)
         await engine.request({"cmd": "monitor.update", "id": next(iter(engine.monitors)), "patch": {"consecutive": 1}})
+        for enabled in (False, True) if toggled else ():
+            await engine.request({"cmd": "monitor.update", "id": next(iter(engine.monitors)), "patch": {"enabled": enabled}})
         release.set()
         await asyncio.sleep(0.2)
-        assert len(_of(events, "alert")) == 1
+        assert len(_of(events, "alert")) == alerts
 
 
 async def test_the_whole_view_is_held_to_each_monitors_own_threshold() -> None:
@@ -7421,7 +7424,8 @@ async def test_a_monitor_is_not_bound_to_a_camera_or_printer_that_is_not_registe
         assert [monitor["printer_id"] for monitor in engine.monitors.values()] == ["", ""]
 
 
-async def test_a_value_a_setting_does_not_take_is_refused_rather_than_rewritten() -> None:
+async def test_a_value_a_setting_does_not_take_is_refused_rather_than_rewritten(monkeypatch) -> None:
+    monkeypatch.setattr(FakeSource, "grab", AsyncMock(return_value=None))
     async with running_engine(FakePlatform(), camera_fps=[10.0]) as (engine, _):
         monitor_id, camera_id = next(iter(engine.monitors)), next(iter(engine.cameras.items))
         await engine.handle({"cmd": "monitor.update", "id": monitor_id, "patch": {"on_defect": "pause"}})

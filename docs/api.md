@@ -447,7 +447,7 @@ Monitor object (`GET /monitors` and `GET /monitors/{id}`):
   "wants_detection": true,     // the monitor should check this print, even if no model is running
   "detecting": true,           // wants_detection with a model running
   "watching": true,            // detecting with a registered camera
-  "result": {                  // latest score, or null before first inference
+  "result": {                  // latest live score, or null while waiting for a new one
     "score": 0.42, "ts": 1720000000.0, "frame_ts": 1719999999.92
   },
   "alert": {                   // populated during an active defect, resets to null below threshold
@@ -470,5 +470,7 @@ The [model](hardware.md#detection-models) scores each picture from 0 to 1. A hig
 - The MQTT **Defect score** sensor (scaled 0 to 100)
 
 In both the event and `monitor.result`, `frame_ts` is the time of the picture and `ts` is when the hub scored it. Both are Unix timestamps in seconds. If the stream has no timestamp, the hub uses the capture time for `frame_ts`.
+
+`monitor.result` resets to `null` when the monitor stops watching, starts a new print or changes camera, printer, model or profile. History keeps the earlier scores.
 
 For a quick raw per-camera read, check `last_result.prediction` on `GET /cameras/{id}`. For a monitor's thresholded state, read the monitor object or subscribe to `result` events.

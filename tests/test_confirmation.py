@@ -7,14 +7,16 @@ import asyncio
 from typing import Any
 from unittest.mock import AsyncMock
 
+import numpy as np
 import pytest
-from fakes import FakePlatform
+from fakes import FakePlatform, FakeSource
 from test_engine import _of, _pushes, running_engine, until
 from test_engine_detectors import actions, no_frames, on_model, pausing, quick, score  # noqa: F401
 from test_second_opinion import CLOUD, installed
 
 from printguard.engine import watchdog
 from printguard.engine.engine import Engine
+from printguard.engine.platform import Frame
 
 pytestmark = pytest.mark.usefixtures("no_frames")
 
@@ -217,6 +219,160 @@ async def test_frames_either_side_of_a_camera_gap_do_not_confirm_each_other(gap:
         assert not actions(platform)
         await score(engine, mid, 0.9, 105.1)
         await until(lambda: actions(platform))
+
+
+class HeldFrames:
+    """Stops the first frame during capture or scoring until the test releases it."""
+
+    def __init__(self, monkeypatch, platform: FakePlatform, during: str = "stage 2") -> None:
+        self._frame: Frame | None = None
+        self.reached, self.release = asyncio.Event(), asyncio.Event()
+        run_stage = platform.run_stage
+
+        async def hold(at: str) -> None:
+            if at == during and not self.release.is_set():
+                self.reached.set()
+                await self.release.wait()
+
+        async def grab(_: FakeSource) -> Frame | None:
+            frame = self._frame
+            if frame:
+                await hold("grab")
+            return frame
+
+        async def stage(index: int, rgb: np.ndarray) -> np.ndarray:
+            scores = await run_stage(index, rgb)
+            if index == 1:
+                await hold("stage 2")
+            return scores
+
+        monkeypatch.setattr(FakeSource, "grab", grab)
+        platform.run_stage = stage
+
+    def show(self, captured: float) -> None:
+        """Gives the camera a new frame with this capture time."""
+        self._frame = Frame(rgb=np.full((48, 64, 3), captured % 255, np.uint8), seq=captured, ts=captured)
+
+    async def hold_first(self) -> None:
+        """Waits for the first frame to reach the chosen stage."""
+        self.show(100.0)
+        await asyncio.wait_for(self.reached.wait(), 3)
+
+
+async def reset(engine: Engine, platform: FakePlatform, mid: str, how: str) -> None:
+    """Interrupts one monitor while its first frame is still being checked."""
+    async def update(**patch: Any) -> None:
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": patch})
+
+    if how in ("offline", "missing"):
+        await lose_camera(engine, mid, how)
+    elif how == "off and on":
+        await update(enabled=False)
+        await update(enabled=True)
+    elif how == "sensitivity":
+        await edit(engine, mid, how)
+    elif how == "paused and resumed":
+        for status in ("Paused", "Printing"):
+            platform.device_status = status
+            await engine.watchdog.refresh(engine.printers.values()[0])
+    elif how == "next print":
+        platform.device_job = "next.gcode"
+        await engine.watchdog.refresh(engine.printers.values()[0])
+    elif how == "rebound":
+        camera_id = engine.monitors[mid]["camera_id"]
+        await update(camera_id="")
+        await update(camera_id=camera_id)
+
+
+@pytest.mark.parametrize("during", ["grab", "stage 2"])
+@pytest.mark.parametrize("how", ["nothing", "offline", "missing", "off and on", "sensitivity", "paused and resumed", "rebound"])
+async def test_a_frame_held_through_a_reset_does_not_count_towards_a_cancellation(monkeypatch, during: str, how: str) -> None:
+    platform = on_model()
+    platform.failing = True
+    frames = HeldFrames(monkeypatch, platform, during)
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await pausing(engine, platform, on_defect="cancel")
+        await frames.hold_first()
+        await reset(engine, platform, mid, how)
+        camera = engine.cameras.values()[0]
+        frames.release.set()
+        await until(lambda: camera.last_seq == 100.0 and not camera.inferring)
+        assert bool(_of(events, "result")) == (how == "nothing")
+        frames.show(103.0)
+        await until(lambda: camera.last_seq == 103.0 and not camera.inferring)
+        await asyncio.sleep(0.1)
+        assert len(actions(platform)) == (how == "nothing")
+        frames.show(105.1)
+        await until(lambda: actions(platform))
+        await asyncio.sleep(0.1)
+        assert len(actions(platform)) == 1
+
+
+@pytest.mark.parametrize("how", ["next print", "off and on", "paused and resumed", "rebound"])
+async def test_the_last_score_is_gone_until_a_frame_is_checked_after_a_reset(monkeypatch, how: str) -> None:
+    monkeypatch.setattr("printguard.engine.engine.RESULT_EVENT_INTERVAL_S", 3600.0)
+    platform = on_model()
+    platform.failing, platform.device_job = True, "first.gcode"
+    frames = HeldFrames(monkeypatch, platform)
+    frames.release.set()
+    async with running_engine(platform, [15.0]) as (engine, events):
+        mid = await pausing(engine, platform, on_defect="none")
+        await engine.watchdog.refresh(engine.printers.values()[0])
+        camera = engine.cameras.values()[0]
+
+        def snapshot() -> dict[str, Any]:
+            return engine.state_event()["monitors"][0]
+
+        frames.show(100.0)
+        await until(lambda: camera.last_seq == 100.0 and not camera.inferring and _of(events, "alert"))
+        assert snapshot()["result"]["score"] > 0.5
+        points = engine.history[mid].series([])
+        await reset(engine, platform, mid, how)
+        assert snapshot()["watching"] and snapshot()["result"] is None
+        assert engine.history[mid].series([]) == points
+        platform.failing = False
+        frames.show(103.0)
+        await until(lambda: len(_of(events, "result")) == 2)
+        assert snapshot()["result"]["score"] < 0.5
+
+
+async def test_a_frame_scored_slowly_on_an_online_camera_still_counts(monkeypatch) -> None:
+    monkeypatch.setattr(watchdog, "STALL_GRACE_S", 0.0)
+    platform = on_model()
+    platform.failing = True
+    frames = HeldFrames(monkeypatch, platform)
+    async with running_engine(platform, [15.0]) as (engine, events):
+        await frames.hold_first()
+        await engine.watchdog.watch_health()
+        assert any(key.startswith("stalled:") for key in engine.watchdog._down_since)
+        frames.release.set()
+        await until(lambda: _of(events, "result"))
+
+
+async def test_a_reset_leaves_the_other_monitors_on_its_camera_alone(monkeypatch) -> None:
+    platform = on_model()
+    platform.failing = True
+    frames = HeldFrames(monkeypatch, platform)
+    async with running_engine(platform, [15.0]) as (engine, events):
+        changed = next(iter(engine.monitors))
+        camera_id = engine.monitors[changed]["camera_id"]
+        await engine.request({"cmd": "monitor.add", "monitor": {"camera_id": camera_id}})
+        [other] = engine.monitors.keys() - {changed}
+
+        def results() -> dict[str, Any]:
+            return {monitor["id"]: monitor["result"] for monitor in engine.state_event()["monitors"]}
+
+        await frames.hold_first()
+        shared = engine._detections[camera_id].detector
+        await edit(engine, changed, "sensitivity")
+        frames.release.set()
+        await until(lambda: results()[other])
+        assert results()[changed] is None
+        frames.show(103.0)
+        await until(lambda: results()[changed])
+        assert engine._detections[camera_id].detector is shared
+        await engine.request({"cmd": "monitor.update", "id": changed, "patch": {"camera_id": ""}})
+        assert results()[changed] is None and results()[other]
 
 
 @pytest.mark.parametrize("gap", ["offline", "missing"])
