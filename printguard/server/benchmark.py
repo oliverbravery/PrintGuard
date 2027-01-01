@@ -24,12 +24,12 @@ import numpy as np
 
 from ..engine import benchmark, logs, vision
 from ..engine.detector import HEAVY, MODELS, STANDARD, Detector, synthetic, validate
-from .inference import CPU, MAX_DEVICE_WORKERS, DetectorSession, cpu_allowance, providers
+from .inference import CPU, MAX_DEVICE_WORKERS, DetectorSession, available_memory, cpu_allowance, memory_needed, providers
 from .model_store import ModelStore, _board, _until_stopped
 
 Progress = Callable[[dict[str, Any]], None]
 
-TIMING_REVISION = 3
+TIMING_REVISION = 4
 """Raise when timings or the rates worked out from them change meaning, so older results are dropped."""
 
 MEASURE_S = 0.75
@@ -42,10 +42,6 @@ MEASURE_LIMIT_S = 8.0
 QUIET_CHECKS = 4
 """Checks each worker makes on the first model alone for every full one, close to the share seen on saved prints."""
 
-LOAD_MEMORY = 4.0
-COPY_MEMORY = 1.5
-"""Memory a model needs while it loads, and for each further copy of it, as multiples of its files."""
-
 NEEDS_STANDARD = "Heavy's test needs Standard's timings. Install Standard to test it"
 
 STOP_WAIT_S = 2.0
@@ -57,8 +53,6 @@ TEST_VIEW = {
     "contrast": 1.1,
     "sharpness": 0.5,
 }
-CGROUP = Path("/sys/fs/cgroup")
-MEMORY_INFO = Path("/proc/meminfo")
 OOM_SCORE = Path("/proc/self/oom_score_adj")
 THERMAL_ZONES = Path("/sys/class/thermal")
 FIRMWARE = Path("/sys/devices/platform")
@@ -79,20 +73,6 @@ class NothingTested(RuntimeError):
 
 class ProbeStopped(RuntimeError):
     """The test process ended by itself, as a driver that crashes or a lack of memory makes it."""
-
-
-def available_memory() -> int | None:
-    """Reads the bytes free for a model on Linux, within the container's limit, or None elsewhere."""
-    if not MEMORY_INFO.is_file():
-        return None
-    fields = dict(line.split(":", 1) for line in MEMORY_INFO.read_text().splitlines())
-    free = int(fields["MemAvailable"].split()[0]) * 1024
-    limit = CGROUP / "memory.max"
-    if limit.is_file() and (allowed := limit.read_text().strip()) != "max":
-        stats = dict(line.split() for line in (CGROUP / "memory.stat").read_text().splitlines())
-        used = int((CGROUP / "memory.current").read_text()) - int(stats["inactive_file"])
-        free = min(free, int(allowed) - used)
-    return free
 
 
 def temperature() -> float | None:
@@ -197,6 +177,9 @@ class Probe:
         self._warm.clear()
         self._session = DetectorSession(self._data_dir, model, config)
         self._model, self._provider = model, config["provider"]
+        if self._provider == CPU.id and config["workers"] > 1:
+            self._session.validate("normal")
+            self._warm |= {0, 1}
 
     def _run(self, stage: int, rgb: np.ndarray) -> np.ndarray:
         self._warm.add(stage)
@@ -568,7 +551,7 @@ class Benchmark:
             config = {"provider": device, "threads": threads, "workers": workers, "profile": "normal"}
             if device == CPU.id or not best:
                 copies = workers if device == CPU.id and threads > 1 else 1
-                needed = (LOAD_MEMORY + COPY_MEMORY * (copies - 1)) * sum(pinned["bytes"] for stage in MODELS[model]["stages"] for pinned in stage["files"])
+                needed = memory_needed(model, copies)
                 free = available_memory()
                 if free is not None and free < needed:
                     if best:

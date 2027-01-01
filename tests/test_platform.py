@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 import weakref
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import ExitStack
 from fractions import Fraction
 from pathlib import Path
@@ -181,6 +181,7 @@ def test_each_worker_gets_the_threads_it_was_given(
         return real_session(model, sess_options=sess_options, **kwargs)
 
     monkeypatch.setattr(ort, "InferenceSession", session)
+    monkeypatch.setattr(server_inference, "cpu_allowance", lambda: 1)
     detecting = DetectorSession(tiny_models, "light-3.3", {**CPU_CONFIG, "threads": threads, "workers": workers})
     detecting.close()
 
@@ -190,6 +191,128 @@ def test_each_worker_gets_the_threads_it_was_given(
         assert options.get_session_config_entry("session.intra_op.allow_spinning") == "0"
         assert options.get_session_config_entry("session.x64quantprecision") == "1"
         assert (chosen, fallback) == (["CPUExecutionProvider"], 0)
+
+
+@pytest.fixture
+def four_cores(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs both stages on the same test frame with four CPU cores available."""
+
+    def validate(model: str, profile: str, run: Callable[[int, np.ndarray], np.ndarray]) -> None:
+        for index in (0, 1):
+            run(index, detector.synthetic(0))
+
+    monkeypatch.setattr(server_inference, "cpu_allowance", lambda: 4)
+    monkeypatch.setattr(server_inference, "available_memory", lambda: None)
+    monkeypatch.setattr(server_inference.os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(detector, "validate", validate)
+
+
+def _two_workers(data_dir: Path) -> DetectorSession:
+    return DetectorSession(data_dir, "light-3.3", {**CPU_CONFIG, "workers": 2})
+
+
+def _altered(monkeypatch: pytest.MonkeyPatch, alter: Callable[[dict, list], list]) -> None:
+    """Changes only the copy that uses four threads."""
+    open_stage = server_inference._open_stage
+    monkeypatch.setattr(
+        server_inference,
+        "_open_stage",
+        lambda data_dir, stage, accelerator, threads, copies: alter(stage, open_stage(data_dir, stage, accelerator, threads, copies))
+        if threads == 4
+        else open_stage(data_dir, stage, accelerator, threads, copies),
+    )
+
+
+def test_a_check_gets_more_threads_only_while_it_is_alone_and_once_they_are_proven(
+    tiny_models: Path, four_cores: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    detecting = _two_workers(tiny_models)
+    used, run_chain = [], server_inference._run_chain
+    monkeypatch.setattr(server_inference, "_run_chain", lambda chain, frame: used.append(chain) or run_chain(chain, frame))
+    frame = detector.synthetic(0)
+    shared = detecting._replicas.queue[0]
+
+    detecting.run_stage(0, frame)
+    assert used == [shared[0]]
+    detecting.validate("normal")
+    alone = detecting._alone
+    assert [chain[0][0].get_session_options().intra_op_num_threads for chain in alone.values()] == [4, 4]
+    used.clear()
+    detecting.run_stage(0, frame)
+    detecting.run_stage(1, frame)
+    assert used == [alone[0], alone[1]]
+
+    used.clear()
+    other = detecting._replicas.get()
+    detecting.run_stage(0, frame)
+    detecting._replicas.put(other)
+    detecting.run_stage(0, frame)
+    detecting.close()
+    assert used == [shared[0], alone[0]]
+    assert not detecting._alone
+
+
+async def test_closing_waits_for_a_check_running_alone(tiny_models: Path, four_cores: None) -> None:
+    detecting = _two_workers(tiny_models)
+    detecting.validate("normal")
+    entered, release = threading.Event(), threading.Event()
+    (session, names), *later = detecting._alone[0]
+
+    def held(*args: object) -> list[np.ndarray]:
+        entered.set()
+        release.wait(10)
+        return session.run(*args)
+
+    detecting._alone[0] = [(SimpleNamespace(run=held), names), *later]
+    running = asyncio.ensure_future(asyncio.to_thread(detecting.run_stage, 0, detector.synthetic(0)))
+    assert await asyncio.to_thread(entered.wait, 10)
+    closing = asyncio.ensure_future(asyncio.to_thread(detecting.close))
+    await asyncio.sleep(0.1)
+    assert not closing.done()
+    release.set()
+    assert np.isfinite(await running).all()
+    await closing
+
+
+def test_a_stage_that_reads_any_differently_on_more_threads_keeps_its_own(
+    tiny_models: Path, four_cores: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = detector.MODELS["light-3.3"]["stages"][0]["name"]
+
+    def drift(stage: dict, chains: list) -> list:
+        if stage["name"] != first:
+            return chains
+        (session, names), *later = chains[0]
+        return [[(SimpleNamespace(run=lambda *args: [np.nextafter(output, np.float32(np.inf)) for output in session.run(*args)]), names), *later]]
+
+    _altered(monkeypatch, drift)
+    detecting = _two_workers(tiny_models)
+    detecting.validate("normal")
+    assert list(detecting._alone) == [1]
+    detecting.close()
+
+
+@pytest.mark.parametrize("fault", ["no room", "failed to load", "failed to run"])
+def test_a_detector_still_runs_without_room_for_the_extra_sessions(
+    tiny_models: Path, four_cores: None, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    opened = []
+
+    def broken(*_: object) -> None:
+        raise RuntimeError("bad allocation")
+
+    def alter(stage: dict, chains: list) -> list:
+        opened.append(stage)
+        return broken() if fault == "failed to load" else [[(SimpleNamespace(run=broken), ["frame"])]]
+
+    _altered(monkeypatch, alter)
+    if fault == "no room":
+        monkeypatch.setattr(server_inference, "available_memory", lambda: server_inference.memory_needed("light-3.3", 1) - 1)
+    detecting = _two_workers(tiny_models)
+    detecting.validate("normal")
+    assert bool(opened) is (fault != "no room") and not detecting._alone
+    assert np.isfinite(detecting.run_stage(0, detector.synthetic(0))).all()
+    detecting.close()
 
 
 @pytest.mark.parametrize("change", [{"threads": 0}, {"workers": 100_000}, {"threads": True}, {"workers": "2"}, {"provider": "gone"}])

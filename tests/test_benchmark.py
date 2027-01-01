@@ -16,7 +16,7 @@ from test_engine_detectors import on_model
 
 from printguard.engine import benchmark as rules
 from printguard.engine.detector import MODELS
-from printguard.server import benchmark
+from printguard.server import benchmark, inference
 from printguard.server.benchmark import Benchmark, Probe, ProbeProcess, ProbeStopped
 
 LIGHT, STANDARD, HEAVY = "light-3.3", "standard-3.3", "heavy-3.3"
@@ -597,8 +597,21 @@ class FakeSession:
             self.together -= 1
         return np.linspace(-5, -4, self.stages[index]["outputs"])
 
+    def validate(self, profile: str) -> None:
+        self.validated = profile
+
     def close(self) -> None:
         pass
+
+
+@pytest.mark.parametrize(("config", "validated"), [({}, False), ({"threads": 1, "workers": 4}, True), ({"provider": "gpu", "workers": 4}, False)])
+def test_several_cpu_workers_are_proven_before_they_are_timed(tmp_path, monkeypatch, config, validated):
+    """The benchmark must use the same thread counts as live detection."""
+    monkeypatch.setattr(benchmark, "DetectorSession", FakeSession)
+    probe = Probe(tmp_path)
+    probe.open(LIGHT, {**CPU, **config})
+    assert hasattr(probe._session, "validated") is validated
+    assert probe._warm == ({0, 1} if validated else set())
 
 
 def test_measuring_includes_the_same_image_adjustments_on_every_worker(tmp_path, monkeypatch):
@@ -676,8 +689,8 @@ def linux_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str) -> 
     (tmp_path / "memory.max").write_text(f"{limit}\n")
     (tmp_path / "memory.current").write_text("900000\n")
     (tmp_path / "memory.stat").write_text("anon 1\ninactive_file 400000\n")
-    monkeypatch.setattr(benchmark, "MEMORY_INFO", tmp_path / "meminfo")
-    monkeypatch.setattr(benchmark, "CGROUP", tmp_path)
+    monkeypatch.setattr(inference, "MEMORY_INFO", tmp_path / "meminfo")
+    monkeypatch.setattr(inference, "CGROUP", tmp_path)
 
 
 def test_free_memory_respects_the_container_limit(tmp_path, monkeypatch):

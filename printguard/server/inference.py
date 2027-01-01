@@ -26,7 +26,7 @@ import numpy as np
 import onnxruntime as ort
 from ai_edge_litert.interpreter import Interpreter
 
-from ..engine import detector, vision
+from ..engine import detector, logs, vision
 from .model_store import model_files
 
 InferenceRuntime = Literal["auto", "litert", "onnx"]
@@ -54,7 +54,13 @@ CORE_ML_SKIPPED_OPTIMIZERS = ["MatMulAddFusion"]
 DEVICE_PRIORITY = ("GPU", "NPU", "CPU")
 SOFTWARE_ADAPTER = (0x1414, 0x8C)
 REGISTERED_LIBRARIES: set[str] = set()
-CPU_QUOTA_FILE = Path("/sys/fs/cgroup/cpu.max")
+CGROUP = Path("/sys/fs/cgroup")
+CPU_QUOTA_FILE = CGROUP / "cpu.max"
+MEMORY_INFO = Path("/proc/meminfo")
+LOAD_MEMORY = 4.0
+COPY_MEMORY = 1.5
+"""Memory a model needs while it loads, and for each further copy of it, as multiples of its files."""
+
 DEFAULT_THREADS = 4
 DEFAULT_WORKERS = 2
 MAX_DEVICE_WORKERS = 64
@@ -241,6 +247,33 @@ def cpu_allowance() -> int:
     return cores
 
 
+def available_memory() -> int | None:
+    """Reads the bytes free for a model on Linux, within the container's limit, or None elsewhere."""
+    if not MEMORY_INFO.is_file():
+        return None
+    fields = dict(line.split(":", 1) for line in MEMORY_INFO.read_text().splitlines())
+    free = int(fields["MemAvailable"].split()[0]) * 1024
+    limit = CGROUP / "memory.max"
+    if limit.is_file() and (allowed := limit.read_text().strip()) != "max":
+        stats = dict(line.split() for line in (CGROUP / "memory.stat").read_text().splitlines())
+        used = int((CGROUP / "memory.current").read_text()) - int(stats["inactive_file"])
+        free = min(free, int(allowed) - used)
+    return free
+
+
+def memory_needed(model: str, copies: int) -> float:
+    """Estimates how much memory loading a detector takes.
+
+    Args:
+        model: The detector to load.
+        copies: How many copies of each stage the workers need between them.
+
+    Returns:
+        Bytes to allow for the files, sessions and work buffers.
+    """
+    return (LOAD_MEMORY + COPY_MEMORY * (copies - 1)) * sum(pinned["bytes"] for stage in detector.MODELS[model]["stages"] for pinned in stage["files"])
+
+
 def default_config() -> dict[str, Any]:
     """Returns the CPU configuration a detector runs on until a benchmarked one is applied."""
     allowance = cpu_allowance()
@@ -399,13 +432,13 @@ class LiteRtInference:
 class DetectorSession:
     """Runs the two stages of one detector on one provider, for any thread that asks.
 
-    Each file of a stage is read once and checked against the size and digest
-    PrintGuard was built with, and its session is built from those bytes, so
-    nothing swapped in on disk afterwards is ever loaded.
+    Sessions load from the same bytes whose size and digest the hub checks.
+    A change to the file after that check can't affect the session.
 
     ONNX Runtime shares a session's thread pool between concurrent calls. With
     more than one thread each worker therefore gets sessions of its own on the
-    CPU, or two workers of two threads would keep three cores busy, not four.
+    CPU. A worker with the CPU to itself can use a second set of sessions
+    with more threads once their outputs have matched on the test frames.
 
     Attributes:
         device: Name of the hardware the detector runs on.
@@ -428,6 +461,7 @@ class DetectorSession:
         cores = os.cpu_count() or 1
         threads = _count(config, "threads", cores)
         self.workers = _count(config, "workers", cores if config["provider"] == CPU.id else MAX_DEVICE_WORKERS)
+        self._model = model
         self._stages = detector.MODELS[model]["stages"]
         self._resources = ExitStack()
         self._replicas: queue.LifoQueue[list[Chain] | None] = queue.LifoQueue()
@@ -442,6 +476,29 @@ class DetectorSession:
         replicas = [list(replica) for replica in zip(*loaded, strict=True)]
         for worker in range(self.workers):
             self._replicas.put(replicas[worker % copies])
+        self._alone: dict[int, Chain] = {}
+        alone_threads = min(DEFAULT_THREADS, cpu_allowance())
+        offered = accelerator is CPU and self.workers > 1 and threads < alone_threads
+        self._untested = self._open_alone(data_dir, alone_threads) if offered else {}
+
+    def _open_alone(self, data_dir: Path, threads: int) -> dict[int, Chain]:
+        """Loads the extra CPU sessions if there's room.
+
+        Args:
+            data_dir: Where the hub keeps the models.
+            threads: How many CPU threads a check can use on its own.
+
+        Returns:
+            Sessions by stage, empty if only the main sessions could load.
+        """
+        free = available_memory()
+        if free is not None and free < memory_needed(self._model, 1):
+            return {}
+        try:
+            return {index: _open_stage(data_dir, stage, CPU, threads, 1)[0] for index, stage in enumerate(self._stages)}
+        except Exception as exc:
+            logger.warning("%s could not load the extra CPU sessions: %s", self._model, logs.describe(exc))
+            return {}
 
     def _accelerator(self, provider: str) -> Accelerator:
         for accelerator in _accelerators(self._resources):
@@ -462,16 +519,43 @@ class DetectorSession:
         Raises:
             RuntimeError: If the session is closed.
         """
-        values = [detector.preprocess(rgb, self._stages[index])]
         replica = self._replicas.get()
         try:
             if replica is None:
                 raise RuntimeError("the detector is closed")
-            for session, names in replica[index]:
-                values = session.run(None, dict(zip(names, values, strict=True)))
-            return values[0].ravel()
+            frame = detector.preprocess(rgb, self._stages[index])
+            chain = replica[index]
+            if self._replicas.qsize() == self.workers - 1:
+                chain = self._alone.get(index, chain)
+            return _run_chain(chain, frame)
         finally:
             self._replicas.put(replica)
+
+    def validate(self, profile: str) -> None:
+        """Checks the detector and keeps extra threads only where the outputs match.
+
+        Args:
+            profile: Which reference decisions the detector needs to reproduce.
+
+        Raises:
+            ValueError: The configured detector failed a reference check.
+        """
+        untested, self._untested = self._untested, {}
+        matched: dict[int, bool] = {}
+
+        def run(index: int, rgb: np.ndarray) -> np.ndarray:
+            output = self.run_stage(index, rgb)
+            if matched.get(index, index in untested):
+                try:
+                    alone = _run_chain(untested[index], detector.preprocess(rgb, self._stages[index]))
+                    matched[index] = np.array_equal(alone, output)
+                except Exception as exc:
+                    logger.warning("%s could not check the extra CPU sessions: %s", self._model, logs.describe(exc))
+                    matched[index] = False
+            return output
+
+        detector.validate(self._model, profile, run)
+        self._alone |= {index: untested[index] for index, same in matched.items() if same}
 
     def close(self) -> None:
         """Waits for the calls in flight, then releases the sessions and provider runtimes."""
@@ -479,6 +563,7 @@ class DetectorSession:
             if self._replicas.get() is None:
                 break
         self._replicas.put(None)
+        self._alone, self._untested = {}, {}
         self._resources.close()
 
 
@@ -536,6 +621,22 @@ def _open_stage(data_dir: Path, stage: dict[str, Any], accelerator: Accelerator,
         sessions = [session, *(_session(model, CPU, threads) for _, model in classifiers)]
         chains.append([(opened, [given.name for given in opened.get_inputs()]) for opened in sessions])
     return chains
+
+
+def _run_chain(chain: Chain, frame: np.ndarray) -> np.ndarray:
+    """Runs one stage, passing the encoder's outputs to the classifier if separate.
+
+    Args:
+        chain: The stage's sessions and input names in order.
+        frame: The image prepared for the first session.
+
+    Returns:
+        The stage's score followed by its patch map.
+    """
+    values = [frame]
+    for session, names in chain:
+        values = session.run(None, dict(zip(names, values, strict=True)))
+    return values[0].ravel()
 
 
 class _Runtime:
@@ -607,7 +708,7 @@ class DetectorInference(_Runtime):
             raise ValueError(f"{model} has no {self._profile} profile")
         self._session = DetectorSession(data_dir, model, config)
         try:
-            detector.validate(model, self._profile, self._session.run_stage)
+            self._session.validate(self._profile)
         except BaseException:
             self._session.close()
             raise

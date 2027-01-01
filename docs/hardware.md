@@ -47,6 +47,8 @@ Balanced and Catch more failures leave 20% spare and pick the model that caught 
 
 Live detection shares that capacity across your cameras. Each camera has one check in progress at a time. Its frame rate and [detection limit](monitoring.md#tuning-the-camera) still apply.
 
+If only one frame needs checking, PrintGuard can use spare CPU cores to finish it sooner. This takes extra memory. The hub checks that both setups give the same results on test images first.
+
 If you cancel or the test fails, you keep your last completed results. Look under Not tested to see why the hub skipped a model or device.
 
 ## Image variants
