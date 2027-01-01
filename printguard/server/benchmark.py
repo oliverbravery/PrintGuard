@@ -27,7 +27,7 @@ from PIL import Image
 from ..engine import benchmark, logs, vision
 from ..engine.detector import HEAVY, MODELS, STANDARD, Detector, synthetic, validate
 from .inference import CPU, DetectorSession, cpu_allowance, providers
-from .model_store import ModelStore, _board
+from .model_store import ModelStore, _board, _until_stopped
 
 Progress = Callable[[dict[str, Any]], None]
 
@@ -70,7 +70,7 @@ logger = logging.getLogger(__name__)
 
 
 class NothingTested(RuntimeError):
-    """No model was available to time."""
+    """No model could be timed."""
 
 
 class ProbeStopped(RuntimeError):
@@ -383,10 +383,11 @@ class Benchmark:
             self._completed = None
             self._state = self._blank("idle", "", 0)
 
-    def _save(self, identity: str, diagnostics: dict[str, Any]) -> None:
+    async def _save(self, identity: str, result: dict[str, Any], diagnostics: dict[str, Any]) -> None:
+        """Saves a result, keeping the last one if it's cancelled. Nothing is awaited once the file is replaced."""
         partial = self._path.with_suffix(".tmp")
         try:
-            partial.write_text(json.dumps({"identity": identity, "result": self._completed, "diagnostics": diagnostics}))
+            await _until_stopped(lambda _: partial.write_text(json.dumps({"identity": identity, "result": result, "diagnostics": diagnostics})))
             partial.replace(self._path)
         except OSError as exc:
             logger.warning("the hardware test's result could not be saved: %s", exc)
@@ -394,8 +395,8 @@ class Benchmark:
     def snapshot(self) -> dict[str, Any]:
         """Describes the test that's running, or the last one that finished.
 
-        A test that was cancelled or failed only changes the status and error,
-        so the results and run ID stay those of the one before it.
+        A test that was cancelled or failed leaves the results and run ID of
+        the one before it. ``skipped`` has a failed test's own reasons.
         """
         return dict(self._state)
 
@@ -404,7 +405,9 @@ class Benchmark:
 
         Every installed 3.3 model is tested, and one that's missing is only
         downloaded if it's in ``install``. Cancelling the task stops the test
-        at once.
+        at once. The outcome is only reported once the test process has stopped
+        and the result is saved, with nothing awaited after it, so whoever
+        hears of it can apply it or start another test.
 
         Args:
             camera_count: How many cameras to test for.
@@ -416,35 +419,37 @@ class Benchmark:
             The state it ended in, whose status is ``done`` or ``error``.
         """
         self._state = self._blank("running", uuid.uuid4().hex, camera_count)
+        skipped: list[dict[str, str]] = []
 
         def report(**changes: Any) -> None:
             self._state = {**self._state, **changes}
             progress(self.snapshot())
 
-        def stopped(status: str, error: str | None = None, **results: Any) -> None:
-            report(**{**results, **(self._completed or {}), "status": status, "downloading": None, "error": error})
+        def stopped(status: str, **changes: Any) -> None:
+            report(**{**(self._completed or {}), "status": status, "downloading": None, **changes})
 
         report()
         try:
-            identity = await asyncio.to_thread(_identity)
-            results, diagnostics = await self._test(benchmark.workload(camera_count, cameras), install, report)
-            if results["candidates"]:
-                self._completed = {**self._state, **results, "status": "done", "progress": 1.0, "cameras": cameras}
-                report(**self._completed)
-            else:
-                stopped("error", "None of the models could run on this hardware", **results)
+            try:
+                identity = await asyncio.to_thread(_identity)
+                results, diagnostics = await self._test(benchmark.workload(camera_count, cameras), install, skipped, report)
+            finally:
+                await self._stop_probe()
+            if not results["candidates"]:
+                raise NothingTested("None of the models could run on this hardware")
+            completed = {**self._state, **results, "skipped": skipped, "status": "done", "progress": 1.0, "cameras": cameras}
+            await self._save(identity, completed, diagnostics)
         except asyncio.CancelledError:
             stopped("cancelled")
             raise
         except NothingTested as exc:
-            stopped("error", str(exc))
+            stopped("error", error=str(exc), skipped=skipped)
         except Exception as exc:
             logger.exception("the hardware test failed")
-            stopped("error", logs.describe(exc))
-        finally:
-            await self._stop_probe()
-        if self._state["status"] == "done":
-            await asyncio.to_thread(self._save, identity, diagnostics)
+            stopped("error", error=logs.describe(exc), skipped=skipped)
+        else:
+            self._completed = completed
+            report(**completed)
         return self.snapshot()
 
     async def _stop_probe(self) -> None:
@@ -462,15 +467,14 @@ class Benchmark:
             await self._stop_probe()
             raise
 
-    async def _models(self, install: list[str], report: Callable[..., None]) -> tuple[list[str], list[dict[str, str]]]:
-        """Installs the requested models and reports which ones the hub can test.
+    async def _models(self, install: list[str], skipped: list[dict[str, str]], report: Callable[..., None]) -> list[str]:
+        """Installs the requested models and lists the ones the hub can test, adding why the others can't be to ``skipped``.
 
         Skip Heavy if Standard failed to install. Its test needs Standard's timings.
 
         Raises:
             NothingTested: The download needs more space or no model can run.
         """
-        skipped = []
         await asyncio.to_thread(self._store.refresh)
         if not self._store.fits(install):
             raise NothingTested("Free up space on the hub or choose fewer models")
@@ -491,7 +495,7 @@ class Benchmark:
         if not installed:
             raise NothingTested(". ".join(failures or [item["reason"] for item in skipped]) or "Choose at least one model to download and test")
         report(status="running", downloading=None, progress=0.0)
-        return installed, skipped
+        return installed
 
     async def _devices(self, models: list[str], skipped: list[dict[str, str]]) -> list[str]:
         """Lists the devices to test, leaving the CPU if a driver stops the others being found."""
@@ -503,14 +507,14 @@ class Benchmark:
             return [CPU.id]
 
     async def _test(
-        self, cameras: list[dict[str, Any]], install: list[str], report: Callable[..., None]
+        self, cameras: list[dict[str, Any]], install: list[str], skipped: list[dict[str, str]], report: Callable[..., None]
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Times every model on every device, leaving out what fails with its reason.
+        """Times every model on every device, adding what fails to ``skipped`` with its reason.
 
         Returns:
             What the dashboard is told, and the raw readings kept in the file.
         """
-        models, skipped = await self._models(install, report)
+        models = await self._models(install, skipped, report)
         measurements: list[dict[str, Any]] = []
         conditions = [await asyncio.to_thread(condition)]
         watching = asyncio.create_task(_watch(conditions))
@@ -537,7 +541,6 @@ class Benchmark:
         results = {
             "candidates": candidates,
             "recommendations": benchmark.recommend(candidates, cameras),
-            "skipped": skipped,
             "slowed": slowed(conditions),
         }
         return results, {"measurements": measurements, "cores": cpu_allowance(), "conditions": conditions}

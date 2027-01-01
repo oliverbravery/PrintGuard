@@ -11,6 +11,8 @@ from typing import Any
 
 import numpy as np
 import pytest
+from test_engine import running_engine, until
+from test_engine_detectors import on_model
 
 from printguard.engine import benchmark as rules
 from printguard.engine.detector import MODELS
@@ -446,8 +448,141 @@ async def test_a_cancelled_or_failed_test_keeps_the_last_finished_result(tmp_pat
     for model in (LIGHT, STANDARD):
         probe.faults["open", model, "cpu"] = ValueError("broken")
     failed = await benchmarked.run(2, [], [CAMERA], lambda _: None)
-    assert failed["error"] and failed == {**finished, "status": "error", "error": failed["error"]}
+    reasons = [{"model": model, "provider": "cpu", "reason": "broken"} for model in (LIGHT, STANDARD)]
+    assert failed["error"] and failed == {**finished, "status": "error", "error": failed["error"], "skipped": reasons}
     assert (tmp_path / "benchmarks.json").read_bytes() == saved
+
+
+async def test_a_failed_test_gives_its_own_reasons_and_a_cancelled_one_keeps_the_last(tmp_path, probe):
+    store = FakeStore()
+    benchmarked = Benchmark(tmp_path, store)
+    probe.faults["open", LIGHT, "cpu"] = ValueError("broken")
+    finished = await benchmarked.run(1, [], [CAMERA], lambda _: None)
+    assert finished["status"] == "done" and [item["reason"] for item in finished["skipped"]] == ["broken"]
+    probe.block_on = "measure"
+    task = asyncio.create_task(benchmarked.run(1, [], [CAMERA], lambda _: None))
+    await probe.blocked.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert benchmarked.snapshot() == {**finished, "status": "cancelled"}
+    store.on_disk, store.error = set(), RuntimeError("no space")
+    failed = await benchmarked.run(1, [LIGHT], [CAMERA], lambda _: None)
+    assert failed == {**finished, "status": "error", "error": "no space", "skipped": [{"model": LIGHT, "reason": "no space"}]}
+    store.space = False
+    assert (await benchmarked.run(1, [LIGHT], [CAMERA], lambda _: None))["skipped"] == []
+
+
+@pytest.mark.parametrize("outcome", ["done", "error", "cancelled"])
+async def test_the_outcome_waits_until_another_test_can_start(tmp_path, probe, monkeypatch, outcome):
+    """Applying a recommendation is refused while the test's task is running, so nothing may show an outcome before it ends."""
+    stopping, stopped = asyncio.Event(), asyncio.Event()
+
+    async def slow_stop() -> None:
+        stopping.set()
+        await stopped.wait()
+
+    monkeypatch.setattr(probe, "stop", slow_stop)
+    benchmarked = Benchmark(tmp_path, FakeStore())
+    updates: list[dict[str, Any]] = []
+    task = asyncio.create_task(benchmarked.run(1, [], [CAMERA], updates.append))
+    if outcome == "error":
+        probe.faults.update({("open", model, "cpu"): ValueError("broken") for model in (LIGHT, STANDARD)})
+    if outcome == "cancelled":
+        probe.block_on = "measure"
+        await probe.blocked.wait()
+        task.cancel()
+    await stopping.wait()
+    assert {item["status"] for item in (*updates, benchmarked.snapshot())} == {"running"}
+    stopped.set()
+    while benchmarked.snapshot()["status"] == "running":
+        await asyncio.sleep(0)
+    assert task.done() and updates[-1] == benchmarked.snapshot() and updates[-1]["status"] == outcome
+    assert Benchmark(tmp_path, FakeStore()).snapshot()["status"] == ("done" if outcome == "done" else "idle")
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("following", ["benchmark.apply", "benchmark.start"])
+async def test_a_command_sent_as_soon_as_a_test_is_done_is_accepted(tmp_path, probe, monkeypatch, following):
+    async def slow_stop() -> None:
+        await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(probe, "stop", slow_stop)
+    benchmarked, platform = Benchmark(tmp_path, FakeStore()), on_model()
+    described = platform.detection_info
+    monkeypatch.setattr(platform, "benchmark", benchmarked.run)
+    monkeypatch.setattr(platform, "detection_info", lambda: {**described(), "benchmark": benchmarked.snapshot()})
+    sent: list[asyncio.Task[Any]] = []
+    async with running_engine(platform, []) as (engine, _):
+
+        def dashboard(event: dict[str, Any]) -> None:
+            result = event["detection"]["benchmark"] if event["event"] == "state" else {}
+            if result.get("status") == "done" and not sent:
+                chosen = {"run_id": result["run_id"], "candidate_id": result["recommendations"]["speed"], "priority": "speed"}
+                sent.append(asyncio.create_task(engine.request({"cmd": following, **(chosen if following == "benchmark.apply" else {"camera_count": 1})})))
+
+        engine.add_sink(dashboard)
+        await engine.request({"cmd": "benchmark.start", "camera_count": 1})
+        await until(lambda: sent)
+        await sent[0]
+        if following == "benchmark.apply":
+            assert engine.settings["model"] == LIGHT and engine.settings["inference"]
+
+
+async def test_cancelling_while_the_result_is_saved_keeps_the_last_one(tmp_path, probe, monkeypatch):
+    benchmarked = Benchmark(tmp_path, FakeStore())
+    finished = await benchmarked.run(1, [], [CAMERA], lambda _: None)
+    saved = (tmp_path / "benchmarks.json").read_bytes()
+    writing, written, write = threading.Event(), threading.Event(), Path.write_text
+
+    def slow_write(path: Path, text: str) -> int:
+        writing.set()
+        written.wait(10)
+        return write(path, text)
+
+    monkeypatch.setattr(Path, "write_text", slow_write)
+    task = asyncio.create_task(benchmarked.run(2, [], [CAMERA], lambda _: None))
+    await asyncio.to_thread(writing.wait, 10)
+    assert benchmarked.snapshot()["status"] == "running"
+    task.cancel()
+    await asyncio.sleep(0.02)
+    assert not task.done()
+    written.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert benchmarked.snapshot() == {**finished, "status": "cancelled"}
+    assert (tmp_path / "benchmarks.json").read_bytes() == saved
+
+
+async def test_a_result_that_cannot_be_saved_is_still_reported(tmp_path, probe):
+    (tmp_path / "benchmarks.tmp").mkdir()
+    result = await Benchmark(tmp_path, FakeStore()).run(1, [], [CAMERA], lambda _: None)
+    assert result["status"] == "done" and not (tmp_path / "benchmarks.json").exists()
+
+
+async def test_cancelling_twice_still_kills_the_test_process(tmp_path, monkeypatch):
+    started: list[ProbeProcess] = []
+    joining = threading.Event()
+
+    class Slow(ProbeProcess):
+        def __init__(self, data_dir: Path) -> None:
+            super().__init__(data_dir)
+            started.append(self)
+            join = self._process.join
+            self._process.join = lambda timeout=None: (joining.set(), time.sleep(0.1), join(timeout))
+
+    monkeypatch.setattr(benchmark, "ProbeProcess", Slow)
+    benchmarked = Benchmark(tmp_path, FakeStore())
+    task = asyncio.create_task(benchmarked.run(1, [], [CAMERA], lambda _: None))
+    while not started:
+        await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.to_thread(joining.wait, 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    started[0]._process.join()
+    assert not started[0]._process.is_alive() and benchmarked.snapshot()["status"] == "cancelled"
 
 
 @pytest.mark.parametrize("fault", [ValueError("the driver is broken"), ProbeStopped("the driver is broken")])
