@@ -15,9 +15,11 @@ export const duration = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(2)}
 export const checksPerSecond = (rate: number) => `${rate.toFixed(1)} ${COPY.checks}`;
 export const relativeChange = (value: number, base: number) => percent((Math.abs(value - base) / base) * 100);
 
+const speed = (rate?: number) => (rate === undefined ? "-" : checksPerSecond(rate));
+
 export const speedReadouts = (stats?: EngineStats) => [
-  { label: "Live", value: stats ? checksPerSecond(stats.checks_per_second) : "-" },
-  { label: "Last minute", value: stats ? checksPerSecond(stats.checks_per_second_minute) : "-" },
+  { label: "Live", value: speed(stats?.checks_per_second) },
+  { label: "Last minute", value: speed(stats?.checks_per_second_minute) },
   { label: "Latency", value: stats ? `${stats.infer_ms.toFixed(0)} ms` : "-" },
 ];
 

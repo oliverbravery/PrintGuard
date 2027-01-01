@@ -11,11 +11,12 @@ const BENCHMARK = "benchmark";
 export function DetectionTab() {
   const { pluginId: view } = useParams();
   const navigate = useNavigate();
-  const { detector, runtime, stats, updateSettings } = useStore(
+  const { detector, runtime, stats, reconnecting, updateSettings } = useStore(
     useShallow((s) => ({
       detector: s.engine !== null && isDetector(s.engine.settings.model),
       runtime: s.engine?.settings.inference_runtime ?? "auto",
       stats: s.engine?.stats,
+      reconnecting: s.reconnecting,
       updateSettings: s.updateSettings,
     })),
   );
@@ -47,7 +48,7 @@ export function DetectionTab() {
             </>
           )}
           <dl className="grid grid-cols-2 border-l border-t border-line-0 sm:grid-cols-4">
-            {[{ label: "Active compute", value: stats?.inference_device || "-" }, ...speedReadouts(stats)].map(({ label, value }) => (
+            {[{ label: "Active compute", value: stats?.inference_device || "-" }, ...speedReadouts(reconnecting ? undefined : stats)].map(({ label, value }) => (
               <div key={label} className="min-w-0 border-b border-r border-line-0 px-3 py-2">
                 <dt className="label">{label}</dt>
                 <dd className="mono truncate text-sm">{value}</dd>

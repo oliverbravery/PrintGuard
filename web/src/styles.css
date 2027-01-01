@@ -395,7 +395,7 @@ button.chip:hover {
   align-items: center;
   padding-inline: 1rem;
   border-right: 1px solid var(--color-rule);
-  font-size: 0.9375rem;
+  font-size: 1rem;
 }
 
 .topbar-nav {
@@ -447,6 +447,10 @@ button.chip:hover {
   color: var(--color-warn);
 }
 
+.topbar-status .boot-cursor {
+  padding-inline: 1rem;
+}
+
 .topbar-readouts {
   display: none;
 }
@@ -491,6 +495,10 @@ a.topbar-readout:hover {
   padding-inline: 0;
 }
 
+.topbar .tuner-anchor {
+  max-width: 10rem;
+}
+
 @media (width >= 80rem) {
   .topbar-tab {
     padding-inline: 1rem;
@@ -526,6 +534,29 @@ a.topbar-readout:hover {
 
   .topbar-brand {
     border-right: 0;
+  }
+}
+
+@media (width < 80rem) {
+  .topbar[data-reconnecting] .tuner-anchor {
+    max-width: 5rem;
+  }
+}
+
+@media (width < 64rem) {
+  .topbar[data-reconnecting] :is(.topbar-tab, .boot-cursor) {
+    padding-inline: 0.5rem;
+  }
+}
+
+@media (width < 24rem) {
+  .topbar[data-reconnecting] .topbar-brand {
+    padding-inline: 0.5rem;
+    font-size: 0.8125rem;
+  }
+
+  .topbar[data-reconnecting] .boot-cursor {
+    padding-inline: 0.25rem;
   }
 }
 

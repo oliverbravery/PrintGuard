@@ -128,7 +128,7 @@ function ThemeCell() {
   return (
     <>
       <button
-        className="topbar-cell tuner-anchor max-w-40 max-lg:hidden"
+        className="topbar-cell tuner-anchor max-lg:hidden"
         aria-label={`Theme: ${name}. Switch theme`}
         onClick={() => {
           const next = nextScheme(theme);
@@ -148,15 +148,15 @@ function TopBar() {
   const reconnecting = useStore((s) => s.reconnecting);
   const openDialog = useStore((s) => s.openDialog);
   return (
-    <header className="topbar">
+    <header className="topbar" data-reconnecting={reconnecting ? "" : undefined}>
       <Link to="/" className="topbar-brand">
-        <Wordmark size="text-base" />
+        <Wordmark size="" />
       </Link>
       <TopNav />
       <span role="status" className="topbar-status">
-        {reconnecting && <span className="boot-cursor truncate px-4">Reconnecting</span>}
+        {reconnecting && <span className="boot-cursor truncate">Reconnecting</span>}
       </span>
-      <Readouts />
+      {!reconnecting && <Readouts />}
       <VersionCell />
       <ThemeCell />
       <button className="topbar-cell topbar-icon" aria-label="Open the guide" title="Guide" onClick={() => openDialog("guide")}>

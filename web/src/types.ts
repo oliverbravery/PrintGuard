@@ -427,8 +427,8 @@ export interface EngineStats {
   inference_device: string;
   infer_ms: number;
   capacity_fps: number;
-  checks_per_second: number;
-  checks_per_second_minute: number;
+  checks_per_second?: number;
+  checks_per_second_minute?: number;
 }
 
 export type Priority = "speed" | "balanced" | "accuracy";

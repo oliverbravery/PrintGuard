@@ -4042,6 +4042,49 @@ test("the header and Detection show the live and last minute speeds", async ({ p
   expect(minute.y).toBeGreaterThan(live.y);
 });
 
+test("a speed the hub doesn't report shows a dash, and a real zero shows as zero", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await dashboard(page, { engine: engine({ stats: stats({ checks_per_second: 0, checks_per_second_minute: undefined }) }) }, "/settings/detection");
+  const header = page.getByRole("banner");
+  const readout = (label: string) => page.getByRole("main").getByText(label, { exact: true }).locator("xpath=following-sibling::dd");
+  await expect(readout("Live")).toHaveText("0.0 checks/s");
+  await expect(readout("Last minute")).toHaveText("-");
+  await expect(header.getByText("0.0 checks/s")).toBeVisible();
+  await expect(header.getByText("Last minute").locator("xpath=preceding-sibling::span")).toHaveText("-");
+});
+
+test("speeds hide while the hub reconnects, leaving the notice room to show in full", async ({ page }) => {
+  const settings = { ...engine().settings, theme: "mine", themes: [{ id: "mine", name: "A very long custom theme name", base: "dark", colors: {} }] };
+  const state = engine({
+    settings, version: "3.3.0", update: { available: true, latest: "3.10.12", current: "3.3.0" },
+    stats: stats({ inference_device: "CoreMLExecutionProvider", infer_ms: 72, checks_per_second: 121.5, checks_per_second_minute: 116.8 }),
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await dashboard(page, { engine: state }, "/settings/detection");
+  const header = page.getByRole("banner");
+  const notice = header.getByText("Reconnecting");
+  const speeds = page.getByText("121.5 checks/s");
+  await expect(speeds).toHaveCount(2);
+
+  await page.evaluate(() => (window as any).__pg.setState({ reconnecting: true }));
+  await expect(notice).toBeVisible();
+  await expect(speeds).toHaveCount(0);
+  await expect(page.getByText("116.8 checks/s")).toHaveCount(0);
+  await expect(page.getByText("72 ms")).toHaveCount(0);
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [320, 375, 768, 800, 1024, 1440, 1600, 1728]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(header.getByRole("button", { name: "Open the guide" })).toBeInViewport({ ratio: 1 });
+    await expect(header.getByRole("button", { name: "Report a bug" })).toBeInViewport({ ratio: 1 });
+    expect(await notice.evaluate((element) => element.scrollWidth - element.clientWidth), `notice at ${width}`).toBe(0);
+    expect(await header.evaluate((element) => element.scrollWidth - element.clientWidth), `header at ${width}`).toBe(0);
+  }
+
+  await page.evaluate(() => (window as any).__pg.setState({ reconnecting: false }));
+  await expect(speeds).toHaveCount(2);
+  await expect(notice).toHaveCount(0);
+});
+
 async function scriptedFeeds(page: Page, { start = 1000, listed = true } = {}) {
   await page.addInitScript((start) => {
     const win = window as any;

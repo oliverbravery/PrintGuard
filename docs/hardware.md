@@ -52,7 +52,9 @@ Balanced and Catch more failures leave 20% spare and pick the model that caught 
 
 Under Detection in Settings, Live shows how many frames a second your hub checked over the last three seconds. Last minute averages the last 60 seconds, including time spent idle. If the hub just started, both use the time it's been running.
 
-A frame counts once, even if two monitors share the camera or the model checks it twice. You'll see Live drop when more frames need that second check. It can drop even on a good print.
+A frame counts once, even if two monitors share the camera or the model checks it twice. You'll see Live drop when more frames need that second check, even on a good print.
+
+While the dashboard reconnects, the speeds disappear from the header. A dash in Settings means there's no reading.
 
 The benchmark measures how much work the hub can handle. Live speed also depends on each camera's frame rate and [detection limit](monitoring.md#tuning-the-camera).
 
