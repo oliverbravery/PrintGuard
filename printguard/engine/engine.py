@@ -216,6 +216,7 @@ class Engine:
         self._sends: dict[str, asyncio.Task[None]] = {}
         self._send_requests: dict[str, list[Any]] = {}
         self._detections: dict[str, _Detection] = {}
+        self._model_chosen = False
         self._benchmark: asyncio.Task[None] | None = None
         self._install: asyncio.Task[None] | None = None
         self._install_state: dict[str, Any] | None = None
@@ -338,7 +339,9 @@ class Engine:
         that setting existed keeps installing them by hand until it is turned on.
         New hubs have Standard 3.3 selected. Hubs saved before the model picker
         keep Standard 3.2. Light 3.2 keeps Legacy's threshold and streak rule.
-        A missing model stays selected until the user chooses another.
+        A missing model stays selected until the user chooses another. A new
+        hub's detection stays off, even with the model downloaded, until the
+        user first puts one to use. Hubs saved before that was recorded already had.
         A hub with no saved state has also seen its own version's highlights, so
         only a hub that was updated is shown what's new.
         """
@@ -350,6 +353,7 @@ class Engine:
             **({} if persisted else {"model": detector.STANDARD}),
         }
         self.settings.update({k: v for k, v in persisted.get("settings", {}).items() if k in SETTINGS_DEFAULTS})
+        self._model_chosen = persisted.get("model_chosen", bool(persisted))
         warnings = []
         replacing_legacy = self.settings["model"] == "legacy"
         if replacing_legacy:
@@ -441,7 +445,9 @@ class Engine:
         return config is None or (model in detector.MODELS and config["profile"] in detector.MODELS[model]["profiles"])
 
     async def _load_detection(self) -> None:
-        """Starts the hub even if the selected model is missing or fails to load."""
+        """Loads the model the user chose, starting the hub even if it is missing or fails to load."""
+        if not self._model_chosen:
+            return
         if not self._installed(self.settings["model"]):
             logger.warning("%s isn't installed. Detection is off", self.settings["model"])
             return
@@ -940,6 +946,7 @@ class Engine:
                 "reviews": self.reviews.persisted(),
                 "feedback_token": self.feedback_token,
                 "settings": self.settings,
+                "model_chosen": self._model_chosen,
                 "tokens": [t.persisted() for t in self.tokens.values()],
                 "plugins": [p.persisted() for p in self.plugins.values()],
             }
@@ -2517,6 +2524,7 @@ class Engine:
                 scored_by = self.settings["model"], self._profile
                 self.settings = {**self.settings, **chosen}
                 self.scheduler.model = self.settings["model"]
+                self._model_chosen = True
                 self._share_capacity()
                 self._detections.clear()
                 if (self.settings["model"], self._profile) != scored_by:

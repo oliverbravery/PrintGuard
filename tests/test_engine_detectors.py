@@ -27,10 +27,10 @@ CANDIDATES = [
 
 
 def on_model(model: str = "standard-3.3", infer_s: float = 0.01, **state: Any) -> FakePlatform:
-    """A platform whose hub was saved with this model."""
+    """A platform whose hub was saved with this model, in use if it's one 3.3 added."""
     platform = FakePlatform(infer_s=infer_s)
     platform.installed.add("heavy-3.3")
-    platform.state = {"settings": {"model": model}, **state}
+    platform.state = {"settings": {"model": model}, **({"model_chosen": True} if model in MODELS else {}), **state}
     return platform
 
 
@@ -78,7 +78,11 @@ async def test_a_new_hub_starts_on_the_new_standard_and_a_saved_one_keeps_its_mo
     fresh.state, before_models.state, saved.state = {}, {"settings": {"theme": "dark"}}, {"settings": {"model": "light"}}
     for platform, model in ((fresh, "standard-3.3"), (before_models, "standard"), (saved, "light")):
         async with running_engine(platform, []) as (engine, _):
-            assert engine.settings["model"] == platform.model == model
+            assert engine.settings["model"] == model
+            if platform is fresh:
+                assert loaded(engine) is None, "a new hub waits for its user, even with the files there"
+                await engine.request({"cmd": "settings.update", "patch": {"model": model}})
+            assert platform.model == loaded(engine) == model
             assert engine.settings["inference"] is None and engine.settings["detection_priority"] == "balanced"
 
 
@@ -99,6 +103,8 @@ async def test_a_fresh_hub_detects_a_defect_and_alerts_on_one_frame() -> None:
     platform = FakePlatform(infer_s=0.01)
     platform.state = {}
     async with running_engine(platform, [30.0]) as (engine, events):
+        await engine.request({"cmd": "settings.update", "patch": {"model": "standard-3.3"}})
+
         def predictions() -> list[str]:
             return [result["prediction"] for result in _of(events, "result")]
 
@@ -800,7 +806,7 @@ async def test_a_saved_frame_size_that_cannot_be_read_never_drops_its_camera(sav
 
 
 def without_models(model: str = "standard-3.3", **state: Any) -> FakePlatform:
-    """Simulates a 3.2 upgrade with a saved model choice and no weights on disk."""
+    """A saved hub with its model choice and no weights on disk, as an update from 3.2 leaves it."""
     platform = on_model(model, **state)
     platform.installed.clear()
     return platform
@@ -1000,3 +1006,76 @@ async def test_a_recommendation_whose_model_has_gone_is_not_applied() -> None:
         with pytest.raises(RuntimeError, match="Download this model"):
             await engine.request({"cmd": "benchmark.apply", "run_id": run_id, "candidate_id": "fewer", "priority": "accuracy"})
         assert loaded(engine) == "standard-3.3" and not platform.installs
+
+
+def fresh_hub() -> FakePlatform:
+    """A hub that has never run, with no weights on disk."""
+    platform = FakePlatform(infer_s=0.01)
+    platform.state = {}
+    platform.installed.clear()
+    return platform
+
+
+@pytest.mark.parametrize("through", ["download", "benchmark"])
+async def test_a_new_hubs_detection_stays_off_after_a_restart_until_a_model_is_used(through: str) -> None:
+    platform = fresh_hub()
+    async with running_engine(platform, []) as (engine, _):
+        if through == "download":
+            platform.install_finishes.set()
+            await engine.request({"cmd": "models.install", "model": "standard-3.3"})
+            await until(lambda: install_state(engine)["status"] == "done")
+        else:
+            await engine.request({"cmd": "benchmark.start", "camera_count": 1, "install": ["standard-3.3"]})
+            platform.installed.add("standard-3.3")
+            platform.benchmark_finishes.set()
+            await until(lambda: platform.benchmark_state["status"] == "done")
+        await engine.request({"cmd": "camera.add", "source": {"kind": "fake", "fps": 15.0}})
+        await engine.request({"cmd": "monitor.add", "monitor": {"camera_id": engine.cameras.values()[0].id}})
+        assert loaded(engine) is None
+    for _restart in range(2):
+        async with running_engine(platform, []) as (engine, _):
+            await asyncio.sleep(0.1)
+            monitors = engine.state_event()["monitors"]
+            assert engine.settings["model"] == "standard-3.3" and loaded(engine) is None
+            assert monitors and not any(monitor["watching"] for monitor in monitors)
+            assert not platform.stages and not engine.startup_warnings
+            engine.save()
+
+
+@pytest.mark.parametrize("through", ["use", "apply"])
+async def test_a_model_put_to_use_on_a_new_hub_runs_again_after_a_restart(through: str) -> None:
+    platform = fresh_hub()
+    platform.installed |= {"standard-3.3", "light-3.3"}
+    async with running_engine(platform, []) as (engine, _):
+        if through == "use":
+            await engine.request({"cmd": "settings.update", "patch": {"model": "light-3.3"}})
+        else:
+            run_id = await _finished_benchmark(engine, platform)
+            await engine.request({"cmd": "benchmark.apply", "run_id": run_id, "candidate_id": "light", "priority": "speed"})
+    async with running_engine(platform, []) as (engine, _):
+        assert loaded(engine) == platform.model == "light-3.3"
+        assert "model_chosen" not in engine.state_event()
+
+
+async def test_a_model_that_will_not_load_has_not_been_put_to_use(monkeypatch) -> None:
+    platform = fresh_hub()
+    platform.installed.add("standard-3.3")
+    async with running_engine(platform, []) as (engine, _):
+        with monkeypatch.context() as patched:
+            patched.setattr(platform, "configure", AsyncMock(side_effect=ValueError("damaged")))
+            with pytest.raises(RuntimeError, match="damaged"):
+                await engine.request({"cmd": "settings.update", "patch": {"model": "standard-3.3"}})
+        engine.save()
+    async with running_engine(platform, []) as (engine, _):
+        assert loaded(engine) is None
+
+
+async def test_an_updated_hub_starts_its_model_once_the_files_are_there() -> None:
+    platform = without_models("standard")
+    assert "model_chosen" not in platform.state
+    async with running_engine(platform, []) as (engine, _):
+        assert loaded(engine) is None
+        engine.save()
+    platform.installed.add("standard")
+    async with running_engine(platform, []) as (engine, _):
+        assert loaded(engine) == "standard"
