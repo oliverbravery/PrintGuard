@@ -6,15 +6,16 @@ from __future__ import annotations
 import asyncio
 import time
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
-from fakes import FakePlatform, FakeSource
+from fakes import FakePlatform, FakeSource, FakeUpdater
 from test_engine import NTFY, _finished_review, _inbox, _linked_monitor, _of, _of_kind, _pushes, running_engine, until
 from test_second_opinion import CLOUD, installed
+from test_updates import _release
 
-from printguard.engine import benchmark, detector, watchdog
+from printguard.engine import benchmark, detector, engine as engine_module, watchdog
 from printguard.engine.engine import Engine
 from printguard.engine.platform import Frame
 
@@ -1079,3 +1080,89 @@ async def test_an_updated_hub_starts_its_model_once_the_files_are_there() -> Non
     platform.installed.add("standard")
     async with running_engine(platform, []) as (engine, _):
         assert loaded(engine) == "standard"
+
+
+@pytest.mark.parametrize(("status", "wanted"), [("Operational", False), ("Printing", True), ("Paused", False), (None, True), ("no printer", True)])
+@pytest.mark.parametrize("model", [True, False])
+async def test_a_monitor_says_whether_it_wants_detection_with_or_without_a_model(quick, monkeypatch, model: bool, status: str | None, wanted: bool) -> None:
+    platform = on_model() if model else without_models()
+    if status is None:
+        monkeypatch.setattr(platform, "http", AsyncMock(side_effect=OSError("unreachable")))
+    async with running_engine(platform, [15.0]) as (engine, _):
+        mid = next(iter(engine.monitors))
+        if status != "no printer":
+            await _linked_monitor(engine, platform, status or "Printing")
+            assert (engine.printers.values()[0].reported_status is None) == (status is None)
+        [monitor] = engine.state_event()["monitors"]
+        assert (monitor["wants_detection"], monitor["detecting"]) == (wanted, wanted and model)
+        await engine.request({"cmd": "monitor.update", "id": mid, "patch": {"override": False}})
+        assert not engine.state_event()["monitors"][0]["wants_detection"]
+
+
+async def test_a_camera_measured_by_a_benchmark_keeps_its_size_through_an_offline_restart() -> None:
+    platform = on_model(cameras=[{"id": "c", "name": "Bed", "source": {"kind": "fake", "fps": 15.0}, "max_fps": 15.0}])
+    engine = Engine(platform)
+    await engine.start()
+    try:
+        await until(lambda: engine.cameras.get("c").frame_source)
+        await _finished_benchmark(engine, platform)
+    finally:
+        await engine.stop()
+    platform.open_camera = AsyncMock(side_effect=OSError("unplugged"))
+    async with running_engine(platform, []) as (engine, _):
+        assert engine.cameras.get("c").frame_size == (64, 48)
+        assert not engine.state_event()["detection"]["benchmark"]["stale"]
+
+
+async def test_the_camera_limit_a_benchmark_publishes_is_the_one_it_keeps() -> None:
+    platform = on_model()
+    async with running_engine(platform, []) as (engine, _):
+        most = engine.state_event()["detection"]["benchmark_cameras_max"]
+        with pytest.raises(RuntimeError, match=f"from 1 to {most}"):
+            await engine.request({"cmd": "benchmark.start", "camera_count": most + 1})
+        await engine.request({"cmd": "benchmark.start", "camera_count": most})
+    assert [call[0] for call in platform.benchmark_calls] == [most]
+
+
+MODEL_TASKS = {
+    "benchmark": {"cmd": "benchmark.start", "camera_count": 1},
+    "download": {"cmd": "models.install", "model": "heavy-3.3"},
+}
+
+
+@pytest.mark.parametrize("task", MODEL_TASKS)
+@pytest.mark.parametrize("by_hand", [False, True])
+async def test_an_automatic_update_waits_for_a_benchmark_or_download_and_one_by_hand_does_not(monkeypatch, task: str, by_hand: bool) -> None:
+    monkeypatch.setattr(engine_module, "STATE_TICK_S", 0.01)
+    monkeypatch.setattr(engine_module, "UPDATE_INSTALL_GRACE_S", 0.0)
+    platform = on_model()
+    platform.state["settings"]["auto_update"] = True
+    platform.updater = FakeUpdater()
+    async with running_engine(platform, []) as (engine, _):
+        await engine.request(MODEL_TASKS[task])
+        platform.releases = [_release("v2.3.0")]
+        await engine.request({"cmd": "update.check"})
+        await until(lambda: engine.state_event()["update"]["ready"])
+        await asyncio.sleep(0.1)
+        assert platform.updater.installs == 0
+        if by_hand:
+            await engine.request({"cmd": "update.install"})
+        else:
+            platform.benchmark_finishes.set()
+            platform.install_finishes.set()
+        await until(lambda: platform.updater.installs == 1)
+
+
+async def test_a_damaged_file_found_by_a_rescan_is_warned_of_and_any_other_failure_is_an_error(monkeypatch) -> None:
+    platform = on_model()
+    async with running_engine(platform, []) as (engine, events):
+        monkeypatch.setattr(platform, "rescan_models", Mock(side_effect=ValueError("light/model.onnx is damaged")))
+        answer = (await engine.request({"cmd": "models.rescan"}))[-1]
+        assert answer["event"] == "state" and not _of(events, "error")
+        [warning] = _of(events, "warning")
+        assert warning["message"] == "light/model.onnx is damaged" and not warning["recovered"]
+        for failure in (RuntimeError("A model is already being installed"), OSError("disk error")):
+            monkeypatch.setattr(platform, "rescan_models", Mock(side_effect=failure))
+            with pytest.raises(RuntimeError, match=str(failure)):
+                await engine.request({"cmd": "models.rescan"})
+        assert len(_of(events, "warning")) == 1

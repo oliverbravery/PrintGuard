@@ -292,6 +292,7 @@ class MonitorOut(_ReadModel):
     cooldown_s: int | None = None
     pause_on_camera_loss: bool | None = None
     detecting: bool | None = None
+    wants_detection: bool | None = None
     watching: bool | None = None
     result: MonitorResult | None = None
     alert: MonitorAlert | None = None

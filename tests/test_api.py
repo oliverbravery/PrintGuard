@@ -564,11 +564,19 @@ async def test_detection_route_needs_control_and_starts_and_stops_by_hand() -> N
         control = {"Authorization": f"Bearer {tokens['control']}"}
         assert (await client.post(f"/monitors/{monitor_id}/detection", json={"detecting": False}, headers=read)).status_code == 403
         stopped = (await client.post(f"/monitors/{monitor_id}/detection", json={"detecting": False}, headers=control)).json()
-        assert (stopped["override"], stopped["detecting"]) == (False, False)
+        assert (stopped["override"], stopped["detecting"], stopped["wants_detection"]) == (False, False, False)
         started = (await client.post(f"/monitors/{monitor_id}/detection", json={"detecting": True}, headers=control)).json()
-        assert (started["override"], started["detecting"]) == (None, True)
+        assert (started["override"], started["detecting"], started["wants_detection"]) == (None, True, True)
         assert (await client.post("/monitors/nope/detection", json={"detecting": True}, headers=control)).status_code == 404
         assert (await client.post(f"/monitors/{monitor_id}/detection", json={"detecting": "yes"}, headers=control)).status_code == 422
+
+
+async def test_history_says_which_snapshots_were_unconfirmed_and_only_those(monkeypatch) -> None:
+    async with api() as (client, engine, _platform, monitor_id, _printer_id, _camera_id, _tokens):
+        kept = {"id": "a", "ts": 1.0, "score": 0.9, "action": "none"}
+        monkeypatch.setattr(engine.reviews, "alert_frames", lambda _: [{**kept, "unconfirmed": True}, {**kept, "id": "b"}])
+        history = (await client.get(f"/monitors/{monitor_id}/history")).json()
+        assert history["snaps"] == [{**kept, "unconfirmed": True}, {**kept, "id": "b"}]
 
 
 async def test_heat_route_needs_control_and_returns_the_printer() -> None:

@@ -133,7 +133,6 @@ UNSAVED_COMMANDS = frozenset(
         "update.install",
         "report.send",
         "report.bundle",
-        "benchmark.start",
         "benchmark.cancel",
         "models.install",
         "models.cancel",
@@ -675,6 +674,7 @@ class Engine:
                     **monitor,
                     "effective_threshold": self.alert_threshold(monitor),
                     "detecting": self.scheduler.model is not None and monitor_watching(monitor, self.printers),
+                    "wants_detection": monitor_watching(monitor, self.printers),
                     "watching": self._watching(monitor),
                     "result": self._results.get(monitor["id"]),
                 }
@@ -705,7 +705,14 @@ class Engine:
         info = self.platform.detection_info()
         result = info["benchmark"]
         stale = bool(result.get("candidates")) and not benchmark.valid_for(result, self._camera_workloads())
-        return {**info, "loaded": self.scheduler.model, "install": self._install_state, "benchmark": {**result, "stale": stale}, "models": DETECTOR_MODELS}
+        return {
+            **info,
+            "loaded": self.scheduler.model,
+            "install": self._install_state,
+            "benchmark": {**result, "stale": stale},
+            "benchmark_cameras_max": BENCHMARK_CAMERAS_MAX,
+            "models": DETECTOR_MODELS,
+        }
 
     def recent_events(self) -> list[dict[str, Any]]:
         """Returns the retained tail of alert, warning and error events."""
@@ -1143,7 +1150,7 @@ class Engine:
         return self._should_watch(monitor) or (monitor_on(monitor) and printer is not None and printer.reported_status in ("paused", "preparing"))
 
     async def _install_update_when_idle(self) -> None:
-        """Restarts into a downloaded update while the hub installs its own, once no monitor holds a print.
+        """Restarts into a downloaded update while the hub installs its own, once no monitor holds a print and no benchmark or model download is running.
 
         The user gets a while to restart into it themselves first, so an idle
         hub does not restart the moment the download lands under someone
@@ -1152,7 +1159,7 @@ class Engine:
         """
         if not (self.settings["auto_update"] and self.settings["update_check"]) or not self._ready_update() or time.time() < self._install_update_after:
             return
-        if not any(map(self._holds_a_print, self.monitors.values())):
+        if not (self._benchmarking or self._installing or any(map(self._holds_a_print, self.monitors.values()))):
             logger.info("installing PrintGuard v%s while no monitor holds a print", self.downloaded_update)
             await self._install_update()
 
@@ -2713,14 +2720,16 @@ class Engine:
         await asyncio.wait({self._install})
 
     async def _cmd_models_rescan(self, message: dict[str, Any]) -> None:
-        """Checks for models added to or removed from the data directory.
+        """Checks for models added to or removed from the data directory, warning of any damaged file.
 
         Raises:
-            ValueError: If a file there is not the one PrintGuard expects.
             RuntimeError: If a benchmark or a download is running.
         """
         self._require_no_model_task()
-        await asyncio.to_thread(self.platform.rescan_models)
+        try:
+            await asyncio.to_thread(self.platform.rescan_models)
+        except ValueError as damaged:
+            self.emit({"event": "warning", "message": str(damaged), "recovered": False})
 
     async def _cmd_token_create(self, message: dict[str, Any]) -> None:
         name = str(message.get("name") or "token").strip() or "token"
