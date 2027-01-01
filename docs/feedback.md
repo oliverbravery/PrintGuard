@@ -156,7 +156,7 @@ If the inbox is full, closed or unreachable, PrintGuard tries again in six hours
 | Score trace | 32 KB compressed | Silent. The hub widens its buckets until it fits |
 | Request rate | 100 frames/min per hub, 10 new hubs/min per network | Silent. The hub retries a minute later |
 
-The daily limit resets at midnight UTC. Review shows the time in your time zone. Click Try now to retry an upload or Cancel sending to stop it. If no frames get through, the print goes back to waiting for review.
+The daily limit resets at midnight UTC. Review shows the time in your time zone. Click Try now to retry an upload or Cancel sending to stop it. If none of the pictures you picked get through, the print goes back to Review.
 
 A selected frame counts once towards the daily limit. The 5 GB limit includes the score history too. Skipped frames don't count. If the hub retries a frame, the Worker keeps the original labels and stores one copy. A retry on a later day counts towards that day's limit.
 

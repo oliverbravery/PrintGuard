@@ -7846,7 +7846,7 @@ async def test_a_print_none_of_whose_frames_could_be_sent_is_not_called_sent(mon
 
     assert not uploads and not outcome["ok"]
     assert (waiting["status"], waiting["sent"], waiting["chosen"]) == ("ready", 0, 0), "it can be sent again or dismissed"
-    assert [(event["message"], event["req_id"]) for event in _of(events, "error")] == [("none of that print's frames could be sent", 7)]
+    assert [(event["message"], event["req_id"]) for event in _of(events, "error")] == [("None of the selected pictures could be sent.", 7)]
 
 
 @pytest.mark.parametrize("feedback_setting, ended_as", [("ask", "ready"), ("off", "dismissed")])
@@ -8958,6 +8958,119 @@ async def test_a_bed_photo_in_flight_when_the_choices_change_leaves_a_record_tha
 
     assert [upload["kind"] for upload in uploads] == ["bed", review["frames"][0]["kind"]]
     assert uploads[1]["trace"] and saved["status"] == "sent" and not _of(events, "error")
+
+
+@pytest.mark.parametrize("unavailable", ["missing", "oversized", "rejected"])
+async def test_a_later_selection_with_nothing_accepted_returns_to_review_and_keeps_what_was_sent(monkeypatch, unavailable: str) -> None:
+    monkeypatch.setattr(reviews, "SPACED_START_S", 0.1)
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _slow_inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine)
+        first, second, third = [frame["id"] for frame in review["frames"]][:3]
+        submit = {"cmd": "review.submit", "id": review["id"]}
+        await engine.handle(_submission(review))
+        await asyncio.sleep(0.05)
+        await engine.request({"cmd": "review.dismiss", "id": review["id"]})
+        await _sent(events)
+        events.clear()
+
+        key = reviews.frame_key(review["id"], third)
+        with monkeypatch.context() as patch:
+            if unavailable == "missing":
+                del platform.files.blobs[key]
+            elif unavailable == "oversized":
+                platform.files.blobs[key] = b"x" * (feedback.FRAME_BYTES_MAX + 1)
+            else:
+                _inbox(platform, patch, lambda _: (400, {"code": "details"}))
+            await engine.handle({**submit, "labels": {third: "failure"}, "req_id": 7})
+            failed = await _sent(events)
+        saved = reviews.stored_review(json.loads(json.dumps(platform.state["reviews"][0])))
+        assert (failed["ok"], failed["status"], failed["sent"], failed["chosen"]) == (False, "ready", 1, 1)
+        assert [(event["message"], event["req_id"]) for event in _of(events, "error")] == [("None of the selected pictures could be sent.", 7)]
+        assert saved["submission"]["sent"] == [first] and await engine.reviews.trace(engine.reviews.get(review["id"]))
+        events.clear()
+
+        await engine.request({**submit, "labels": {second: "good"}})
+        outcome = await _sent(events)
+        assert await engine.reviews.trace(engine.reviews.get(review["id"])) is None
+
+    assert (outcome["ok"], outcome["status"], outcome["sent"], outcome["chosen"]) == (True, "sent", 2, 2)
+    assert [upload["frame"] for upload in uploads] == [first, second]
+    assert uploads[0]["trace"] and uploads[1]["trace"] is None
+
+
+async def test_a_missing_replacement_selected_during_an_upload_returns_to_review(monkeypatch) -> None:
+    monkeypatch.setattr(reviews, "SPACED_START_S", 0.1)
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _slow_inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine)
+        ids = [frame["id"] for frame in review["frames"]]
+        del platform.files.blobs[reviews.frame_key(review["id"], ids[2])]
+        await engine.handle(_submission(review))
+        await asyncio.sleep(0.05)
+        await engine.request({"cmd": "review.submit", "id": review["id"], "labels": {ids[2]: "failure"}})
+        outcome = await _sent(events)
+        shown = await _review(engine, review["id"])
+
+    assert (outcome["ok"], outcome["status"], outcome["sent"]) == (False, "ready", 1)
+    assert [upload["frame"] for upload in uploads] == platform.state["reviews"][0]["submission"]["sent"] == ids[:1]
+    assert ids[0] not in {frame["id"] for frame in shown["frames"]}
+
+
+async def test_a_print_frame_that_fails_after_its_bed_photo_went_can_still_carry_the_trace(monkeypatch) -> None:
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _slow_inbox(platform, monkeypatch)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine, 0.4)
+        frame_id = review["frames"][0]["id"]
+        await engine.request({"cmd": "review.bed", "id": review["id"]})
+        bed = (await _review(engine, review["id"]))["bed"]
+        submit = {"cmd": "review.submit", "id": review["id"]}
+        await engine.handle({**submit, "labels": {}, "bed": {"id": bed["id"], "state": "clear"}})
+        await asyncio.sleep(0.05)
+        await engine.request({"cmd": "review.dismiss", "id": review["id"]})
+        await _sent(events)
+        events.clear()
+
+        key = reviews.frame_key(review["id"], frame_id)
+        jpeg = platform.files.blobs.pop(key)
+        await engine.request({**submit, "labels": {frame_id: "good"}})
+        failed = await _sent(events)
+        saved = reviews.stored_review(json.loads(json.dumps(platform.state["reviews"][0])))
+        assert (failed["ok"], saved["status"], saved["submission"]["sent"]) == (False, "ready", [bed["id"]])
+        events.clear()
+
+        platform.files.blobs[key] = jpeg
+        await engine.request({**submit, "labels": {frame_id: "good"}})
+        outcome = await _sent(events)
+        reviews.stored_review(json.loads(json.dumps(platform.state["reviews"][0])))
+
+    assert (outcome["ok"], outcome["status"], outcome["sent"]) == (True, "sent", 2)
+    assert [upload["frame"] for upload in uploads] == [bed["id"], frame_id]
+    assert uploads[0]["trace"] is None and uploads[1]["trace"]
+
+
+async def test_a_selection_partly_sent_before_a_restart_is_sent_when_the_rest_is_missing(monkeypatch) -> None:
+    monkeypatch.setattr(reviews, "SPACED_START_S", 0.1)
+    platform = FakePlatform(infer_s=0.02)
+    uploads = _inbox(platform, monkeypatch, lambda sent: (429, {"code": "hub_daily", "retry_at": time.time() + 3600}) if sent else None)
+    async with running_engine(platform, camera_fps=[10.0]) as (engine, events):
+        review = await _finished_review(engine)
+        await engine.handle(_submission(review))
+        refused = await _sent(events)
+    assert (refused["status"], refused["sent"]) == ("queued", 1)
+
+    for frame in review["frames"][1:]:
+        del platform.files.blobs[reviews.frame_key(review["id"], frame["id"])]
+    async with running_engine(platform, camera_fps=[]) as (engine, events):
+        await engine.request({"cmd": "review.retry", "id": review["id"]})
+        outcome = await _sent(events)
+
+    assert len(review["frames"]) > 1 and not _of(events, "error")
+    assert (outcome["ok"], outcome["status"], outcome["sent"], outcome["chosen"]) == (True, "sent", 1, 1)
+    assert [upload["frame"] for upload in uploads] == [review["frames"][0]["id"]]
 
 
 async def test_an_unused_bed_photo_expires_without_deleting_the_print(monkeypatch) -> None:

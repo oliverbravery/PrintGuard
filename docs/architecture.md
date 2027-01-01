@@ -499,7 +499,9 @@ Even with recording off, `sample` collects five seconds of scores at a time. It 
 
 `review.submit` takes a review `id`, a `labels` map from frame ID to `good` or `failure`, and an optional `bed` choice. The hub sends only the selected pictures. Older dashboards used `review.send` and treated every unflagged frame as good. Changing the command prevents a mismatched dashboard and hub from silently sending the wrong labels.
 
-The hub marks new submissions with `explicit: true`. On upgrade it holds older queued reviews for a fresh selection. It keeps the IDs of pictures the inbox has already accepted.
+The hub marks new submissions with `explicit: true`. On upgrade it holds older queued reviews for a fresh selection.
+
+`submission.labels` covers the current selection. `submission.sent` keeps every frame ID the inbox has accepted for this print, even if you cancel and pick different pictures.
 
 REST, MCP and plugins can't submit reviews. [`engine/feedback.py`](../printguard/engine/feedback.py) sends one picture per HTTP request to the [Worker](../feedback-worker).
 
@@ -513,10 +515,14 @@ REST, MCP and plugins can't submit reviews. [`engine/feedback.py`](../printguard
 | `ready` | Finished and waiting for review |
 | `dismissed` | Empty or dismissed when feedback was switched off |
 | `skipped` | Upload cancelled by user |
-| `queued` | Uploading, or waiting on a rate/limit `retry_at` |
-| `sent` | All chosen frames uploaded |
+| `queued` | Uploading, waiting to retry or awaiting a fresh selection after an update |
+| `sent` | Upload finished and the inbox accepted at least one picture from this selection |
 
-The Worker enforces all limits via a single Durable Object. Failed/rate-limited uploads retry automatically on the engine ticker (after `retry_at`, 6 hours if none given, or 1 minute if already passed). Oversized frames (>150 KB) re-encode once at 384px and skip if still too big (missing/rejected frames skip too; if all frames skip, the print returns to `ready` with an error). First upload registers a hub token (serialised across concurrent sends) whose public half surfaces as `feedback_hub`.
+The Worker uses one Durable Object to enforce the limits. The hub retries failed uploads at `retry_at`, after six hours if there's no retry time or after a minute if it's already passed.
+
+The hub tries pictures over 150 KB once more at 384 pixels. It skips any that are still too large, missing or rejected. If it skips the whole selection, the print returns to `ready` with an error and keeps its score history.
+
+The first upload registers a hub token. Other uploads wait for registration. The public half of the token appears in `feedback_hub`.
 
 ## Failing safely
 

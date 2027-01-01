@@ -1429,14 +1429,14 @@ class Engine:
                     taken = await self._send_frame(frame_key(review.id, frame["id"]), details, trace)
                     if taken:
                         trace = None
-                review.record_attempt(frame, label, submission["printer"], taken)
+                review.record_attempt(frame, submission["printer"], taken)
                 if review.submission is not submission:
                     break
             else:
                 await self._tidy_up("delete what a print kept to send", self.reviews.finish_sending(review))
                 if review.status != "sent":
                     for req_id in self._requesters(review):
-                        self.emit({"event": "error", "message": "none of that print's frames could be sent", "req_id": req_id})
+                        self.emit({"event": "error", "message": "None of the selected pictures could be sent.", "req_id": req_id})
         except Exception as exc:
             refused = exc if isinstance(exc, feedback.Refused) else None
             submission["code"] = refused.code if refused else "failed"

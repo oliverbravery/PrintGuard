@@ -144,9 +144,11 @@ class Review:
         status: ``running`` while the print runs, ``ready`` once it waits to be
             reviewed, ``dismissed`` when no review is wanted, ``skipped`` when
             the reviewer chose not to send it, ``queued`` while
-            frames wait on the inbox and ``sent`` when all of them are in.
-        submission: The labels, printer model, accepted frame IDs and retry
-            details. Only selections marked ``explicit`` can be retried.
+            frames wait on the inbox and ``sent`` when the upload finishes
+            with at least one picture accepted from this selection.
+        submission: The current labels, printer model, retry details and
+            every frame ID accepted for this print. Only selections marked
+            ``explicit`` can be retried.
         frames: The kept frames in capture order. A bed photo has its capture
             stage instead of a score. Print frames have their id, time, score,
             kind (alert, streak, spike, near, spaced or added from the
@@ -207,20 +209,17 @@ class Review:
         return [frame for frame in self.frames if frame["id"] in labels and frame["id"] not in self.accepted]
 
     def keep_accepted(self) -> None:
-        """Cancel the remaining uploads without losing the IDs already sent."""
+        """Clear the selection and keep the IDs the inbox has accepted."""
         if not self.accepted:
             self.submission = None
             return
-        beds = {frame["id"] for frame in self.of_kind("bed")}
-        labels = {frame_id: label for frame_id, label in self.submission["labels"].items() if frame_id in self.accepted and frame_id not in beds}
-        self.submission = {"labels": labels, "printer": self.submission["printer"], "sent": list(self.accepted), "code": None, "retry_at": None}
+        self.submission = {"labels": {}, "printer": self.submission["printer"], "sent": list(self.accepted), "code": None, "retry_at": None}
 
-    def record_attempt(self, frame: dict[str, Any], label: str, printer: str, taken: bool) -> None:
-        """Apply an upload result even if the reviewer changed the selection in flight.
+    def record_attempt(self, frame: dict[str, Any], printer: str, taken: bool) -> None:
+        """Record the result even if the selection changed during upload.
 
         Args:
             frame: The picture offered to the inbox.
-            label: The label sent with it.
             printer: The printer model at submission.
             taken: Whether the inbox accepted the picture.
         """
@@ -228,8 +227,6 @@ class Review:
             if self.submission is None:
                 self.submission = {"labels": {}, "printer": printer, "sent": [], "code": None, "retry_at": None}
             self.submission["sent"].append(frame["id"])
-            if frame in self.frames:
-                self.submission["labels"][frame["id"]] = label
         elif self.submission:
             self.submission["labels"].pop(frame["id"], None)
 
@@ -1033,8 +1030,8 @@ class ReviewLibrary:
     async def submit(self, review_id: str, labels: dict[str, str], printer: str, bed: dict[str, str] | None = None) -> Review:
         """Records the reviewer's choices for a finished print, ready to send.
 
-        Keep accepted IDs across retries. A labelled bed photo takes
-        precedence over a print frame from the same recording position.
+        A new selection replaces the labels and keeps any accepted IDs.
+        A bed label takes precedence over a print label on the same frame.
 
         Args:
             review_id: The finished print.
@@ -1072,8 +1069,7 @@ class ReviewLibrary:
         if len(chosen) > FRAMES_PER_DAY:
             raise ValueError(f"a print sends at most {FRAMES_PER_DAY} frames, as many as the inbox takes from a hub in a day")
         previews = _context_keys(review)
-        accepted = {frame_id: label for frame_id, label in (review.submission or {}).get("labels", {}).items() if frame_id in review.accepted}
-        review.submission = {"labels": {**accepted, **chosen}, "printer": printer, "sent": list(review.accepted), "code": None, "retry_at": None, "explicit": True}
+        review.submission = {"labels": chosen, "printer": printer, "sent": list(review.accepted), "code": None, "retry_at": None, "explicit": True}
         review.status = "queued"
         if photo and bed is None:
             await self._drop(review, [photo])
@@ -1081,25 +1077,24 @@ class ReviewLibrary:
         return review
 
     async def finish_sending(self, review: Review) -> None:
-        """Finish the upload and delete the trace if any frame was accepted.
+        """Delete the trace if the inbox accepted a picture from this selection.
 
-        If none got through, the print goes back to Review.
+        Otherwise keep it and return the print to Review.
 
         Raises:
             OSError: If a file could not be deleted, once the rest were tried.
         """
-        keys = _context_keys(review)
-        if review.submission["sent"]:
-            review.status = "sent"
-            photos = review.of_kind("bed")
-            for photo in photos:
-                review.submission["labels"].pop(photo["id"], None)
-            await self._drop(review, photos)
-            keys.append(trace_key(review.id))
-            self._buckets.pop(review.id, None)
-        else:
-            review.submission, review.status = None, "ready"
-        await self.remove_files(keys)
+        if not review.submission["labels"].keys() & review.accepted:
+            review.keep_accepted()
+            review.status = "ready"
+            return
+        review.status = "sent"
+        photos = review.of_kind("bed")
+        for photo in photos:
+            review.submission["labels"].pop(photo["id"], None)
+        await self._drop(review, photos)
+        self._buckets.pop(review.id, None)
+        await self.remove_files([trace_key(review.id)])
 
     async def remove_files(self, keys: Iterable[str]) -> None:
         """Deletes files from the store, trying every one.
