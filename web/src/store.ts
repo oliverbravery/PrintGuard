@@ -4,7 +4,7 @@ import { alertSummary } from "./history";
 import { section } from "./layout";
 import type { Finding } from "./lint";
 import { log } from "./log";
-import { applyOptimistic, commandFor, settle, withoutKeys, type OptimisticEntry, type OptimisticKind } from "./optimistic";
+import { applyOptimistic, commandFor, patchFields, settle, withoutKeys, type OptimisticEntry, type OptimisticKind } from "./optimistic";
 import { createPluginRuntime } from "./pluginRuntime";
 import { extOf, FORMATS, sendPrint, type PrintDraft } from "./prints";
 import { recordedFrameKey } from "./review";
@@ -200,14 +200,15 @@ export const useStore = create<PgStore>((set, get) => {
   };
 
   const queueUpdate = (key: string, kind: OptimisticKind, id: string | undefined, patch: Record<string, unknown>) => {
+    const fields = patchFields(patch);
     set((s) => {
       const prev = s.optimistic[key];
       const entry: OptimisticEntry = {
         kind,
         id,
-        patch: { ...(prev?.patch ?? {}), ...patch },
-        unsent: { ...(prev?.unsent ?? {}), ...patch },
-        sent: withoutKeys(prev?.sent ?? {}, Object.keys(patch)),
+        patch: { ...(prev?.patch ?? {}), ...fields },
+        unsent: { ...(prev?.unsent ?? {}), ...fields },
+        sent: withoutKeys(prev?.sent ?? {}, Object.keys(fields)),
       };
       const optimistic = { ...s.optimistic, [key]: entry };
       const { [key]: _resaving, ...savedAt } = s.savedAt;

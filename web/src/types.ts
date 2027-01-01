@@ -135,6 +135,7 @@ export interface Monitor {
   last_verification?: "confirmed" | "dismissed" | "unsure" | "timeout" | "unavailable";
   alert?: Alert | null;
   detecting?: boolean;
+  wants_detection?: boolean;
   watching?: boolean;
   result?: ScorePoint | null;
 }
@@ -155,6 +156,7 @@ export interface Snapshot {
   ts: number;
   score: number;
   action: string;
+  unconfirmed?: boolean;
 }
 
 export interface ContextFrame {
@@ -495,6 +497,7 @@ export interface Detection {
   loaded: ModelId | null;
   install: ModelInstall | null;
   benchmark: Benchmark;
+  benchmark_cameras_max: number;
 }
 
 export interface UpdateRelease {

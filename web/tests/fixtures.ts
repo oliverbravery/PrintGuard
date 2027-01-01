@@ -61,7 +61,7 @@ const benchmarkDownloads = (files: Detection["downloads"]): BenchmarkDownloads =
 export const WITHOUT_HEAVY = ALL_MODELS.filter((model) => model !== "heavy-3.3");
 
 export const detection = (over: Partial<Detection> = {}): Detection => ({
-  models: detectors, downloads: downloads(WITHOUT_HEAVY), loaded: "standard-3.3", install: null, benchmark: untested(),
+  models: detectors, downloads: downloads(WITHOUT_HEAVY), loaded: "standard-3.3", install: null, benchmark: untested(), benchmark_cameras_max: 64,
   benchmark_downloads: benchmarkDownloads(over.downloads ?? downloads(WITHOUT_HEAVY)), ...over,
 });
 
@@ -84,7 +84,7 @@ export const benchmark = (over: Partial<Benchmark> = {}) => untested({
 
 export const monitor = (over: Record<string, unknown> = {}) => ({
   id: "m1", name: "Prusa", camera_id: "c1", printer_id: "", enabled: true, override: null, threshold: 0.6, effective_threshold: over.threshold ?? 0.6, consecutive: 3,
-  notify: true, on_defect: "pause", cooldown_s: 90, pause_on_camera_loss: false, detecting: true, watching: true, alert: null, ...over,
+  notify: true, on_defect: "pause", cooldown_s: 90, pause_on_camera_loss: false, detecting: true, wants_detection: over.detecting ?? true, watching: true, alert: null, ...over,
 });
 
 export const printer = (over = {}) => ({

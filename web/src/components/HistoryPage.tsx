@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Navigate, useParams } from "react-router";
 import { useShallow } from "zustand/react/shallow";
-import { alertOutcome, GROUP_S, groupBuckets, HISTORY_BUCKET_MS, PERIODS, type Period } from "../history";
+import { alertSummary, GROUP_S, groupBuckets, HISTORY_BUCKET_MS, PERIODS, type Period } from "../history";
 import { clock } from "../review";
 import { useLazySnapshot } from "../snapshot";
 import { useStore } from "../store";
@@ -51,10 +51,10 @@ function SnapshotThumb({ monitorId, snap, threshold, now, onOpen }: { monitorId:
       ref={ref}
       type="button"
       onClick={onOpen}
-      className="group relative block overflow-hidden border-b border-r border-line-0 text-left hover:bg-ink-1"
-      aria-label={`Snapshot at ${(snap.score * 100).toFixed(0)}% risk, ${ago(snap.ts, now)}`}
+      className="group relative flex flex-col overflow-hidden border-b border-r border-line-0 text-left hover:bg-ink-1"
+      aria-label={alertSummary(`Snapshot at ${(snap.score * 100).toFixed(0)}% risk, ${ago(snap.ts, now)}`, snap)}
     >
-      <div className="aspect-video bg-ink-1">
+      <div className="aspect-video w-full bg-ink-1">
         {url ? (
           <img src={url} alt="" className="h-full w-full object-cover" />
         ) : (
@@ -63,11 +63,8 @@ function SnapshotThumb({ monitorId, snap, threshold, now, onOpen }: { monitorId:
           </div>
         )}
       </div>
-      <span className="mono flex items-center justify-between gap-2 px-3 py-1.5 text-xs">
-        <span className="text-text-1">
-          {ago(snap.ts, now)}
-          {alertOutcome(snap.action) && ` · ${alertOutcome(snap.action)}`}
-        </span>
+      <span className="mono flex w-full items-center justify-between gap-2 px-3 py-1.5 text-xs">
+        <span className="text-text-1">{alertSummary(ago(snap.ts, now), snap)}</span>
         <span className="font-semibold" style={{ color: riskColor(snap.score, threshold) }}>
           {(snap.score * 100).toFixed(0)}%
         </span>
@@ -186,8 +183,7 @@ export function HistoryPage() {
           onClose={() => setEnlarged(null)}
           caption={
             <>
-              {(enlarged.score * 100).toFixed(0)}% · {history && ago(enlarged.ts, history.now)}
-              {alertOutcome(enlarged.action) && ` · ${alertOutcome(enlarged.action)}`}
+              {(enlarged.score * 100).toFixed(0)}% · {history && alertSummary(ago(enlarged.ts, history.now), enlarged)}
               <Diagnosis snap={enlarged} />
             </>
           }

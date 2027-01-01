@@ -50,7 +50,7 @@ const PREHEAT = [
 
 const monitor = (id: string, name: string, camera_id: string, printer_id: string, alerting = false): Monitor => ({
   id, name, camera_id, printer_id, enabled: true, override: null, threshold: 0.85, effective_threshold: 0.5, consecutive: 3, standard_vote: true,
-  notify: true, on_defect: "pause", cooldown_s: 90, pause_on_camera_loss: false, detecting: !alerting, watching: true,
+  notify: true, on_defect: "pause", cooldown_s: 90, pause_on_camera_loss: false, detecting: !alerting, wants_detection: !alerting, watching: true,
   alert: alerting ? { score: 0.86, action: "pause", ts: NOW } : null,
 });
 
@@ -296,7 +296,7 @@ const surfaces = (e: EngineState) => {
 const stoodDown = (e: EngineState) => {
   e.monitors = [
     { ...e.monitors[1], alert: null, watching: true },
-    { ...e.monitors[2], name: "Ender 3 V3", printer_id: "p2", detecting: false, watching: false },
+    { ...e.monitors[2], name: "Ender 3 V3", printer_id: "p2", detecting: false, wants_detection: false, watching: false },
   ];
   e.printers[1] = { ...e.printers[1], device_state: idle };
   e.cameras[2] = { ...e.cameras[2], name: "Garage - Ender", inferring: false, target_fps: 0, achieved_fps: 0, in_use: false };

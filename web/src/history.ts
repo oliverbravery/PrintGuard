@@ -47,7 +47,7 @@ const ALERT_OUTCOMES: Record<string, string> = {
   failed: "the printer did not take the command",
 };
 
-export function alertOutcome(action: string): string {
+function alertOutcome(action: string): string {
   return ALERT_OUTCOMES[action] ?? "";
 }
 

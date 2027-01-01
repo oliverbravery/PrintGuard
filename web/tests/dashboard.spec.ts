@@ -29,6 +29,35 @@ test("a dropped hub shows in the header, frees its buttons and gets the unsaved 
   await expect.poll(() => page.evaluate(() => Object.keys((window as any).__pg.getState().optimistic).length)).toBe(0);
 });
 
+test("a sensitivity change only sends the model it was made for, and keeps changes made elsewhere", async ({ page }) => {
+  const saved = (levels: Record<string, number>) => engine({ monitors: [monitor({ sensitivity_by_model: levels })] });
+  const { sockets, commands } = await hub(page, undefined, saved({ "light-3.3": 1, "standard-3.3": 2 }));
+  const updates = () => commands.filter((c) => c.cmd === "monitor.update");
+  const levels = () => page.evaluate(() => (window as any).__pg.getState().engine.monitors[0].sensitivity_by_model);
+  const setLevel = (model: string, level: number) =>
+    page.evaluate(([model, level]) => (window as any).__pg.getState().updateMonitor("m1", { sensitivity_by_model: { [model]: level } }), [model, level] as const);
+  const answer = (levels: Record<string, number>, req_id?: string) => sockets.at(-1)!.send(JSON.stringify({ event: "state", ...saved(levels), req_id }));
+
+  await setLevel("standard-3.3", 0);
+  answer({ "light-3.3": 4, "standard-3.3": 2 });
+  await expect.poll(levels).toEqual({ "light-3.3": 4, "standard-3.3": 0 });
+  await setLevel("heavy-3.3", 1);
+  await expect.poll(() => updates().map(({ patch }) => patch)).toEqual([{ sensitivity_by_model: { "standard-3.3": 0, "heavy-3.3": 1 } }]);
+
+  await setLevel("light-3.3", 3);
+  await expect.poll(() => updates().length).toBe(2);
+  expect(updates()[1].patch).toEqual({ sensitivity_by_model: { "light-3.3": 3 } });
+  answer({ "light-3.3": 4, "standard-3.3": 0, "heavy-3.3": 1 }, updates()[0].req_id);
+  answer({ "light-3.3": 4, "standard-3.3": 4, "heavy-3.3": 1 });
+  await expect.poll(levels).toEqual({ "light-3.3": 3, "standard-3.3": 4, "heavy-3.3": 1 });
+
+  await sockets[0].close();
+  await expect.poll(() => updates().length, { timeout: 8000 }).toBe(3);
+  expect(updates()[2].patch).toEqual({ sensitivity_by_model: { "light-3.3": 3 } });
+  answer({ "light-3.3": 3, "standard-3.3": 4, "heavy-3.3": 1 }, updates()[2].req_id);
+  await expect.poll(() => page.evaluate(() => Object.keys((window as any).__pg.getState().optimistic))).toEqual([]);
+});
+
 test("a warning raised while the hub started is toasted once per page load, not on every state or reconnect", async ({ page }) => {
   const warnings = ["The GPU cannot run the model, using the CPU", "Dropped a camera the hub no longer accepts"];
   const state = engine({ startup_warnings: warnings });
@@ -2485,7 +2514,7 @@ test("a print that kept no frames is not offered for review, and a snapshot is o
   await expect.poll(asked).toBeGreaterThan(onOpening);
 
   await sheet.getByRole("button", { name: /Snapshot at 90% risk/ }).click();
-  const enlarged = page.getByRole("dialog", { name: /90% · 40s ago · the printer did not take the command/ });
+  const enlarged = page.getByRole("dialog", { name: /90% · 40s ago, the printer did not take the command/ });
   await expect(enlarged.getByRole("button", { name: "Close snapshot" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(enlarged).toBeHidden();
