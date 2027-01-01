@@ -114,7 +114,9 @@ Lower Detection rate to reduce CPU use on a shared server or Raspberry Pi. Check
 
 ## Risk history
 
-The selected monitor shows its live risk bar under the feed, above a sparkline of the last 240 readings (about 48 seconds at full speed, since the dashboard receives at most 5 updates per second). Click **History** next to it for the full history page.
+The risk bar and graph follow the picture. If the video is a few seconds behind, you might get an alert before you see the fault. If the player has no timestamps, you see the latest score instead.
+
+The graph shows the last 240 readings, about 48 seconds at five updates a second. Click **History** for the full record.
 
 ![A monitor's history page: stat tiles, the risk chart with a gap where it wasn't watching, two prints kept and three risky moments](assets/history.png)
 

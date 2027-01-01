@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import email.policy
 import gzip
 import hashlib
@@ -3822,6 +3823,27 @@ async def test_result_events_are_bounded_without_losing_history() -> None:
     results = [event for event in events if event.get("event") == "result"]
     assert 3 <= len(results) <= 7
     assert history["stats"]["inferences"] > len(results) * 2
+
+
+async def test_a_score_carries_the_date_of_the_frame_it_was_given_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stream clock can be several seconds behind the hub."""
+    grab = FakeSource.grab
+    lag: list[float] = []
+
+    async def dated(self: FakeSource) -> Frame:
+        frame = await grab(self)
+        return dataclasses.replace(frame, stream_ts=frame.ts - lag[0]) if lag else frame
+
+    monkeypatch.setattr(FakeSource, "grab", dated)
+    async with running_engine(FakePlatform(infer_s=0.1), camera_fps=[30.0]) as (engine, events):
+        await asyncio.sleep(0.6)
+        undated = [event for event in events if event.get("event") == "result"]
+        lag.append(4.0)
+        await asyncio.sleep(0.8)
+        last = engine.state_event()["monitors"][0]["result"]
+
+    assert undated and all(0.1 <= result["ts"] - result["frame_ts"] < 1 for result in undated)
+    assert 4.1 <= last["ts"] - last["frame_ts"] < 5
 
 
 async def test_camera_restart_cancels_stuck_inference() -> None:

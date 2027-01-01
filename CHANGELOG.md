@@ -20,6 +20,7 @@ The models are separate downloads. You can [copy your 3.2 model across](docs/dep
 - After waiting for a frame or plugin, PrintGuard checks the same print is still running. If the job name disappears, it retries and sends no command unless the same name comes back.
 - The hub downloads the models you choose from GitHub Releases and keeps them in your data folder. All three 3.3 models are [built with DINOv3](models/LICENSE.md).
 - The hub still starts if a model file is damaged or unreadable. You can download that model again under Detection in Settings.
+- The risk bar and graph follow the video, even when playback falls behind.
 - Automatic desktop updates wait for benchmarks and model downloads to finish.
 
 ### Removed

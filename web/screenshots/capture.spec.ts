@@ -18,7 +18,10 @@ const VERSION = readFileSync(resolve(here, "../../pyproject.toml"), "utf8").matc
 
 const NOW = 1_700_000_000_000;
 const series = (fn: (i: number) => number, n = 48): ScorePoint[] =>
-  Array.from({ length: n }, (_, i) => ({ ts: NOW - (n - i) * 1500, score: Math.min(1, Math.max(0, fn(i))) }));
+  Array.from({ length: n }, (_, i) => {
+    const ts = (NOW - (n - i) * 1500) / 1000;
+    return { ts, frame_ts: ts, score: Math.min(1, Math.max(0, fn(i))) };
+  });
 
 const camera = (id: string, name: string, source: Camera["source"], inferring = false): Camera => ({
   id, name, source, printer_id: null, max_fps: 30, detect_fps: 60, brightness: 1, contrast: 1, sharpness: 0,

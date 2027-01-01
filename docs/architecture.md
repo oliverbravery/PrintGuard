@@ -162,7 +162,7 @@ Events sent from the engine:
 | Event | Contents |
 |---|---|
 | `state` | Full hub snapshot on connect, after state-mutating commands, after update checks/OAuth sign-in, and on the 1 s ticker. Pure reads (`history.get`, `snapshot.get`, `review.get`, `recording.frame`, `camera.snapshot`) skip saving and emit only their own event. `UNSAVED_COMMANDS` (`discover`, tests, `update.check`, `report.bundle`, plugin requests) skip saving and send their closing `state` only to the caller |
-| `result` | Per-monitor score, thresholded verdict and smoothed latency `ms` (throttled to 5 Hz per monitor) |
+| `result` | Score, verdict, frame time `frame_ts`, result time `ts` and smoothed latency `ms`, up to five times a second per monitor |
 | `alert` | Defect score and outcome (`none`, `pause`, `cancel` or `failed`). `unconfirmed: true` means no second frame confirmed the fault |
 | `warning` | Watchdog faults/recoveries, MQTT outages/recoveries, `take_notices()`, printer webcam errors, alert JPEG encoding failures and dropped transport sinks (`recovered` indicates direction) |
 | `device` | Printer status, progress, job, remaining time and heaters when changed or after a printer command |
@@ -274,6 +274,8 @@ flowchart LR
 ```
 
 Because MediaMTX bursts its buffered GOP on RTSP connect, stream FPS comes from SDP `average_rate` when available (otherwise measured after warm-up; Bambu A1/P1 MJPEG streams are always measured because the raw demuxer reports a dummy 25 fps).
+
+The dashboard uses the HLS `EXT-X-PROGRAM-DATE-TIME` tag to find the last score at or before the picture on screen. The hub uses the video packet's timestamp when available, otherwise the capture time. If you run MediaMTX separately, keep its clock in sync with the hub's.
 
 Capture is demand-driven: cameras stay awake only while an enabled monitor is watching or an HLS viewer is connected. If MediaMTX crashes and the supervisor restarts it, the hub re-registers all pull paths automatically once it answers.
 

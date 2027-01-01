@@ -331,7 +331,7 @@ export const useStore = create<PgStore>((set, get) => {
         set({ catalogue: event.plugins });
         break;
       case "result":
-        set((s) => ({ history: appendScore(s.history, event.monitor_id, { ts: event.ts, score: event.score }) }));
+        set((s) => ({ history: appendScore(s.history, event.monitor_id, { ts: event.ts, frame_ts: event.frame_ts, score: event.score }) }));
         break;
       case "alert": {
         const name = get().engine?.monitors.find((m) => m.id === event.monitor_id)?.name ?? "monitor";

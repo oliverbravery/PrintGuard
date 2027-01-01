@@ -56,11 +56,13 @@ class Frame:
         seq: Monotonic identity of the frame; equal seq means equal frame,
             which the scheduler uses to never infer the same frame twice.
         ts: Capture wall-clock time in seconds.
+        stream_ts: Time of the picture in the stream, in Unix seconds, if available.
     """
 
     rgb: np.ndarray
     seq: float
     ts: float
+    stream_ts: float | None = None
 
 
 @dataclass

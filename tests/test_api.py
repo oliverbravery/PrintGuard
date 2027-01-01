@@ -456,10 +456,10 @@ async def test_camera_source_converts_only_grabbed_frames(monkeypatch, scalers) 
 
     source = platform.AVSource("rtsp://mediamtx/camera")
     source.online = True
-    source._latest = (object(), 1.0, 2.0)
+    source._latest = (SimpleNamespace(opaque=None), 1.0, 2.0)
     first = await source.grab()
     second = await source.grab()
-    source._latest = (object(), 2.0, 3.0)
+    source._latest = (SimpleNamespace(opaque=None), 2.0, 3.0)
     third = await source.grab()
     source.close()
 

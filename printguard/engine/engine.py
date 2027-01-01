@@ -1271,7 +1271,7 @@ class Engine:
                 continue
             ts = time.time()
             threshold = self.alert_threshold(monitor)
-            point = {"score": round(score, 4), "ts": ts}
+            point = {"score": round(score, 4), "ts": ts, "frame_ts": frame.ts if frame.stream_ts is None else frame.stream_ts}
             self._results[monitor_id] = point
             self.history.setdefault(monitor_id, MonitorHistory()).record(ts, score, threshold)
             emitted_at = time.monotonic()

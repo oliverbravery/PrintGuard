@@ -18,6 +18,11 @@ const LIVE_RESYNC_S = 2;
 const HLS_RETRY_MS = 3000;
 
 export const published = new Map<string, () => void>();
+const frameDates = new WeakMap<HTMLVideoElement, (mediaTime: number) => number | undefined>();
+
+export function frameDate(video: HTMLVideoElement, mediaTime: number): number | null {
+  return frameDates.get(video)?.(mediaTime) || null;
+}
 
 function loadPublishers(): Record<string, string> {
   try {
@@ -65,6 +70,13 @@ export function playHls(video: HTMLVideoElement, url: string, onRefused?: () => 
     retry = window.setTimeout(start, HLS_RETRY_MS);
   };
   const native = !Hls.isSupported();
+  frameDates.set(video, (mediaTime) => {
+    if (native) {
+      const start = (video as HTMLVideoElement & { getStartDate?(): Date }).getStartDate?.().getTime();
+      return start && start / 1000 + mediaTime;
+    }
+    return hls?.playingDate ? hls.playingDate.getTime() / 1000 + mediaTime - video.currentTime : undefined;
+  });
   const start = () => {
     if (native) {
       video.src = url;
@@ -88,6 +100,7 @@ export function playHls(video: HTMLVideoElement, url: string, onRefused?: () => 
   if (native) video.addEventListener("error", retryLater);
   start();
   return () => {
+    frameDates.delete(video);
     video.removeEventListener("pause", resume);
     video.removeEventListener("error", retryLater);
     clearTimeout(retry);

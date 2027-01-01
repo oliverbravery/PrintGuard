@@ -567,6 +567,7 @@ export interface EngineState {
 
 export interface ScorePoint {
   ts: number;
+  frame_ts: number;
   score: number;
 }
 

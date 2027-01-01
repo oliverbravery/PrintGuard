@@ -22,6 +22,7 @@ import logging
 import math
 import time
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 import numpy as np
@@ -249,7 +250,7 @@ class Scheduler:
                 else (1 - LATENCY_SMOOTHING) * self.infer_ms + LATENCY_SMOOTHING * elapsed_ms
             )
             camera.mark_inferred(result)
-            await self._on_result(camera, Frame(rgb=rgb, seq=frame.seq, ts=frame.ts), result, supports)
+            await self._on_result(camera, replace(frame, rgb=rgb), result, supports)
         except Exception as exc:
             camera.next_due = time.monotonic() + STALE_RETRY_S
             logger.debug("inference failed on '%s'", camera.name, exc_info=True)

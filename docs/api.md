@@ -448,7 +448,7 @@ Monitor object (`GET /monitors` and `GET /monitors/{id}`):
   "detecting": true,           // wants_detection with a model running
   "watching": true,            // detecting with a registered camera
   "result": {                  // latest score, or null before first inference
-    "score": 0.42, "ts": 1720000000.0
+    "score": 0.42, "ts": 1720000000.0, "frame_ts": 1719999999.92
   },
   "alert": {                   // populated during an active defect, resets to null below threshold
     "score": 0.82, "action": "pause", "ts": 1720000000.0   // action: "none" | "pause" | "cancel" | "failed"
@@ -464,9 +464,11 @@ If no second frame confirmed the fault, the alert has `"unconfirmed": true` and 
 
 The [model](hardware.md#detection-models) scores each picture from 0 to 1. A higher score means the picture looks more like a failure. You can read the score in these places.
 
-- WebSocket `result` events (`{"event": "result", "monitor_id", "camera_id", "score", "prediction", "ms", "ts"}`, where `prediction` uses that monitor's `effective_threshold`, throttled to 5 Hz per monitor)
+- WebSocket `result` events, up to five a second per monitor. Each includes `monitor_id`, `camera_id`, `score`, `prediction`, `ms`, `frame_ts` and `ts`. The prediction uses the monitor's `effective_threshold`.
 - `monitor.result` in `/monitors` and full `state` snapshots
 - `monitor.alert.score` once an alert triggers
 - The MQTT **Defect score** sensor (scaled 0 to 100)
+
+In both the event and `monitor.result`, `frame_ts` is the time of the picture and `ts` is when the hub scored it. Both are Unix timestamps in seconds. If the stream has no timestamp, the hub uses the capture time for `frame_ts`.
 
 For a quick raw per-camera read, check `last_result.prediction` on `GET /cameras/{id}`. For a monitor's thresholded state, read the monitor object or subscribe to `result` events.

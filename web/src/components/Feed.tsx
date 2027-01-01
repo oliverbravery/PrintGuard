@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref, type SyntheticEvent } from "react";
 import { registerFeed } from "../float";
 import { renderVideoFrame, useVideoStream } from "../image";
 import { useStore } from "../store";
@@ -9,6 +9,7 @@ export function useCovered(): boolean {
 }
 
 export function Feed({
+  ref,
   camera,
   active = true,
   compact = false,
@@ -19,6 +20,7 @@ export function Feed({
   banner,
   children,
 }: {
+  ref?: Ref<HTMLVideoElement>;
   camera: Camera | undefined;
   active?: boolean;
   compact?: boolean;
@@ -30,6 +32,7 @@ export function Feed({
   children?: ReactNode;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  useImperativeHandle(ref, () => videoRef.current!, []);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [playing, setPlaying] = useState(false);
   const brightness = camera?.brightness ?? 1;

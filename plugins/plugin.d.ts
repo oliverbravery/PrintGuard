@@ -77,8 +77,8 @@ declare global {
     threshold: number;
     /** The threshold in use on this monitor, from 0 to 1. */
     effective_threshold: number;
-    /** The last score, or null before the first one. */
-    result: { ts: number; score: number } | null;
+    /** The last score, or null before the first one. `frame_ts` dates the picture and `ts` dates the score, both in Unix seconds. */
+    result: { ts: number; frame_ts: number; score: number } | null;
     /** The alert in force, absent until the monitor's first alert and null once one has cleared. */
     alert?: { ts: number; score: number; action: string } | null;
   }

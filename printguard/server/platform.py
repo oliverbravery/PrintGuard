@@ -20,13 +20,14 @@ from fractions import Fraction
 from functools import partial
 from importlib import metadata
 from pathlib import Path
-from typing import Any, AsyncIterable, Callable
+from typing import Any, AsyncIterable, Callable, Iterator
 from urllib.parse import urlsplit
 
 import av
 import httpx
 import numpy as np
 import websockets
+from av.codec.context import Flags
 from av.video.reformatter import VideoReformatter
 from ..engine import detector, logs
 from ..engine.adapters import redirect_message
@@ -336,6 +337,26 @@ def _decodable_video_stream(container: Any) -> Any:
     return stream
 
 
+def _dated_frames(container: Any, stream: Any) -> Iterator[av.VideoFrame]:
+    """Carries MediaMTX's producer reference time through the decoder.
+
+    H.264 can return pictures in a different order from the packets that
+    carried them. FFmpeg copies the packet's date to the right picture.
+
+    Args:
+        container: The open camera feed.
+        stream: The video track to decode.
+
+    Yields:
+        Pictures with the stream time in seconds in ``opaque``, or None there
+        if the packet had no date.
+    """
+    for packet in container.demux(stream):
+        if packet.has_sidedata("prft"):
+            packet.opaque = struct.unpack_from("=q", packet.get_sidedata("prft"))[0] / 1e6
+        yield from packet.decode()
+
+
 class AVSource:
     """Continuously decodes a stream, keeping only the freshest frame.
 
@@ -497,11 +518,12 @@ class AVSource:
         a disconnect: the open session is kept and the read retried, rather than
         torn down and reconnected as a network drop would be.
         """
+        stream.codec_context.flags |= Flags.copy_opaque
         warmup_until = time.monotonic() + MEASURE_WARMUP_S
         samples: list[float] = []
         while not self._stop:
             try:
-                for frame in container.decode(stream):
+                for frame in _dated_frames(container, stream):
                     if self._stop or not self._demanded():
                         return
                     if self._container_format is not None:
@@ -551,7 +573,8 @@ class AVSource:
         with self._converting:
             if self._latest_rgb is not None and self._latest_rgb.seq == seq:
                 return self._latest_rgb
-            result = Frame(rgb=self._reformatter.reformat(frame, format="rgb24", threads=1).to_ndarray(), seq=seq, ts=ts)
+            rgb = self._reformatter.reformat(frame, format="rgb24", threads=1).to_ndarray()
+            result = Frame(rgb=rgb, seq=seq, ts=ts, stream_ts=frame.opaque)
             if self._latest is latest:
                 self._latest_rgb = result
             return result

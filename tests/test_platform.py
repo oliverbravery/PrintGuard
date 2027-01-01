@@ -22,6 +22,7 @@ from contextlib import ExitStack
 from fractions import Fraction
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import get_args
 from unittest.mock import MagicMock
 
 import av
@@ -30,12 +31,13 @@ import numpy as np
 import onnxruntime as ort
 import pytest
 import websockets
+from av.packet import PacketSideData, PktSideDataT
 from fakes import model_assets, redirected_socket
 from test_state_file import needs_an_unprivileged_user
 
 from printguard.engine import detector, reports, vision
 from printguard.engine.engine import Engine
-from printguard.engine.platform import Notice
+from printguard.engine.platform import Frame, Notice
 from printguard.server import inference as server_inference
 from printguard.server.inference import (
     DetectorSession,
@@ -1456,9 +1458,9 @@ async def test_a_quiet_device_is_released_when_its_camera_stands_down(monkeypatc
     closed = threading.Event()
 
     class QuietDevice:
-        streams = SimpleNamespace(video=[SimpleNamespace(average_rate=30, guessed_rate=30, codec_context=object())])
+        streams = SimpleNamespace(video=[SimpleNamespace(average_rate=30, guessed_rate=30, codec_context=SimpleNamespace(flags=0))])
 
-        def decode(self, stream: object) -> object:
+        def demux(self, stream: object) -> object:
             raise av.error.BlockingIOError(errno.EAGAIN, "Resource temporarily unavailable")
 
         def close(self) -> None:
@@ -1475,6 +1477,54 @@ async def test_a_quiet_device_is_released_when_its_camera_stands_down(monkeypatc
         source.close()
 
     assert released, "a device that delivers nothing was held open after nothing needed it"
+
+
+async def test_a_pulled_frame_keeps_the_date_its_own_packet_was_sent_with(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B-frames arrive out of order. The shade of grey identifies the picture."""
+    sent, fps, dates = 1_700_000_000.0, 10, []
+    recorded = io.BytesIO()
+    with av.open(recorded, "w", format="mpegts") as out:
+        video = out.add_stream("libx264", rate=fps, options={"x264-params": "bframes=2:b-adapt=0:b-pyramid=none:scenecut=0"})
+        video.width, video.height, video.pix_fmt = 64, 48, "yuv420p"
+        for index in range(12):
+            out.mux(video.encode(av.VideoFrame.from_ndarray(np.full((48, 64, 3), index * 20, np.uint8), format="rgb24")))
+        out.mux(video.encode(None))
+    recorded.seek(0)
+    recording = av.open(recorded)
+    reached, release = threading.Event(), threading.Event()
+
+    class Pulled:
+        streams = recording.streams
+
+        def demux(self, stream: object) -> object:
+            start = None
+            for index, packet in enumerate(recording.demux(stream)):
+                if index == 5:
+                    reached.set()
+                    release.wait()
+                    return
+                start = packet.pts if start is None else start
+                dates.append(sent + float((packet.pts - start) * packet.time_base))
+                date = PacketSideData(get_args(PktSideDataT).index("prft"), 16)
+                date.update(struct.pack("=qii", int(dates[-1] * 1e6), 24, 0))
+                packet.set_sidedata(date)
+                yield packet
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(av, "open", lambda *args, **kwargs: Pulled())
+    source = AVSource("rtsp://mediamtx/camera")
+    try:
+        assert await asyncio.to_thread(reached.wait, 5.0)
+        frame = await source.grab()
+    finally:
+        source.close()
+        release.set()
+
+    assert frame.stream_ts == pytest.approx(sent + round(frame.rgb.mean() / 20) / fps, abs=1e-3)
+    assert sent < frame.stream_ts < dates[-1]
+    assert abs(frame.ts - time.time()) < 10
 
 
 async def test_a_reader_that_cannot_be_stopped_is_remembered_when_the_wait_for_it_is_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1545,10 +1595,10 @@ def test_a_closed_device_leaves_no_frame_pointing_into_its_buffers(monkeypatch: 
             writable.append(1)
 
     class Device:
-        streams = SimpleNamespace(video=[SimpleNamespace(average_rate=30, guessed_rate=30, codec_context=object())])
+        streams = SimpleNamespace(video=[SimpleNamespace(average_rate=30, guessed_rate=30, codec_context=SimpleNamespace(flags=0))])
 
-        def decode(self, stream: object) -> object:
-            yield Frame()
+        def demux(self, stream: object) -> object:
+            yield SimpleNamespace(has_sidedata=lambda kind: False, decode=lambda: [Frame()])
             constructed.wait()
             raise RuntimeError("device unplugged")
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { Link } from "react-router";
 import { useShallow } from "zustand/react/shallow";
 import { sourceLabel } from "../cameras";
@@ -6,6 +6,7 @@ import { alertSummary } from "../history";
 import { activeProfile, savedPrintRates, sensitivityLevel, sensitivityPatch } from "../detection";
 import { COPY } from "../detectionCopy";
 import { isDetector, MODEL_NAMES, needsStandardAlerts, STANDARD_ALERTS, type DetectorId } from "../models";
+import { useShownScores } from "../playhead";
 import { useStore } from "../store";
 import type { Monitor, Printer } from "../types";
 import { Feed, useCovered } from "./Feed";
@@ -44,15 +45,10 @@ function Block({ children, className = "" }: { children: React.ReactNode; classN
   return <div className={`border-b border-line-0 px-4 py-3 ${className}`}>{children}</div>;
 }
 
-function RiskBlock({ monitor }: { monitor: Monitor }) {
-  const { online, historyPoints } = useStore(
-    useShallow((s) => ({
-      online: Boolean(s.engine?.cameras.find((c) => c.id === monitor.camera_id)?.online),
-      historyPoints: s.history[monitor.id],
-    })),
-  );
-  const points = historyPoints ?? [];
-  const score = online && monitor.watching ? (points.at(-1)?.score ?? 0) : null;
+function RiskBlock({ monitor, video }: { monitor: Monitor; video: RefObject<HTMLVideoElement | null> }) {
+  const online = useStore((s) => Boolean(s.engine?.cameras.find((c) => c.id === monitor.camera_id)?.online));
+  const points = useShownScores(monitor.id, video);
+  const score = online && monitor.watching ? (points.at(-1)?.score ?? null) : null;
   return (
     <Block className="border-t border-t-rule">
       <div className="mb-2 flex items-center justify-between gap-2">
@@ -265,6 +261,7 @@ function PreheatPaneFor({ monitor }: { monitor: Monitor }) {
 export function MonitorHero({ monitor }: { monitor: Monitor }) {
   const engine = useStore((s) => s.engine);
   const [pane, setPane] = useState<Pane>("control");
+  const video = useRef<HTMLVideoElement>(null);
   const camera = engine?.cameras.find((c) => c.id === monitor.camera_id);
   const device = engine?.printers.find((p) => p.id === monitor.printer_id)?.device_state;
   const tools = usePluginSurface("monitor", monitor.id);
@@ -280,6 +277,7 @@ export function MonitorHero({ monitor }: { monitor: Monitor }) {
       <div className="grid @3xl:min-h-0 @3xl:flex-1 @3xl:grid-cols-[minmax(0,1.32fr)_minmax(23rem,1fr)] @3xl:grid-rows-[minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col border-rule @max-3xl:border-b @3xl:min-h-0 @3xl:overflow-y-auto @3xl:border-r">
           <Feed
+            ref={video}
             camera={camera}
             active={!covered}
             banner={monitor.alert && <span className="mono relative z-[4] bg-bad px-4 py-1.5 text-xs font-bold tracking-[0.2em] text-on-bad">DEFECT DETECTED</span>}
@@ -301,7 +299,7 @@ export function MonitorHero({ monitor }: { monitor: Monitor }) {
               </div>
             ))}
           </div>
-          <RiskBlock monitor={monitor} />
+          <RiskBlock monitor={monitor} video={video} />
         </div>
         <div className="flex min-w-0 flex-col">
           <Tabs prefix={prefix} label="Monitor panes" tabs={tabs} value={pane} onChange={setPane} cells />

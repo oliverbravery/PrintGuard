@@ -3850,3 +3850,149 @@ test("a phone can take or discard a bed photo and send the usual feedback withou
   await page.getByRole("button", { name: "Send 3 frames" }).click();
   expect((await sent(page, "review.send")).bed).toBeUndefined();
 });
+
+async function scriptedFeeds(page: Page) {
+  await page.addInitScript(() => {
+    const win = window as any;
+    for (const source of ["MediaSource", "ManagedMediaSource", "WebKitMediaSource"]) delete win[source];
+    const waiting = new WeakMap<HTMLVideoElement, VideoFrameRequestCallback>();
+    Object.assign(HTMLVideoElement.prototype, {
+      requestVideoFrameCallback(this: HTMLVideoElement, callback: VideoFrameRequestCallback) {
+        waiting.set(this, callback);
+        return 1;
+      },
+      cancelVideoFrameCallback(this: HTMLVideoElement) {
+        waiting.delete(this);
+      },
+      getStartDate: () => new Date(win.__startDate),
+      load() {},
+      play: () => Promise.resolve(),
+    });
+    win.__startDate = 1_000_000;
+    win.__present = (selector: string, mediaTime: number) => {
+      const video = document.querySelector<HTMLVideoElement>(selector)!;
+      waiting.get(video)!(0, { mediaTime } as VideoFrameCallbackMetadata);
+    };
+    win.__media = (selector: string, event: string) => document.querySelector(selector)!.dispatchEvent(new Event(event));
+  });
+  await page.route(/\/hls\//, (route) => route.abort());
+}
+
+const HERO_VIDEO = 'section[aria-label$="selected monitor"] video';
+const present = (page: Page, mediaTime: number, selector = HERO_VIDEO) =>
+  page.evaluate(([selector, mediaTime]) => (window as any).__present(selector, mediaTime), [selector, mediaTime] as const);
+const media = (page: Page, event: string) => page.evaluate(([selector, event]) => (window as any).__media(selector, event), [HERO_VIDEO, event] as const);
+const scored = (page: Page, frame_ts: number, score: number, monitor_id = "m1") =>
+  emit(page, { event: "result", monitor_id, ts: frame_ts + 0.3, frame_ts, score });
+const heroRisk = (page: Page, text: string) => page.getByRole("region", { name: /selected monitor$/ }).getByRole("img", { name: text, exact: true });
+
+test("the risk shown belongs to the picture on screen, not the newest check", async ({ page }) => {
+  await scriptedFeeds(page);
+  await dashboard(page, {}, "/monitors/m1");
+  await scored(page, 1005, 0.11);
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+
+  await media(page, "playing");
+  await expect(heroRisk(page, "risk unknown")).toBeVisible();
+  await present(page, 1);
+  await expect(heroRisk(page, "risk unknown")).toBeVisible();
+
+  await present(page, 5);
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+  await scored(page, 1006, 0.92);
+  await present(page, 5.9);
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+  await present(page, 5.999);
+  await expect(heroRisk(page, "risk 92%")).toBeVisible();
+});
+
+test("a buffering or paused feed holds its risk, and one that reconnects starts again", async ({ page }) => {
+  await scriptedFeeds(page);
+  await dashboard(page, {}, "/monitors/m1");
+  await scored(page, 1001, 0.11);
+  await present(page, 1);
+  await scored(page, 1002, 0.92);
+  for (const event of ["waiting", "pause", "playing"]) {
+    await media(page, event);
+    await expect(heroRisk(page, "risk 11%")).toBeVisible();
+  }
+
+  await page.evaluate(() => {
+    for (let n = 0; n < 240; n++) (window as any).__pgEvent({ event: "result", monitor_id: "m1", ts: 1003.3 + n / 5, frame_ts: 1003 + n / 5, score: 0.92 });
+  });
+  await expect(heroRisk(page, "risk unknown")).toBeVisible();
+
+  await media(page, "emptied");
+  await expect(heroRisk(page, "risk 92%")).toBeVisible();
+  await page.evaluate(() => ((window as any).__startDate = 1_100_000));
+  await scored(page, 1099, 0.33);
+  await scored(page, 1101, 0.44);
+  await media(page, "playing");
+  await expect(heroRisk(page, "risk unknown")).toBeVisible();
+  await present(page, 0);
+  await expect(heroRisk(page, "risk 33%")).toBeVisible();
+});
+
+test("each camera's risk follows its own feed", async ({ page }) => {
+  await scriptedFeeds(page);
+  const cameras = [camera(), camera({ id: "c2", name: "Garage" })];
+  await dashboard(page, { engine: engine({ cameras, monitors: [monitor(), monitor({ id: "m2", name: "Voron", camera_id: "c2" })] }) });
+  for (const id of ["m1", "m2"]) {
+    await scored(page, 1001, 0.11, id);
+    await scored(page, 1002, 0.44, id);
+  }
+  const row = (name: string) => page.locator("main li").filter({ hasText: name });
+  await present(page, 1, 'main li [data-camera="c1"] video');
+  await present(page, 2, 'main li [data-camera="c2"] video');
+
+  await expect(row("Prusa")).toContainText("11%");
+  await expect(row("Voron")).toContainText("44%");
+  await page.getByRole("link", { name: "Prusa", exact: true }).click();
+  await expect(heroRisk(page, "risk 44%")).toBeVisible();
+});
+
+test("an alert is shown at once while the picture is still behind it", async ({ page }) => {
+  await scriptedFeeds(page);
+  await dashboard(page, {}, "/monitors/m1");
+  await scored(page, 1001, 0.11);
+  await present(page, 1);
+  await scored(page, 1006, 0.92);
+  const alert = { ts: 1006.3, score: 0.92, action: "pause" };
+  await emit(page, { event: "alert", monitor_id: "m1", ...alert });
+  await emit(page, { event: "state", ...engine({ monitors: [monitor({ alert })] }) });
+
+  await expect(page.getByText("DEFECT DETECTED")).toBeVisible();
+  await expect(page.getByText("Defect on Prusa, 92%")).toBeVisible();
+  await expect(heroRisk(page, "risk 11%")).toBeVisible();
+});
+
+test("the risk of a feed with no dates is the newest check", async ({ page }) => {
+  await scriptedFeeds(page);
+  await dashboard(page, {}, "/monitors/m1");
+  await page.evaluate(() => ((window as any).__startDate = NaN));
+  await scored(page, 1001, 0.11);
+  await present(page, 1);
+  await scored(page, 1002, 0.92);
+  await present(page, 1.1);
+  await expect(heroRisk(page, "risk 92%")).toBeVisible();
+
+  await page.evaluate(() => delete (HTMLVideoElement.prototype as any).getStartDate);
+  await scored(page, 1003, 0.44);
+  await present(page, 1.2);
+  await expect(heroRisk(page, "risk 44%")).toBeVisible();
+});
+
+test("a feed taken down while a dialog covers it stops dating the risk", async ({ page }) => {
+  await scriptedFeeds(page);
+  await dashboard(page, {}, "/monitors/m1");
+  const risk = page.locator('section[aria-label$="selected monitor"] [aria-label^="risk"]');
+  await scored(page, 1001, 0.11);
+  await present(page, 1);
+  await scored(page, 1002, 0.92);
+  await expect(risk).toHaveAttribute("aria-label", "risk 11%");
+
+  await page.evaluate(() => (window as any).__pg.setState({ dialog: "report" }));
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await present(page, 1.1);
+  await expect(risk).toHaveAttribute("aria-label", "risk 92%");
+});
