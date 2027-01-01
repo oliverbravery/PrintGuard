@@ -60,7 +60,7 @@ Install the desktop app on the computer you want to leave running. It stays in t
 
 </div>
 
-Turn on Start at login in the tray menu to start PrintGuard automatically. The app asks before restarting to install an update. If you don't answer within an hour, it waits for monitoring to finish, including any paused prints or printers preparing a job.
+Turn on Start at login in the tray menu to start PrintGuard automatically. The app asks before restarting to [install an update](docs/deployment.md#desktop-updates). If you don't answer within an hour, it waits for monitoring, benchmarks and model downloads to finish.
 
 > [!NOTE]
 > The macOS app is signed and notarised. Windows SmartScreen may warn you about an unsigned build. There's also a portable `PrintGuard-windows-x64.zip` on the [releases page](https://github.com/oliverbravery/PrintGuard/releases/latest). On Linux, use [Docker](#docker-for-an-always-on-server-or-nas).
@@ -92,7 +92,7 @@ For GPU image tags, extra ports for push streams or passing through a USB webcam
 
 ### First five minutes
 
-1. Download and select a model during setup. If you skipped setup, open Detection in Settings.
+1. Download Standard and click Use Standard, or [benchmark your hub](docs/hardware.md#benchmarking-your-hub) and click Use recommendation. If you skipped setup, open Detection in Settings.
 2. Open Cameras and add a camera. If your printer provides a webcam, add the printer first and check Printer cams.
 3. Crop the feed around the build plate. Leave a little space around the edges.
 4. Add a monitor and choose the camera. You can start watching with just the camera.
@@ -193,7 +193,7 @@ Anyone who can reach the dashboard can see your cameras and control your printer
 
 ## Updates and support
 
-If you're [updating from 3.2 or earlier](docs/monitoring.md#after-an-upgrade), install a model before your next print. You can still see your cameras without one, but PrintGuard won't spot failures.
+If you're [updating from 3.2 or earlier](docs/monitoring.md#after-an-upgrade), check a model is running before your next print. You can still see your cameras without one, but PrintGuard won't spot failures.
 
 PrintGuard checks GitHub for updates once a day. Click the version in the top bar to read the release notes. On a phone, open Updates in Settings.
 

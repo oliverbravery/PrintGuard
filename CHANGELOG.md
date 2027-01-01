@@ -4,11 +4,11 @@ I use each version's entry here as its GitHub release notes. I follow [Keep a Ch
 
 ## [3.3.0] - Unreleased
 
-If you're updating, open Detection in Settings before your next print. PrintGuard remembers your choice, but the old models came with the app or Docker image. Until you install and select a model, PrintGuard can't spot failures.
+The models are separate downloads. You can [copy your 3.2 model across](docs/deployment.md#installing-models-offline) before updating or download and select a model under Detection in Settings. Check it's running before your next print.
 
 ### Added
 
-- [Benchmark your hub](docs/hardware.md#benchmarking-your-hub) during setup or under Detection in Settings to see how often each model can check your cameras.
+- [Benchmark your hub](docs/hardware.md#benchmarking-your-hub) to see how often each model can check your cameras. The test can simulate up to 64 cameras.
 - Heavy caught 79.6% of failures on my saved prints.
 - Set the sensitivity for each 3.3 model in your monitor's Tune tab. You can see what percentage of good prints each setting flagged.
 
@@ -16,9 +16,11 @@ If you're updating, open Detection in Settings before your next print. PrintGuar
 
 - Standard 3.3 caught 39.6% more failures than Standard 3.2 and flagged 42.1% fewer good prints on my saved prints.
 - Light 3.3 caught 50.5% of failures on the same prints. Light and Standard 3.2 are still under Previous models.
-- One frame can trigger an alert on the 3.3 models. PrintGuard needs [a second frame](docs/monitoring.md#how-a-defect-becomes-an-alert) to confirm a failure before pausing or cancelling.
-- After waiting for a frame or plugin, PrintGuard checks the same print is still running. If it can't tell after retrying, it reports the failed action without sending the command.
+- One frame can trigger an alert on the 3.3 models. PrintGuard needs [a second frame](docs/monitoring.md#how-a-defect-becomes-an-alert) to confirm a failure before pausing or cancelling. History shows which alerts went unconfirmed.
+- After waiting for a frame or plugin, PrintGuard checks the same print is still running. If the job name disappears, it retries and sends no command unless the same name comes back.
 - The hub downloads the models you choose from GitHub Releases and keeps them in your data folder. All three 3.3 models are [built with DINOv3](models/LICENSE.md).
+- The hub still starts if a model file is damaged or unreadable. You can download that model again under Detection in Settings.
+- Automatic desktop updates wait for benchmarks and model downloads to finish.
 
 ### Removed
 

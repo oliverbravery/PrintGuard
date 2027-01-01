@@ -238,7 +238,7 @@ For a new install, download the files you need from the [models release](https:/
 | Light 3.2 | `light-model.*` and `light-metadata.json` |
 | Standard 3.2 | `standard-model.*`, `standard-screen.*`, `standard-verify.*` and `standard-metadata.json` |
 
-Copy them into one folder on the hub and set `PRINTGUARD_MODEL_FEED` to its path. In Docker, mount the folder read-only and use the path inside the container. Restart the hub and download the model under Detection in Settings. PrintGuard reads the files from that folder and checks their hashes.
+Copy them into one folder on the hub and set `PRINTGUARD_MODEL_FEED` to its path. In Docker, mount the folder read-only and use the path inside the container. Restart the hub, then download and select your model under Detection in Settings. PrintGuard reads the files from that folder and checks their hashes.
 
 ## Environment variables
 
@@ -347,6 +347,6 @@ I don't give PrintGuard access to the Docker socket because that would give it c
 
 On a new install, the desktop app downloads updates in the background. It asks before restarting. You can install the update or skip that release.
 
-If you don't answer within an hour, the app waits until no monitor is watching and no linked print is paused or preparing. A camera without a linked printer keeps watching until you stop detection.
+If you don't answer within an hour, the app waits for monitoring to finish, including paused prints and printers preparing a job. It also waits for benchmarks and model downloads. A camera without a linked printer keeps watching until you stop detection.
 
 Turn off Install updates automatically under Updates in Settings to install updates by hand. If you're running from source or the disk image, the app offers the download instead.

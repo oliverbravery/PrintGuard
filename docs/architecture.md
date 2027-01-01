@@ -186,7 +186,7 @@ Fields inside `state_event()` ([`engine/engine.py`](../printguard/engine/engine.
 |---|---|
 | `host`, `version`, `update`, `installs_updates` | Deployment target, package version, release check status (`null` until checked, with `ready` naming a downloaded release) and whether the hub installs its own updates |
 | `cameras`, `printers`, `prints`, `tokens`, `plugins` | Public registry views (no token hashes, no plugin code/secret values, no adapter secrets, no Bambu access codes, URLs redacted) |
-| `monitors` | Monitor settings, `effective_threshold`, `detecting` (the monitor needs to check a print and a model is running), `watching` (detecting with a registered camera), latest `result` and active `alert` |
+| `monitors` | Monitor settings, `effective_threshold`, `wants_detection` (the monitor needs to check a print), `detecting` (a model is also running), `watching` (detecting with a registered camera), latest `result` and active `alert` |
 | `detection` | Model settings and saved print results, the running model, downloads and [benchmark results](#running-a-benchmark) |
 | `reviews`, `feedback_hub` | Per-print frame/recording summaries and review statuses, plus the public half of the hub's training token |
 | `startup_warnings` | Boot-time warnings (skipped GPU, reset setting, dropped record) retained until restart and toasted once per page load |
@@ -357,21 +357,23 @@ The dashboard gets a score from 0 to 1. At the recommended sensitivity the thres
 
 ### Installing a model
 
-`settings.model` is the saved choice. `detection.loaded` is the model checking prints, or `null` if none is running. A hub can still show the camera and follow a print without a model. If a monitor needs to watch the print, the watchdog reports the gap. A missing model doesn't count as camera loss.
+`settings.model` defaults to Standard 3.3 on a new hub. Detection stays off across restarts until `settings.update` or `benchmark.apply` starts a model. The engine records this in `state.json` as `model_chosen`. Older hubs without that field load their saved model if it's installed.
+
+`detection.loaded` is the model checking prints, or `null` if none is running. A hub can still show the camera and follow a print without a model. If a monitor needs to watch the print, the watchdog reports the gap. A missing model doesn't count as camera loss.
 
 `models.install` asks the hub to fetch the files from GitHub Releases or a [local folder](deployment.md#installing-models-offline). The hub can resume interrupted downloads. It checks each file's size and SHA-256 before moving it into place under `DATA_DIR/models/`. Heavy and Standard share two files.
 
-Use `models.cancel` to stop a download and `models.rescan` to check files copied into place. Use `settings.update` to select an installed model. You can start detection during a print if no model is running.
+Use `models.cancel` to stop a download and `models.rescan` to check files copied into place. Files the hub can't read or verify appear in `startup_warnings` at boot. A rescan returns the updated state and sends a `warning` for those files. You can start detection during a print if no model is running.
 
 ### Running a benchmark
 
-`benchmark.start` takes `camera_count` and an optional `install` list of model IDs. An empty list tests the installed 3.3 models without downloading anything. The hub simulates each camera using synthetic images with that camera's adjustments and detection rate. Starting detection cancels the test. To cancel it yourself, send `benchmark.cancel` with the current `run_id`.
+`benchmark.start` takes `camera_count` (1 to `detection.benchmark_cameras_max`, currently 64) and an optional `install` list of model IDs. An empty list tests the installed 3.3 models without downloading anything. The hub saves the cameras' frame sizes and times synthetic images with each camera's adjustments and detection rate. Starting detection cancels the test. To cancel it yourself, send `benchmark.cancel` with the current `run_id`.
 
 Each worker times at least three full checks unless the round times out. The [rate estimate](hardware.md#benchmarking-your-hub) accounts for missed checks and how often the second stage ran on saved prints. Changing the timing calculation invalidates older results.
 
 The dashboard reads `detection.benchmark` from the `state` event. A completed run includes estimates per camera and recommendations for `speed`, `balanced` and `accuracy`. Changing priority reuses the timings. `benchmark.apply` takes `run_id`, `candidate_id` and `priority`. The hub checks the cameras again before applying the result.
 
-If the test stops, the last completed results keep their original `run_id`. The dashboard hides results marked `stale` and warns if the hub reports `slowed`.
+If the test fails or you cancel it, the last completed results keep their original `run_id`. On failure, `skipped` lists the reasons from the failed test. Cancelling keeps the previous list. The dashboard hides results marked `stale` and warns if the hub reports `slowed`.
 
 ### How Standard 3.2 checks a frame
 
@@ -418,10 +420,10 @@ The context worker gets [layer data](printers.md#layer-previews-for-plugins) fro
 
 ### Cooldowns and retries
 
-An alert starts `cooldown_s`. After an unconfirmed alert, the cooldown only silences further unconfirmed alerts. They still appear in History. Pausing keeps the cooldown and ending the print clears it. Notifications with the same outcome are at least 30 seconds apart per monitor. All channels run in parallel with a 30 second timeout each.
+An alert starts `cooldown_s`. After an unconfirmed alert, the cooldown only silences further unconfirmed alerts. Their saved snapshots still carry `unconfirmed: true` in `history.snaps` after a restart. Pausing keeps the cooldown and ending the print clears it. Notifications with the same outcome are at least 30 seconds apart per monitor. All channels run in parallel with a 30 second timeout each.
 
 - Printer actions get up to three attempts a second apart. They share a deadline of `ACT_DEADLINE_S` plus the adapter's `slow_action_s`. Each attempt checks the original `print_run` and current monitor settings.
-- After waiting for confirmation or a verifier, the watchdog reads the printer before each attempt. A failed read uses up an attempt without sending a command. A different print ends the wait.
+- After waiting for confirmation or a verifier, the watchdog reads the printer before each attempt. If the printer stops reporting a job name it gave earlier, the read fails. Each failed read uses up an attempt without sending a command. A different print ends the wait.
 - `Printer.commanding` serialises commands to one printer. When the printer accepts a pause or cancellation, the watchdog increments `Watch.called_off` for every monitor on that print. Other pending actions stop.
 - After a failed stop, the monitor can try again after `ACT_FAILED_COOLDOWN_S`. If the printer accepted the command but kept printing, the longer of that delay and the monitor cooldown applies.
 - Standby, switching cameras, disconnects and stalls clear the detection streak. A camera outage ends an unfinished wait for a second frame.
@@ -638,7 +640,7 @@ The desktop app uses [Velopack](https://velopack.io) through `platform.updater` 
 
 1. With `settings.auto_update` on (the default on new installs), the app downloads a newer release unless it matches `settings.skipped_version`. It downloads a delta when the previous version is installed.
 2. The dashboard offers `update.ready` once per version. `update.install` starts installation immediately and downloads the update first if necessary.
-3. If automatic installation stays on, the engine waits one hour (`UPDATE_INSTALL_GRACE_S`). It waits longer while a monitor is watching or its linked printer is paused or preparing.
+3. If automatic installation stays on, the engine waits one hour (`UPDATE_INSTALL_GRACE_S`). It waits longer for benchmarks, model downloads and monitored prints, including paused prints and jobs still preparing.
 4. The app hands the release to Velopack and follows its normal shutdown path. Velopack swaps the bundle and restarts the app. It doesn't apply a pending update at launch, so skipped releases stay skipped.
 
 `settings.whats_new_seen` is the last version whose highlights the dashboard has shown. A hub with no saved state starts at its own version, so only a hub that was updated sees them. On its first snapshot, after the introduction, the dashboard opens a What's new dialog with every release in `WHATS_NEW` ([`web/src/guide.tsx`](../web/src/guide.tsx)) newer than that and not newer than the running version, then sets it to the running version. It takes priority over the update offer.

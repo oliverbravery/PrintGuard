@@ -29,7 +29,7 @@ PrintGuard [shares processing time](architecture.md#scheduling-inference) across
 
 Open Detection in Settings and choose Benchmark while your monitors are idle. You can also run it during setup or from What's new. Starting detection stops the test.
 
-1. Choose how many cameras to simulate. The test starts with the number you've added, or one if you haven't added any.
+1. Choose how many cameras to simulate. The test defaults to the number you've added, up to 64. If you haven't added any, it starts with one.
 2. Pick a priority. You can change it afterwards without running the test again.
 3. Tick any extra models you want to download. The hub includes the 3.3 models you've already installed. To test Heavy, include Standard too.
 4. Start the benchmark. To switch models afterwards, click Use recommendation.
@@ -48,7 +48,9 @@ Your hub times synthetic images with your camera's rotation, crop, brightness, c
 
 Check Slowest frame too. If you cap a camera at one check a second and a frame takes two seconds, you miss a check. The estimate allows for this, but several suspicious frames in a row can slow detection further.
 
-Cancelling keeps your last completed results. Run the test again if you change your cameras or their settings. If the hub ran hot, let it cool first.
+If you cancel or the test fails, you keep your last completed results. Look under Not tested to see why the hub skipped a model or device.
+
+Run the test again if you change your cameras or their settings. If the hub ran hot, let it cool first.
 
 ## Image variants
 
@@ -81,7 +83,9 @@ The macOS and Windows apps include the runtimes for your computer.
 
 ## Detection models
 
-Open Detection in Settings to download a model and put it to use. The hub saves it in [your data folder](deployment.md#your-data-and-backups) so you can run it offline. If you're [updating from 3.2](monitoring.md#after-an-upgrade), you'll find Light and Standard 3.2 under Previous models.
+On a new hub, downloading or testing a model leaves detection off. To start with Standard, open Detection in Settings, download it and click Use Standard. The hub saves it in [your data folder](deployment.md#your-data-and-backups) so you can run it offline.
+
+If you're [updating from 3.2](monitoring.md#after-an-upgrade), you'll find Light and Standard 3.2 under Previous models.
 
 | Model | Download on an empty hub |
 |---|---:|
@@ -140,7 +144,9 @@ The 3.3 models use ONNX Runtime. Light and Standard 3.2 also support LiteRT.
 
 The 3.3 models start on the CPU. The [benchmark](#benchmarking-your-hub) tries different thread counts, simultaneous checks and any supported accelerators. Select a result to use those settings. With an accelerator, the DINOv3 encoders run on it and their classifiers stay on the CPU.
 
-If your saved settings stop working, PrintGuard warns you and tries the CPU. Heavy keeps Fewer checks if selected. If Heavy won't load, PrintGuard uses Standard 3.3. Run the benchmark again after reconnecting a GPU.
+If your saved settings fail at startup, PrintGuard tries the CPU. If that works, it warns you and saves the CPU settings. Heavy keeps Fewer checks if selected. Run the benchmark again after reconnecting a GPU.
+
+If your model won't load at startup, detection stays off until you [fix it or choose another model](troubleshooting.md#detection-and-alerts).
 
 On the 3.2 models, Automatic tests both runtimes when the model loads and keeps the faster one.
 

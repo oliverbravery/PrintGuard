@@ -389,14 +389,16 @@ Every printer integration normalises to the same schema:
 
 ## Reading detection state
 
-In `GET /state`, `settings.model` is the saved choice. Check `detection.loaded` to see which model is running. If it's `null`, the hub can't spot failures and `POST /classify` returns `400`.
+In `GET /state`, `settings.model` is the saved choice. It defaults to `standard-3.3` on a new hub. Check `detection.loaded` to see which model is running. It stays `null` until you start a model. While it's `null`, the hub can't spot failures and `POST /classify` returns `400`.
 
 | Field | What it tells you |
 |---|---|
 | `detection.downloads` | For each model ID, `installed`, `download_bytes` remaining, whether the download is `resumable`, `required_bytes` and `free_bytes`. A reason in `blocked` means you need more space |
 | `detection.install` | The last download you requested outside the benchmark, or `null`. Includes `model`, `run_id`, `progress` from 0 to 1, `status` (`downloading`, `done`, `cancelled` or `error`) and any `error` message |
 | `detection.benchmark_downloads` | `added_bytes` shows what each missing model adds to the test. Each entry in `choices` lists the `models`, their combined `download_bytes` and `required_bytes`, and whether the selection `fits` |
+| `detection.benchmark_cameras_max` | Maximum number of cameras the benchmark can simulate (64) |
 | `detection.benchmark.downloading` | Model ID while the benchmark downloads a model, otherwise `null` |
+| `detection.benchmark.skipped` | Each skipped `model`, its `reason` and, where relevant, the `provider`. When `status` is `error`, these reasons are from the failed test even if the results are from an earlier one |
 
 Read `last_result` on the camera for the model's prediction. Read the monitor for alerts at your chosen sensitivity.
 
@@ -442,8 +444,9 @@ Monitor object (`GET /monitors` and `GET /monitors/{id}`):
   "on_defect": "pause",        // "none" | "pause" | "cancel"
   "notify": true,
   "pause_on_camera_loss": false, // pause the printer once a camera fault is announced
-  "detecting": true,           // a model is running and the monitor should check this print
-  "watching": true,            // detecting with a registered camera, so inferring right now
+  "wants_detection": true,     // the monitor should check this print, even if no model is running
+  "detecting": true,           // wants_detection with a model running
+  "watching": true,            // detecting with a registered camera
   "result": {                  // latest score, or null before first inference
     "score": 0.42, "ts": 1720000000.0
   },
@@ -453,7 +456,9 @@ Monitor object (`GET /monitors` and `GET /monitors/{id}`):
 }
 ```
 
-`alert.action` is `"failed"` if a pause or cancellation failed, including when PrintGuard couldn't check which print was running. If a second frame didn't confirm the fault, the alert has `"unconfirmed": true` and `"action": "none"`. In `/state`, `alert` is omitted until the monitor's first alert.
+`alert.action` is `"failed"` if a pause or cancellation failed, including when PrintGuard couldn't check which print was running. In `/state`, `alert` is omitted until the monitor's first alert.
+
+If no second frame confirmed the fault, the alert has `"unconfirmed": true` and `"action": "none"`. In `GET /monitors/{id}/history`, only these snapshots have `snaps[].unconfirmed`.
 
 ### Prediction against defect score
 

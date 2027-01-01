@@ -95,8 +95,9 @@ Start with the message on the dashboard. If you need to report a bug, you can [d
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| I can see the camera but PrintGuard isn't checking the print | No model is running, often [after updating from 3.2](monitoring.md#after-an-upgrade) | Open Detection in Settings. Download a model and select it |
-| A model download stopped | The connection dropped or the hub ran out of space | Resume the download. If the hub ran out of space, make room and click Check free space again. If it can't reach GitHub, [install the model offline](deployment.md#installing-models-offline) |
+| I can see the camera but PrintGuard isn't checking the print | No model is running, often [after updating from 3.2](monitoring.md#after-an-upgrade) | Open Detection in Settings. Download a model if needed and select it. If it won't load, choose another model |
+| PrintGuard couldn't verify a model file | The hub couldn't read it or the file didn't match this version | Check the hub can read and write to the [models folder](deployment.md#your-data-and-backups). Download the model again under Detection in Settings |
+| A model download stopped | The connection dropped, the server sent the wrong file or the hub ran out of space | Resume the download. If the hub ran out of space, make room and click Check free space again. If it can't reach GitHub, [install the model offline](deployment.md#installing-models-offline) |
 | Too many false alarms | The monitor is too sensitive | Lower [Sensitivity](monitoring.md#choosing-values) in Tune. On a 3.2 model, raise the threshold |
 | Failures caught too late | The model misses early signs of a failure | Check the camera crop and [risk history](monitoring.md#risk-history). Try moving Sensitivity up a step |
 | Detection doesn't start while the printer heats and levels | The printer reports [preparing a print](printers.md#preparing-a-print), so Auto-detect waits for the first layer | Nothing to fix. Press **Start detection** to watch it anyway |
@@ -105,6 +106,7 @@ Start with the message on the dashboard. If you need to report a bug, you can [d
 | Saving/testing an alert channel says it *needs* `<field>` *filled in* | Required field left blank | Fill in the named field. See [Channels](notifications.md#channels) |
 | I see an alert in History but my print kept going or I didn't get a notification | The monitor may be set to Alert only, notifications may be off or the verifier may have dismissed it | Check the action in Tune. Open Configure to check Push notifications and the last result under Alert checks |
 | No second frame confirmed the fault | The model didn't see the fault again [2 to 20 seconds later](monitoring.md#how-a-defect-becomes-an-alert) | Check the print. If this keeps happening, check the camera feed and detection rate |
+| History says the printer action failed | The printer didn't take the command or PrintGuard [couldn't tell which print was running](monitoring.md#how-a-defect-becomes-an-alert) | Check the print yourself. Open the monitor's Control tab to check the printer status and job name |
 | An alert check failed | The model didn't reply in time, the plugin was unavailable or the service refused the request | Check the model name, full URL, key and [plugin permissions](plugins.md#checking-defect-alerts). If the model is slow to load, increase Wait up to. The print keeps running while you wait |
 | Alerts never reach your phone | **Push notifications** is off on that monitor (default for new monitors), or the channel is failing | Turn on **Push notifications** in the monitor's **Configure** tab and test the channel under Alerts in Settings |
 | Repeated camera warnings | The feed is still offline or frozen. The monitor cooldown only applies to defect alerts | Check the connection and power supply. PrintGuard repeats the warning every 30 minutes until the feed recovers |
